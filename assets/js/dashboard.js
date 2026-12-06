@@ -110,7 +110,9 @@ function renderKpis() {
   const vhdx = m['vhdx.alloc'] ?? m['vhdx.size'];
   const slack = vhdx != null ? vhdx - diskUsed : null;
 
-  const svcs = (L.services || []).filter((x) => x.installed);
+  // dịch vụ đã tắt tự chạy (disabled) mà đang dừng là cố ý: không tính là lỗi
+  const svcs = (L.services || []).filter((x) => x.installed && !(x.enabled !== 'enabled' && x.state !== 'active'));
+  const off = (L.services || []).filter((x) => x.installed && x.enabled !== 'enabled' && x.state !== 'active');
   const down = svcs.filter((x) => x.state !== 'active');
   const qps = lastOf(spark?.series?.['mysql.qps']);
 
@@ -122,7 +124,8 @@ function renderKpis() {
     tile('ext4.vhdx', vhdx != null ? fmtBytes(vhdx) : '–',
       slack != null ? `lớn hơn dữ liệu ${fmtBytes(Math.max(0, slack))}` : 'chưa đo (collector chưa chạy)',
       sp('vhdx.size'), slack != null && slack > VHDX_SLACK_WARN ? tag('warn', '▲', 'nên compact') : ''),
-    tile('Dịch vụ', `${svcs.length - down.length}/${svcs.length}`, down.length ? 'đang dừng: ' + down.map((x) => esc(x.label)).join(', ') : 'tất cả đang chạy',
+    tile('Dịch vụ', `${svcs.length - down.length}/${svcs.length}`, (down.length ? 'đang dừng: ' + down.map((x) => esc(x.label)).join(', ') : 'tất cả đang chạy')
+        + (off.length ? `<div>đã tắt: ${off.map((x) => esc(x.label)).join(', ')}</div>` : ''),
       '', down.length ? tag('bad', '●', down.length + ' dừng') : tag('ok', '✓', 'ổn')),
     siteTile(),
     tile('MySQL', L.mysql.ok ? fmtRate(qps) : '–', L.mysql.ok ? `truy vấn · ${L.mysql.connections}/${L.mysql.max_conn} kết nối` : 'không kết nối được',

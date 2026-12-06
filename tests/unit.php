@@ -67,6 +67,49 @@ file_put_contents($lf, "[2026-12-06 10:01:00] local.ERROR: mới\n#0 stack\n[202
 [$ls, $n] = laravelNewErrors("$dir/site", $ls);
 check('đếm ERROR + CRITICAL mới, bỏ INFO và stack', $n === 2, "n=$n");
 
+echo "▶ alerts (SQLite tạm)\n";
+require_once __DIR__ . '/../lib/alerts.php';
+$HOME = $dir;                       // store() dùng $HOME/.devportal/metrics.sqlite
+$rules = ALERT_DEFAULTS;            // không đọc settings.json thật
+$cond = static fn (?bool $bad, string $key = 'svc_down:mysql') => [$key => ['rule' => explode(':', $key)[0], 'bad' => $bad, 'title' => 'MySQL dừng', 'detail' => '', 'value' => null]];
+$ev = alertsApply($cond(true), $rules, 1000);
+check('xấu 1 lượt (for=2): chưa mở', $ev === [] && alertsOpen() === []);
+$ev = alertsApply($cond(null), $rules, 1060);
+check('chưa đo (null): giữ nguyên, chưa mở', $ev === [] && alertsOpen() === []);
+$ev = alertsApply($cond(true), $rules, 1120);
+check('xấu 2 lượt liên tiếp: mở', count($ev) === 1 && $ev[0]['type'] === 'open' && count(alertsOpen()) === 1);
+$ev = alertsApply($cond(true), $rules, 1180);
+check('vẫn xấu: không mở trùng', $ev === [] && count(alertsOpen()) === 1);
+$ev = alertsApply($cond(false), $rules, 1240);
+check('tốt 1 lượt: chưa đóng (chống nhấp nháy)', $ev === [] && count(alertsOpen()) === 1);
+$ev = alertsApply($cond(true), $rules, 1300);
+$ev = alertsApply($cond(false), $rules, 1360);
+$ev = alertsApply($cond(false), $rules, 1420);
+check('tốt 2 lượt liên tiếp: đóng', count($ev) === 1 && $ev[0]['type'] === 'close' && alertsOpen() === []);
+check('lịch sử có 1 cảnh báo đã đóng', count(alertsHistory()) === 1);
+
+$rules['disk_high']['for'] = 1;
+alertsApply($cond(true, 'disk_high:root'), $rules, 1500);
+$id = (int) (alertsOpen()[0]['id'] ?? 0);
+check('for=1: mở ngay', $id > 0);
+check('ack được cảnh báo đang mở', alertAck($id) && (int) alertsOpen()[0]['acked'] > 0);
+$ev = alertsApply([], $rules, 1560);
+check('điều kiện biến mất: đóng ngay', alertsOpen() === []);
+
+$v = ['mem.used' => 95.0, 'mem.total' => 100.0, 'disk.used' => 10.0, 'disk.total' => 100.0, 'vhdx.size' => 40.0 * 1073741824];
+$c = alertsEvaluate($v, ['services' => [], 'sites' => [], 'nginx_ok' => false, 'swap_total' => 0], ALERT_DEFAULTS);
+check('evaluate: RAM 95% là xấu', ($c['mem_high:wsl']['bad'] ?? null) === true);
+check('evaluate: ổ 10% là tốt', ($c['disk_high:root']['bad'] ?? null) === false);
+check('evaluate: VHDX thừa ~40 GB là xấu', ($c['vhdx_slack:vhdx']['bad'] ?? null) === true);
+$c = alertsEvaluate([], ['services' => [['unit' => 'redis-server', 'label' => 'Redis', 'installed' => true, 'enabled' => 'disabled', 'state' => 'inactive', 'sub' => 'dead']], 'sites' => [], 'nginx_ok' => false], ALERT_DEFAULTS);
+check('dịch vụ cố ý tắt tự chạy: không cảnh báo', !isset($c['svc_down:redis-server']));
+$c = alertsEvaluate([], ['services' => [], 'sites' => ['a' => ['queue' => 'sync', 'failed_mysql' => false]], 'nginx_ok' => false], ALERT_DEFAULTS);
+check('site chưa health check lượt này: null', array_key_exists('site_down:a', $c) && $c['site_down:a']['bad'] === null);
+foreach (glob("$dir/.devportal/*") ?: [] as $f) {
+    @unlink($f);
+}
+@rmdir("$dir/.devportal");
+
 echo "▶ metricSafe\n";
 check('ký tự lạ thành _', metricSafe('My.Site') === 'my_site');
 

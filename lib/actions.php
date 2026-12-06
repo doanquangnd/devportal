@@ -247,6 +247,20 @@ function handleAct(string $act, array $in): never
                 : "fnm default $q\necho \"✔ Node mặc định = $ver\"";
             out(['ok' => true, 'job' => startUserJob("Node $action $ver", $script)]);
 
+        /* ----- Cảnh báo ----- */
+        case 'alert-ack':
+            $id = (int) ($in['id'] ?? 0);
+            $id > 0 && alertAck($id) ? out(['ok' => true]) : fail('cảnh báo không tồn tại hoặc đã đóng');
+
+        case 'toast':
+            $on = !empty($in['on']);
+            settingsSave(['toast' => $on]) ? out(['ok' => true, 'toast' => $on]) : fail('không ghi được ' . settingsPath());
+
+        case 'toast-test':
+            toastNotify('Dev Portal', 'Thông báo thử: cảnh báo sẽ hiện như thế này.')
+                ? out(['ok' => true, 'out' => 'Đã gửi. Nếu không thấy, kiểm tra Settings → System → Notifications của Windows (mục Windows PowerShell).'])
+                : fail('Không tìm thấy powershell.exe (interop WSL bị tắt?)');
+
         default:
             fail('hành động không tồn tại', 404);
     }

@@ -1,5 +1,6 @@
 import { $, $$, TOKEN, esc, fmtBytes, fmtDur, num, pct, level, get, post } from './core.js';
 import { renderDashboard, initDashboard, refreshSiteMon } from './dashboard.js';
+import { renderAlerts, initAlerts } from './alerts.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -245,7 +246,7 @@ function renderStatic() {
 async function refreshLive() {
   try {
     live = await get('live');
-    renderSystem(); renderPorts(); renderServices(); renderMysql(); renderRedis(); renderDashboard(live);
+    renderSystem(); renderPorts(); renderServices(); renderMysql(); renderRedis(); renderDashboard(live); renderAlerts(live.alerts || []);
     $('#stamp').textContent = 'cập nhật ' + new Date(live.time * 1000).toLocaleTimeString('vi-VN');
   } catch (e) { $('#stamp').textContent = 'lỗi: ' + e.message; }
 }
@@ -376,6 +377,7 @@ $('#auto').addEventListener('change', schedule);
 
 showTab((location.hash || '#overview').slice(1) || 'overview');
 initDashboard();
+initAlerts();
 refreshLive().then(refreshStatic);
 schedule();
 setInterval(refreshStatic, 60000);

@@ -114,6 +114,40 @@ function sitesBase(): string
     return SITES_DIR !== '' ? SITES_DIR : $HOME . '/workspace/projects/laravel';
 }
 
+/** Cài đặt người dùng: ~/.devportal/settings.json (giai đoạn 5 sẽ có trang để sửa). */
+function settingsPath(): string
+{
+    global $HOME;
+    return "$HOME/.devportal/settings.json";
+}
+
+function settings(): array
+{
+    static $s = null;
+    if ($s === null) {
+        $j = json_decode((string) @file_get_contents(settingsPath()), true);
+        $s = is_array($j) ? $j : [];
+    }
+    return $s;
+}
+
+/** Ghi đè một phần cài đặt (gộp nông theo khóa cấp 1), ghi nguyên tử. */
+function settingsSave(array $patch): bool
+{
+    $cur = settings();
+    foreach ($patch as $k => $val) {
+        $cur[$k] = $val;
+    }
+    $f = settingsPath();
+    @mkdir(dirname($f), 0700, true);
+    $tmp = $f . '.tmp';
+    if (file_put_contents($tmp, json_encode($cur, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n") === false) {
+        return false;
+    }
+    @chmod($tmp, 0600);
+    return rename($tmp, $f);
+}
+
 function portalToken(): string
 {
     global $HOME;

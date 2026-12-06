@@ -17,6 +17,7 @@ require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/actions.php';
 require __DIR__ . '/lib/store.php';
 require __DIR__ . '/lib/sitemon.php';
+require __DIR__ . '/lib/alerts.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -45,6 +46,7 @@ if ($part !== '') {
                 // từ collector (mẫu mới nhất): CPU %, kích thước VHDX
                 'metrics'  => storeLatest(['cpu.pct', 'vhdx.size', 'vhdx.alloc']),
                 'collector' => storeLastTs(),
+                'alerts'   => alertsOpen(),
             ]);
         case 'static':
             out([
@@ -58,6 +60,15 @@ if ($part !== '') {
             ]);
         case 'history':
             out(storeHistory(explode(',', (string) ($_GET['m'] ?? '')), (string) ($_GET['range'] ?? '1h')));
+        case 'alerts':
+            out([
+                'ok'      => true,
+                'open'    => alertsOpen(),
+                'history' => alertsHistory(100),
+                'rules'   => alertRules(),
+                'sev'     => ALERT_SEV,
+                'toast'   => !empty(settings()['toast']),
+            ]);
         case 'sitestats':
             out(siteStats());
         case 'updates':
@@ -116,9 +127,11 @@ if ($act !== '') {
     <a data-tab="system">Hệ thống</a>
   </nav>
 </header>
+<div id="alertbar" class="alertbar" role="status" hidden></div>
 
 <main id="tab-overview" class="tab">
   <div class="banner" id="collector-note" hidden></div>
+  <section class="card wide" id="c-alerts"><h2>Cảnh báo</h2><div class="muted">đang tải…</div></section>
   <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"><div class="muted">đang tải…</div></div></section>
   <section class="card wide">
     <div class="chart-head"><h2>Lịch sử</h2><div class="segs" id="ranges" role="group" aria-label="Khoảng thời gian"></div></div>

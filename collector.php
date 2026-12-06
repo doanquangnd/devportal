@@ -18,6 +18,7 @@ require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/store.php';
 require __DIR__ . '/lib/sitemon.php';
+require __DIR__ . '/lib/alerts.php';
 
 $verbose = in_array('-v', $argv, true);
 
@@ -34,6 +35,7 @@ $t0 = microtime(true);
 $now = time();
 $ts = intdiv($now, 60) * 60;
 $v = [];
+$ctx = ['services' => [], 'sites' => [], 'nginx_ok' => false];  // ngữ cảnh cho luật cảnh báo
 $errors = [];
 
 /** Chạy một phép đo; lỗi thì ghi lại và bỏ qua. */
@@ -61,13 +63,14 @@ $probe('cpu', static function () use (&$v): void {
 });
 
 /* RAM, swap */
-$probe('mem', static function () use (&$v): void {
+$probe('mem', static function () use (&$v, &$ctx): void {
     $m = memInfo();
     $total = $m['MemTotal'] ?? 0;
     $v['mem.total'] = $total;
     $v['mem.used'] = max(0, $total - ($m['MemAvailable'] ?? 0));
     $v['mem.cache'] = ($m['Buffers'] ?? 0) + ($m['Cached'] ?? 0) + ($m['SReclaimable'] ?? 0) - ($m['Shmem'] ?? 0);
     $v['swap.used'] = max(0, ($m['SwapTotal'] ?? 0) - ($m['SwapFree'] ?? 0));
+    $ctx['swap_total'] = $m['SwapTotal'] ?? 0;
 });
 
 /* Ổ đĩa trong WSL */
@@ -93,8 +96,9 @@ $probe('vhdx', static function () use (&$v, $now): void {
 });
 
 /* Dịch vụ: đang chạy hay không, RAM */
-$probe('services', static function () use (&$v): void {
-    foreach (services() as $s) {
+$probe('services', static function () use (&$v, &$ctx): void {
+    $ctx['services'] = services();
+    foreach ($ctx['services'] as $s) {
         if (!$s['installed']) {
             continue;
         }
@@ -134,10 +138,11 @@ $probe('redis', static function () use (&$v): void {
 });
 
 /* nginx: request, 5xx, thời gian xử lý trung bình theo site (đọc phần log mới) */
-$probe('nginx', static function () use (&$v): void {
+$probe('nginx', static function () use (&$v, &$ctx): void {
     if (!is_readable(NGINX_DP_LOG)) {
         return;
     }
+    $ctx['nginx_ok'] = kvGet('nginx.log') !== null;
     [$state, $txt] = tailNew(NGINX_DP_LOG, kvGet('nginx.log'));
     $first = kvGet('nginx.log') === null;
     kvSet('nginx.log', $state);
@@ -158,8 +163,13 @@ $probe('nginx', static function () use (&$v): void {
 });
 
 /* Site: health check, lỗi mới trong log Laravel, failed_jobs (5 phút/lần), số worker */
-$probe('sites', static function () use (&$v, $ts): void {
+$probe('sites', static function () use (&$v, &$ctx, $ts): void {
     $dirs = siteDirs();
+    foreach ($dirs as $n => $d) {
+        $e = siteEnv($d, ['QUEUE_CONNECTION', 'DB_CONNECTION']);
+        $ctx['sites'][$n] = ['queue' => $e['QUEUE_CONNECTION'], 'failed_mysql' => $e['DB_CONNECTION'] === 'mysql'];
+    }
+    $ctx['cert'] = certInfo();
     $health = intdiv($ts, 60) % max(1, HEALTH_EVERY) === 0 ? siteHealth(array_keys($dirs)) : [];
     foreach ($health as $n => $h) {
         $k = metricSafe($n);
@@ -195,7 +205,18 @@ try {
     exit(1);
 }
 
+/* Cảnh báo: chạy sau khi đã ghi số liệu; lỗi ở đây không làm mất số liệu */
+$events = [];
+try {
+    $events = alertsRun($v, $ctx, $ts);
+} catch (Throwable $e) {
+    $errors[] = 'alerts: ' . $e->getMessage();
+}
+
 if ($verbose) {
+    foreach ($events as $e) {
+        printf("[%s] %s: %s\n", $e['type'] === 'open' ? 'MỞ' : 'ĐÓNG', $e['sev'], $e['title']);
+    }
     ksort($v);
     foreach ($v as $k => $x) {
         printf("%-28s %s\n", $k, is_float($x) ? round($x, 2) : $x);
