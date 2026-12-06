@@ -526,3 +526,22 @@ function vhdxStat(string $path): ?array
     }
     return [(int) $m[1], (int) $m[2] * (int) $m[3]];
 }
+
+/**
+ * RAM nhìn từ Windows: working set của tiến trình VmmemWSL (con số Task Manager hiện)
+ * và RAM trống của Windows. Gọi powershell.exe (~0.8s) nên collector chỉ đo 5 phút/lần.
+ */
+function winMem(): ?array
+{
+    $ps = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+    if (!is_file($ps)) {
+        return null;
+    }
+    $cmd = '$p=Get-Process vmmemWSL,vmmem -EA SilentlyContinue|Measure-Object WorkingSet64 -Sum;'
+        . '$o=Get-CimInstance Win32_OperatingSystem;"$([int64]$p.Sum) $($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory)"';
+    $out = sh(escapeshellarg($ps) . ' -NoProfile -NonInteractive -Command ' . escapeshellarg($cmd), 20);
+    if (!preg_match('/(\d+) (\d+) (\d+)/', $out, $m)) {
+        return null;
+    }
+    return ['vmmem' => (int) $m[1], 'total' => (int) $m[2] * 1024, 'free' => (int) $m[3] * 1024];
+}

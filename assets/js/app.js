@@ -6,6 +6,8 @@ import { initNginx } from './nginx.js';
 import { initProjects } from './projects.js';
 import { initProcs } from './procs.js';
 import { initDisk } from './disk.js';
+import { initLaravel } from './laravel.js';
+import { initDb } from './db.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -339,14 +341,15 @@ document.addEventListener('submit', async (e) => {
     const type = $('#sf-type').value;
     const r = await post('site-create', {
       name, type, git_url: $('#sf-git').value.trim(), create_db: $('#sf-db').checked, php: $('#sf-php').value,
+      group: $('#sf-group').value,
     });
     if (!r.ok) { showResult('Tạo site ' + name, r); return; }
     const extra = `<div class="muted">Thêm vào hosts của Windows (PowerShell quyền Admin), rồi mở <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>:</div>
       <div class="copy"><code id="hostcmd">${esc(r.hosts)}</code><button type="button" class="sm" onclick="navigator.clipboard.writeText(document.getElementById('hostcmd').textContent)">Sao chép</button></div>
-      ${r.warn ? `<div class="err">${esc(r.warn)}</div>` : ''}`;
+      ${r.warn ? `<div class="err">${esc(r.warn)}</div>` : ''}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}`;
     if (r.job) followJob(r.job, 'Tạo site ' + name, extra);
     else { showResult('Tạo site ' + name, { ok: true, out: '✔ Đã tạo ' + name }); $('#con-extra').innerHTML = extra; }
-    $('#siteForm').reset(); $('#sf-git').style.display = 'none';
+    $('#siteForm').reset(); syncSiteForm();
   } else if (id === 'dbForm') {
     const name = $('#db-name').value.trim();
     const r = await post('db-create', { name });
@@ -363,7 +366,28 @@ document.addEventListener('submit', async (e) => {
   }
 });
 
-$('#sf-type').addEventListener('change', (e) => { $('#sf-git').style.display = e.target.value === 'git' ? '' : 'none'; });
+/* form tạo dự án: hiện ô git / nhóm thư mục / PHP / database theo loại */
+function syncSiteForm() {
+  const t = $('#sf-type').value;
+  const wild = t === 'laravel' || t === 'php';
+  $('#sf-git').style.display = t === 'git' ? '' : 'none';
+  $('#sf-group').style.display = wild ? 'none' : '';
+  $('#sf-php').style.display = wild ? '' : 'none';
+  $('#sf-db').closest('label').style.display = t.startsWith('vite') ? 'none' : '';
+  // gợi ý nhóm theo loại (wordpress/, vuejs/…)
+  const want = t === 'wordpress' ? 'wordpress' : t.startsWith('vite') ? ['vuejs', 'reactjs', 'react', 'js'] : null;
+  if (want) {
+    const opt = [...$('#sf-group').options].find((o) => [].concat(want).includes(o.value));
+    if (opt) $('#sf-group').value = opt.value;
+  }
+}
+$('#sf-type').addEventListener('change', syncSiteForm);
+document.addEventListener('dp-groups', (e) => {
+  const sel = $('#sf-group'), cur = sel.value;
+  sel.innerHTML = '<option value="">(thư mục gốc)</option>' + e.detail.map((g) => `<option value="${esc(g)}">${esc(g)}/</option>`).join('');
+  sel.value = cur;
+  syncSiteForm();
+});
 $('#nginxTest').addEventListener('click', async () => showResult('nginx -t', await post('nginx-test')));
 
 $('#aptUpdate').addEventListener('click', () => run('apt update', 'apt', { action: 'update' }));
@@ -407,6 +431,8 @@ initNginx();
 initProjects();
 initProcs();
 initDisk();
+initLaravel();
+initDb();
 initDashboard();
 initAlerts();
 refreshLive().then(refreshStatic);

@@ -18,6 +18,9 @@ require __DIR__ . '/../lib/projects.php';
 require __DIR__ . '/../lib/hosts.php';
 require __DIR__ . '/../lib/procs.php';
 require __DIR__ . '/../lib/diskusage.php';
+require __DIR__ . '/../lib/laravel.php';
+require __DIR__ . '/../lib/workspace.php';
+require __DIR__ . '/../lib/dbtools.php';
 
 $pass = 0;
 $fail = 0;
@@ -123,6 +126,62 @@ check('dirTasks gợi ý npm install khi thiếu node_modules', isset(dirTasks($
 exec((string) $cmd);
 check('dọn log: chỉ xóa *.log', !is_file("$lar/storage/logs/laravel.log") && is_file("$lar/storage/logs/.gitignore"));
 check('thư mục ngoài symlink còn nguyên', is_file("$tmp/outside/keep.txt"));
+
+echo "▶ Laravel\n";
+$apps = laravelApps();
+check('laravelApps thấy ứng dụng giả', count($apps) === 1 && $apps[0]['path'] === $lar, json_encode(array_column($apps, 'path')));
+$app = $apps[0];
+check('artisan: lệnh ngoài danh sách bị từ chối', artisanScript($app, 'tinker') === null && artisanScript($app, 'migrate; rm -rf /') === null);
+$sc = (string) artisanScript($app, 'migrate');
+check('artisan: có --no-interaction, đúng thư mục', str_contains($sc, "'migrate' '--no-interaction'") && str_contains($sc, 'cd ' . escapeshellarg($lar)));
+$e = envRead($app);
+check('.env chưa có', $e['ok'] && !$e['exists']);
+$r = envSave($app, "APP_NAME=Test\r\nAPP_KEY=", 0);
+check('tạo .env, đổi CRLF và thêm xuống dòng cuối', $r['ok'] && file_get_contents("$lar/.env") === "APP_NAME=Test\nAPP_KEY=\n");
+$r2 = envSave($app, "APP_NAME=Khác\n", $r['mtime'] - 5);
+check('.env: chặn ghi đè khi file đã đổi', !$r2['ok'] && file_get_contents("$lar/.env") === "APP_NAME=Test\nAPP_KEY=\n");
+$r3 = envSave($app, "APP_NAME=Mới\n", $r['mtime']);
+check('.env: lưu và giữ bản cũ', $r3['ok'] && file_get_contents("$lar/.env.devportal.bak") === "APP_NAME=Test\nAPP_KEY=\n");
+check('.env: từ chối NUL', !envSave($app, "A=\0", $r3['mtime'])['ok']);
+$log = "[2026-12-06 10:00:00] local.INFO: bắt đầu\n[2026-12-06 10:00:01] local.ERROR: lỗi A {\"exception\":\"x\"}\n#0 /app/x.php(1)\n#1 {main}\n[2026-12-06 10:00:02] production.WARNING: cảnh báo B\n";
+$p1 = laravelLogParse($log);
+check('log: tách 3 mục, mới nhất trước', count($p1['items']) === 3 && $p1['items'][0]['level'] === 'warning' && $p1['items'][0]['env'] === 'production');
+check('log: stack trace vào chi tiết', $p1['items'][1]['detail'] === "#0 /app/x.php(1)\n#1 {main}" && str_starts_with($p1['items'][1]['msg'], 'lỗi A'));
+check('log: đếm theo mức', $p1['counts'] === ['info' => 1, 'error' => 1, 'warning' => 1]);
+$p2 = laravelLogParse($log, 'error');
+check('log: lọc mức', count($p2['items']) === 1 && $p2['matched'] === 1);
+check('log: lọc từ khóa', count(laravelLogParse($log, '', 'cảnh báo')['items']) === 1);
+file_put_contents("$lar/storage/logs/laravel.log", $log);
+$ll = laravelLog($app, '../../../etc/passwd', '', '');
+check('log: file ngoài storage/logs bị bỏ qua', $ll['file'] === null);
+check('log: đọc file thật', laravelLog($app, 'laravel.log', 'bogus', '')['matched'] === 3);
+
+echo "▶ Git\n";
+exec('cd ' . escapeshellarg($app['path']) . ' && git init -q -b main && git -c user.email=t@t -c user.name=t add artisan && git -c user.email=t@t -c user.name=t commit -qm "đầu tiên" 2>&1');
+$g = gitInfo($lar);
+check('git: nhánh, commit cuối', $g['ok'] && $g['branch'] === 'main' && ($g['last']['subject'] ?? '') === 'đầu tiên', json_encode($g));
+check('git: đếm file chưa theo dõi', $g['untracked'] >= 2 && $g['changed'] === 0 && $g['upstream'] === null);
+check('git: thư mục không có repo', gitInfo($app_dir = "$tmp/outside") === null);
+
+echo "▶ Chứng chỉ\n";
+check('wildcard phủ một cấp', certCovers(['*.test'], 'a.test') && !certCovers(['*.test'], 'a.b.test') && !certCovers(['*.test'], 'test'));
+check('SAN đúng tên', certCovers(['*.test', 'a.b.test'], 'A.B.test') && !certCovers(['x.test'], 'y.test'));
+$cs = (string) certRegenScript(['a.b.test', 'bad"; rm -rf /']);
+check('mkcert: thêm domain hợp lệ, bỏ domain lạ', str_contains($cs, "'a.b.test'") && !str_contains($cs, 'rm -rf /') && str_contains($cs, "'*.test'"));
+
+echo "▶ Database\n";
+mkdir("$tmp/backup/auto", 0777, true);
+file_put_contents("$tmp/backup/shop-20261206-1010.sql", "SELECT 1;\n");
+file_put_contents("$tmp/backup/auto/shop-20261206-0300.sql.gz", gzencode("SELECT 1;\n"));
+symlink('/etc/passwd', "$tmp/backup/link.sql");
+$bk = dbBackups();
+check('liệt kê file sao lưu (bỏ symlink)', count($bk) === 2 && $bk[0]['db'] === 'shop', json_encode(array_column($bk, 'file')));
+check('backupPath chặn ../ và symlink', backupPath('../x.sql') === null && backupPath('link.sql') === null && backupPath('auto/../shop-20261206-1010.sql') === null && backupPath('auto/shop-20261206-0300.sql.gz') !== null);
+check('khôi phục: tên database lạ bị từ chối', dbRestoreScript('shop-20261206-1010.sql', 'a;drop') === null);
+$rs = (string) dbRestoreScript('auto/shop-20261206-0300.sql.gz', 'shop_copy');
+check('khôi phục .gz: giải nén + tạo database', str_contains($rs, 'gzip -dc') && str_contains($rs, 'CREATE DATABASE IF NOT EXISTS `shop_copy`'));
+$as = autoBackupScript(['shop', 'x;y']);
+check('tự sao lưu: bỏ tên lạ, xóa bản cũ', str_contains($as, "'shop'") && !str_contains($as, 'x;y') && str_contains($as, 'tail -n +8'));
 
 exec('rm -rf -- ' . escapeshellarg($tmp));
 echo "\nKết quả: $pass đạt, $fail lỗi\n";

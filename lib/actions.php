@@ -49,10 +49,21 @@ function handleAct(string $act, array $in): never
             if (!preg_match(RE_SITE_NEW, $name)) {
                 fail('Tên site: chữ thường, số và dấu "-" (tối đa 41 ký tự), không dùng "_".');
             }
-            if (!in_array($type, ['laravel', 'php', 'git'], true)) {
+            $vite = ['vite-vue' => 'vue', 'vite-react' => 'react', 'vite-vue-ts' => 'vue-ts', 'vite-react-ts' => 'react-ts'];
+            if (!in_array($type, ['laravel', 'php', 'git', 'wordpress'], true) && !isset($vite[$type])) {
                 fail('loại site không hợp lệ');
             }
-            $base = sitesBase();
+            // Laravel/PHP nằm trong thư mục site wildcard (*.test tự có domain); loại khác vào nhóm đã chọn
+            $wild = in_array($type, ['laravel', 'php'], true);
+            $group = $str('group');
+            if ($wild) {
+                $base = sitesBase();
+            } else {
+                if ($group !== '' && !in_array($group, projectGroups(), true)) {
+                    fail('nhóm thư mục không hợp lệ');
+                }
+                $base = projectsBase() . ($group !== '' ? "/$group" : '');
+            }
             if (!is_dir($base) && !@mkdir($base, 0755, true)) {
                 fail("không tạo được thư mục $base");
             }
@@ -61,7 +72,7 @@ function handleAct(string $act, array $in): never
                 fail('Site đã tồn tại.');
             }
             $dbName = str_replace('-', '_', $name);
-            $createDb = !empty($in['create_db']);
+            $createDb = !empty($in['create_db']) && !isset($vite[$type]);
             if ($createDb && ($e = createDb($dbName)) !== null) {
                 fail('Không tạo được database: ' . $e);
             }
@@ -77,6 +88,7 @@ function handleAct(string $act, array $in): never
                 }
             }
             $hosts = 'Add-Content C:\\Windows\\System32\\drivers\\etc\\hosts "127.0.0.1 ' . $name . '.' . SITE_TLD . '"';
+            $domainNote = $wild ? '' : 'Dự án nằm ngoài thư mục site wildcard: vào "Dự án & site" bấm "Tạo domain" để có ' . $name . '.' . SITE_TLD . '.';
 
             if ($type === 'php') {
                 if (!@mkdir("$dir/public", 0755, true)) {
@@ -108,6 +120,22 @@ function handleAct(string $act, array $in): never
                     $script .= 'sed -i -E' . $args . " .env\n";
                 }
                 $title = "Tạo site Laravel $name";
+            } elseif ($type === 'wordpress') {
+                $script .= "tmp=\$(mktemp -d)\necho 'Tải WordPress mới nhất…'\n"
+                    . "curl -fsSL https://wordpress.org/latest.tar.gz | tar xz -C \"\$tmp\"\n"
+                    . 'mv "$tmp/wordpress" ' . $q($name) . "\nrmdir \"\$tmp\"\ncd " . $q($name) . "\n"
+                    . "cp wp-config-sample.php wp-config.php\n"
+                    . 'WPDB=' . $q($createDb ? $dbName : $dbName) . ' WPU=' . $q(MYSQL_USER) . ' WPP=' . $q(MYSQL_PASS) . ' WPH=' . $q(MYSQL_HOST)
+                    . ' php -r ' . $q('$f="wp-config.php";$s=file_get_contents($f);'
+                        . '$s=str_replace(["database_name_here","username_here","password_here","\'localhost\'"],[getenv("WPDB"),getenv("WPU"),getenv("WPP"),"\'".getenv("WPH")."\'"],$s);'
+                        . '$s=preg_replace_callback("/put your unique phrase here/",fn()=>bin2hex(random_bytes(32)),$s);'
+                        . 'file_put_contents($f,$s);') . "\n"
+                    . "echo 'wp-config.php: database " . $dbName . ", salt ngẫu nhiên'\n";
+                $title = "Tạo WordPress $name";
+            } elseif (isset($vite[$type])) {
+                $script .= 'CI=true npm create vite@latest ' . $q($name) . ' -- --template ' . $vite[$type] . " --no-interactive </dev/null\n"
+                    . 'cd ' . $q($name) . "\nnpm install\n";
+                $title = "Tạo dự án Vite ($vite[$type]) $name";
             } else {
                 $url = $str('git_url');
                 if ($url === '' || $url[0] === '-' || !preg_match('#^(https://|git@)[A-Za-z0-9._~:/@%+=?&\#-]+$#', $url)) {
@@ -115,13 +143,19 @@ function handleAct(string $act, array $in): never
                 }
                 $script .= 'git clone -- ' . $q($url) . ' ' . $q($name) . "\n";
                 $script .= 'cd ' . $q($name) . "\n";
+                // tự nhận diện: composer, npm/pnpm/yarn, .env, APP_KEY
                 $script .= "if [ -f composer.json ]; then composer install --no-interaction; fi\n";
                 $script .= "if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi\n";
+                $script .= "if [ -f artisan ] && grep -q '^APP_KEY=\\s*$' .env 2>/dev/null; then php artisan key:generate --no-interaction; fi\n";
+                $script .= "if [ -f package.json ]; then\n"
+                    . "  if [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null; then pnpm install\n"
+                    . "  elif [ -f yarn.lock ] && command -v yarn >/dev/null; then yarn install\n"
+                    . "  else npm install; fi\nfi\n";
                 $title = "Clone $name từ git";
             }
-            $script .= 'echo "✔ Xong: ' . $name . '"';
+            $script .= 'echo "✔ Xong: ' . $name . ' (' . $base . '/' . $name . ')"' . ($domainNote !== '' ? "\necho " . $q($domainNote) : '');
             $id = startUserJob($title, $script);
-            out(['ok' => true, 'job' => $id, 'hosts' => $hosts, 'warn' => $warn, 'url' => 'https://' . $name . '.' . SITE_TLD]);
+            out(['ok' => true, 'job' => $id, 'hosts' => $hosts, 'warn' => $warn, 'url' => 'https://' . $name . '.' . SITE_TLD, 'note' => $domainNote]);
 
         case 'site-trash':
             $name = $str('name');
@@ -316,6 +350,88 @@ function handleAct(string $act, array $in): never
             $script = "echo '\$ " . str_replace("'", '', $defs[$id][2]) . "'\n{$defs[$id][2]}\n"
                 . 'php ' . escapeshellarg(dirname(__DIR__) . '/du.php') . ' --caches';
             out(['ok' => true, 'job' => startUserJob('Dọn ' . $defs[$id][0], $script)]);
+
+        /* ----- Laravel ----- */
+        case 'artisan':
+            $app = laravelApp($str('id'));
+            if ($app === null) {
+                fail('ứng dụng không hợp lệ');
+            }
+            $script = artisanScript($app, $str('cmd'));
+            if ($script === null) {
+                fail('lệnh artisan không có trong danh sách cho phép');
+            }
+            out(['ok' => true, 'job' => startUserJob('php artisan ' . $str('cmd') . ' · ' . $app['name'], $script)]);
+
+        case 'env-save':
+            $app = laravelApp($str('id'));
+            if ($app === null) {
+                fail('ứng dụng không hợp lệ');
+            }
+            out(envSave($app, (string) ($in['content'] ?? ''), (int) ($in['mtime'] ?? 0)));
+
+        case 'env-example':
+            $app = laravelApp($str('id'));
+            if ($app === null || is_file($app['path'] . '/.env') || !is_file($app['path'] . '/.env.example')) {
+                fail('không tạo được .env (đã có .env hoặc thiếu .env.example)');
+            }
+            if (!copy($app['path'] . '/.env.example', $app['path'] . '/.env')) {
+                fail('không ghi được .env');
+            }
+            out(['ok' => true, 'out' => 'Đã tạo .env từ .env.example. Nhớ chạy key:generate nếu APP_KEY trống.']);
+
+        /* ----- Git, mở thư mục, chứng chỉ ----- */
+        case 'git-fetch':
+            $path = $str('path');
+            if (openablePath($path) === null || gitInfo($path) === null) {
+                fail('không phải repo git của dự án');
+            }
+            out(['ok' => true, 'job' => startUserJob('git fetch · ' . basename($path), gitFetchScript($path))]);
+
+        case 'open-explorer':
+            out(openExplorer($str('path')));
+
+        case 'cert-regen':
+            $st = certStatus();
+            if (!$st['mkcert']) {
+                fail('chưa cài mkcert');
+            }
+            $extra = array_values(array_intersect(array_map('strval', (array) ($in['extra'] ?? [])), $st['uncovered']));
+            // giữ các SAN cũ ngoài bộ mặc định để không làm mất domain đang dùng
+            $keep = array_values(array_filter($st['sans'], static fn ($s) => preg_match(RE_HOST, strtolower($s)) && $s !== 'localhost'));
+            out(['ok' => true, 'job' => startUserJob('Tạo lại chứng chỉ mkcert', (string) certRegenScript(array_merge($keep, $extra)))]);
+
+        /* ----- Database nâng cao ----- */
+        case 'db-restore':
+            $script = dbRestoreScript($str('file'), $str('db'));
+            if ($script === null) {
+                fail('file hoặc tên database không hợp lệ');
+            }
+            out(['ok' => true, 'job' => startUserJob('Khôi phục ' . $str('db') . ' từ ' . basename($str('file')), $script)]);
+
+        case 'db-backup-auto':
+            try {
+                $dbs = autoBackupTargets();
+            } catch (Throwable $e) {
+                fail('MySQL: ' . $e->getMessage());
+            }
+            if (!$dbs) {
+                fail('Chưa chọn database nào (Cài đặt → Tự sao lưu database).');
+            }
+            out(['ok' => true, 'job' => startUserJob('Sao lưu ' . count($dbs) . ' database (theo cài đặt)', autoBackupScript($dbs))]);
+
+        case 'backup-delete':
+            $f = backupPath($str('file'));
+            if ($f === null) {
+                fail('file không hợp lệ');
+            }
+            out(['ok' => @unlink($f), 'out' => 'Đã xóa ' . basename($f)]);
+
+        case 'slow-set':
+            out(slowSet(!empty($in['on']), (float) ($in['long'] ?? 1), !empty($in['noindex'])));
+
+        case 'slow-clear':
+            out(slowClear());
 
         case 'nginx-check':
         case 'nginx-save':

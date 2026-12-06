@@ -142,7 +142,7 @@ function procUnits(): array
     $r = userSystemd('systemctl', ['list-units', '--all', '--no-legend', '--plain', '--no-pager', 'dp-*.service']);
     $names = [];
     foreach (explode("\n", $r['out']) as $l) {
-        if (preg_match('/^(dp-[a-z0-9-]+\.service)\s/', trim($l), $m)) {
+        if (preg_match('/^(dp-[a-z0-9-]+\.service)\s/', trim($l), $m) && !str_starts_with($m[1], 'dp-job-')) {
             $names[] = $m[1];
         }
     }
@@ -460,4 +460,23 @@ function portKill(int $port, int $pid, string $sig): array
         }
     }
     return ['ok' => false, 'out' => 'cổng/tiến trình không còn (tải lại)'];
+}
+
+/**
+ * Job nền chạy bằng systemd user unit (không bị giết khi tiến trình gọi kết thúc, vd. collector
+ * là service oneshot). Log và mã thoát giống startUserJob nên xem được bằng ?part=job.
+ */
+function startUserUnitJob(string $title, string $script): ?string
+{
+    global $HOME, $PATH;
+    $id = 'u-' . bin2hex(random_bytes(6));
+    $log = userJobsDir() . "/$id.log";
+    file_put_contents($log, "▶ $title\n");
+    $inner = "( set -e\n" . $script . "\n)\nrc=\$?\necho \"[exit:\$rc]\"";
+    $r = userSystemd('systemd-run', ['--collect', '--quiet', '--unit=dp-job-' . substr($id, 2) . '.service',
+        '--description=Dev Portal job: ' . $title, '--working-directory=' . $HOME,
+        '--setenv=HOME=' . $HOME, '--setenv=PATH=' . $PATH,
+        '--property=StandardOutput=append:' . $log, '--property=StandardError=append:' . $log,
+        '--', '/bin/bash', '-c', $inner]);
+    return $r['ok'] ? $id : null;
 }

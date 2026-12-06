@@ -41,6 +41,11 @@ const SETTINGS_SCHEMA = [
     'toast_resolved'   => [false, null, null, 'Thông báo Windows khi cảnh báo hết'],
     'projects_dir'     => ['', '#^(/[^\0]{1,250})?$#', null, 'Thư mục dự án (trống = ~/workspace/projects)'],
     'vhdx_path'        => ['', '#^(/mnt/[a-z]/[^\0]{1,250}\.vhdx)?$#i', null, 'Đường dẫn ext4.vhdx (trống = tự tìm)'],
+    'win_mem'          => [true, null, null, 'Đo RAM VmmemWSL bên Windows (powershell.exe, 5 phút/lần)'],
+    'editor'           => ['vscode', '/^(vscode|cursor)$/', null, 'Mở dự án bằng (vscode hoặc cursor)'],
+    'backup_dbs'       => ['', '/^(\*|[A-Za-z0-9_]{1,64}(,[A-Za-z0-9_]{1,64}){0,30})?$/', null, 'Tự sao lưu database (tên cách nhau bởi dấu phẩy, * = tất cả, trống = tắt)'],
+    'backup_hour'      => [3, 0, 23, 'Giờ tự sao lưu (0–23)'],
+    'backup_keep'      => [7, 1, 60, 'Số bản tự sao lưu giữ lại cho mỗi database'],
 ];
 
 /* ---------- Môi trường chạy lệnh ---------- */

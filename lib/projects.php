@@ -139,6 +139,19 @@ function projectDomains(string $path, string $name, array $servers): array
     return $doms;
 }
 
+/** Thư mục nhóm (con trực tiếp của thư mục dự án mà bản thân không phải dự án), vd. laravel, vuejs. */
+function projectGroups(): array
+{
+    $base = projectsBase();
+    $r = [];
+    foreach (is_dir($base) ? (scandir($base) ?: []) : [] as $a) {
+        if ($a[0] !== '.' && is_dir("$base/$a") && !is_link("$base/$a") && !isProject("$base/$a")) {
+            $r[] = $a;
+        }
+    }
+    return $r;
+}
+
 /** Toàn bộ dự án (tối đa 2 cấp: projects/<nhóm>/<dự án> hoặc projects/<dự án>). */
 function projects(): array
 {
@@ -204,5 +217,5 @@ function projects(): array
             }
         }
     }
-    return ['base' => $base, 'items' => $items, 'other' => $other];
+    return ['base' => $base, 'items' => $items, 'other' => $other, 'groups' => projectGroups()];
 }

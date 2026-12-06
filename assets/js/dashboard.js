@@ -5,7 +5,7 @@ import { $, esc, fmtBytes, get } from './core.js';
 const RANGES = ['1h', '6h', '24h', '7d', '30d'];
 const RANGE_LABEL = { '1h': '1 giờ', '6h': '6 giờ', '24h': '24 giờ', '7d': '7 ngày', '30d': '30 ngày' };
 const VHDX_SLACK_WARN = 20 * 1024 ** 3; // VHDX lớn hơn dữ liệu thật quá mức này thì nên compact
-const SPARK = ['cpu.pct', 'mem.used', 'swap.used', 'disk.used', 'vhdx.size', 'mysql.qps'];
+const SPARK = ['cpu.pct', 'mem.used', 'swap.used', 'disk.used', 'vhdx.size', 'mysql.qps', 'win.vmmem'];
 
 const fmtPct = (v) => (v == null ? '–' : v.toFixed(v < 10 ? 1 : 0) + '%');
 const fmtRate = (v) => (v == null ? '–' : (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('vi-VN')) + '/s');
@@ -22,8 +22,8 @@ const BYTE_INCRS = [1, 1024, 1024 ** 2, 1024 ** 3, 1024 ** 4]
 /* Mỗi biểu đồ một đơn vị, một trục y (không dùng trục kép). */
 const CHARTS = [
   { id: 'cpu', title: 'CPU', unit: 'pct', max: 100, metrics: ['cpu.pct'], labels: { 'cpu.pct': 'CPU' } },
-  { id: 'mem', title: 'RAM của WSL', unit: 'bytes', metrics: ['mem.used', 'mem.cache', 'swap.used'],
-    labels: { 'mem.used': 'Đang dùng', 'mem.cache': 'Cache', 'swap.used': 'Swap' } },
+  { id: 'mem', title: 'RAM của WSL', unit: 'bytes', metrics: ['mem.used', 'mem.cache', 'swap.used', 'win.vmmem'],
+    labels: { 'mem.used': 'Đang dùng', 'mem.cache': 'Cache', 'swap.used': 'Swap', 'win.vmmem': 'VmmemWSL (Task Manager)' } },
   { id: 'svc', title: 'RAM theo dịch vụ', unit: 'bytes', metrics: ['svc.mem.*'], prefix: 'svc.mem.', order: 'svc' },
   { id: 'disk', title: 'Ổ đĩa: dữ liệu trong WSL và file ext4.vhdx', unit: 'bytes', metrics: ['disk.used', 'vhdx.size'],
     labels: { 'disk.used': 'Dữ liệu trong WSL', 'vhdx.size': 'ext4.vhdx trên Windows' } },
@@ -120,6 +120,10 @@ function renderKpis() {
   $('#kpis').innerHTML = [
     tile('CPU', fmtPct(m['cpu.pct']), `tải ${s.load[0].toFixed(2)} · ${s.cpus} CPU`, sp('cpu.pct', 100)),
     tile('RAM của WSL', fmtBytes(s.mem_used), `/ ${fmtBytes(s.mem_total)} (${Math.round(memP)}%)`, sp('mem.used', s.mem_total), lvl(memP, 'RAM')),
+    m['win.vmmem'] != null ? tile('VmmemWSL (Windows)', fmtBytes(m['win.vmmem']),
+      `WSL thật sự dùng ${fmtBytes(s.mem_used)}` + (m['win.total'] ? `<div>Windows: ${fmtBytes(m['win.used'])} / ${fmtBytes(m['win.total'])}</div>` : ''),
+      sp('win.vmmem', m['win.total'] || null),
+      m['win.vmmem'] - s.mem_used > 2 * 1024 ** 3 ? tag('warn', '▲', 'cache giữ RAM') : '') : '',
     tile('Swap', fmtBytes(s.swap_used), s.swap_total ? `/ ${fmtBytes(s.swap_total)} (${Math.round(swapP)}%)` : 'không có swap', sp('swap.used', s.swap_total || null), lvl(swapP, 'swap')),
     tile('Ổ đĩa trong WSL', fmtBytes(diskUsed), `còn trống ${fmtBytes(s.disk_free)}`, sp('disk.used'), lvl(diskP, 'ổ')),
     tile('ext4.vhdx', vhdx != null ? fmtBytes(vhdx) : '–',

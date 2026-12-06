@@ -20,6 +20,9 @@ require __DIR__ . '/lib/store.php';
 require __DIR__ . '/lib/sitemon.php';
 require __DIR__ . '/lib/alerts.php';
 require __DIR__ . '/lib/nginx.php';
+require __DIR__ . '/lib/projects.php';
+require __DIR__ . '/lib/procs.php';
+require __DIR__ . '/lib/dbtools.php';
 
 $verbose = in_array('-v', $argv, true);
 
@@ -72,6 +75,24 @@ $probe('mem', static function () use (&$v, &$ctx): void {
     $v['mem.cache'] = ($m['Buffers'] ?? 0) + ($m['Cached'] ?? 0) + ($m['SReclaimable'] ?? 0) - ($m['Shmem'] ?? 0);
     $v['swap.used'] = max(0, ($m['SwapTotal'] ?? 0) - ($m['SwapFree'] ?? 0));
     $ctx['swap_total'] = $m['SwapTotal'] ?? 0;
+});
+
+/* RAM nhìn từ Windows (VmmemWSL): đo 5 phút/lần, các phút giữa dùng lại số đo gần nhất */
+$probe('win', static function () use (&$v, $now): void {
+    if (!cfg('win_mem')) {
+        return;
+    }
+    $last = kvGet('win.mem');
+    if (!is_array($last) || $last['ts'] < $now - 290) {
+        $w = winMem();
+        $last = $w !== null ? $w + ['ts' => $now] : (is_array($last) ? $last : null);
+        kvSet('win.mem', $last);
+    }
+    if (is_array($last) && $last['ts'] >= $now - 600) {
+        $v['win.vmmem'] = $last['vmmem'];
+        $v['win.total'] = $last['total'];
+        $v['win.used'] = max(0, $last['total'] - $last['free']);
+    }
 });
 
 /* Ổ đĩa trong WSL */
@@ -209,6 +230,13 @@ try {
     fwrite(STDERR, 'collector: không ghi được ' . storePath() . ': ' . $e->getMessage() . "\n");
     exit(1);
 }
+
+/* Tự sao lưu database theo lịch (Cài đặt → backup_dbs, backup_hour) */
+$probe('backup', static function () use ($now, &$errors): void {
+    if (($job = autoBackupMaybe($now)) !== null) {
+        $errors[] = "backup: đã chạy job $job";
+    }
+});
 
 /* Cảnh báo: chạy sau khi đã ghi số liệu; lỗi ở đây không làm mất số liệu */
 $events = [];

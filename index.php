@@ -23,6 +23,9 @@ require __DIR__ . '/lib/projects.php';
 require __DIR__ . '/lib/hosts.php';
 require __DIR__ . '/lib/procs.php';
 require __DIR__ . '/lib/diskusage.php';
+require __DIR__ . '/lib/laravel.php';
+require __DIR__ . '/lib/workspace.php';
+require __DIR__ . '/lib/dbtools.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -49,7 +52,7 @@ if ($part !== '') {
                 'mysql'    => mysqlInfo(),
                 'redis'    => redisInfo(),
                 // từ collector (mẫu mới nhất): CPU %, kích thước VHDX
-                'metrics'  => storeLatest(['cpu.pct', 'vhdx.size', 'vhdx.alloc']),
+                'metrics'  => storeLatest(['cpu.pct', 'vhdx.size', 'vhdx.alloc', 'win.vmmem', 'win.total', 'win.used']),
                 'collector' => storeLastTs(),
                 'alerts'   => alertsOpen(),
             ]);
@@ -120,6 +123,24 @@ if ($part !== '') {
             out(portsDetail());
         case 'du':
             out(duRead());
+        case 'laravel':
+            out(['ok' => true, 'apps' => laravelApps(), 'cmds' => array_map(static fn ($c) => ['label' => $c[1], 'confirm' => $c[2], 'args' => implode(' ', $c[0])], ARTISAN_CMDS)]);
+        case 'laravel-env':
+        case 'laravel-log':
+            $app = laravelApp((string) ($_GET['id'] ?? ''));
+            if ($app === null) {
+                fail('ứng dụng không hợp lệ');
+            }
+            out($part === 'laravel-env' ? envRead($app)
+                : laravelLog($app, (string) ($_GET['file'] ?? ''), (string) ($_GET['level'] ?? ''), (string) ($_GET['q'] ?? '')));
+        case 'git':
+            out(projectsGit() + ['distro' => wslDistro(), 'editor' => cfg('editor')]);
+        case 'certs':
+            out(certStatus(($_GET['win'] ?? '') === '1'));
+        case 'db-extra':
+            out(['ok' => true, 'backups' => dbBackups(), 'dir' => backupDir(), 'slow' => slowStatus(),
+                 'auto' => ['dbs' => cfg('backup_dbs'), 'hour' => cfg('backup_hour'), 'keep' => cfg('backup_keep'),
+                            'last' => is_file(storePath()) ? kvGet('backup.day') : null]]);
         case 'sitestats':
             out(siteStats());
         case 'updates':
@@ -168,6 +189,7 @@ if ($act !== '') {
       <a data-tab="overview" title="Tổng quan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/></svg><span>Tổng quan</span></a>
     <div class="navgroup">Web</div>
       <a data-tab="sites" title="Dự án &amp; site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Dự án &amp; site</span></a>
+      <a data-tab="laravel" title="Laravel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5zM3 13l9 5 9-5M3 18l9 5 9-5" transform="scale(.92) translate(1 -1)"/></svg><span>Laravel</span></a>
       <a data-tab="nginx" title="Nginx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h16v6H4z"/><path d="M8 7h.01M8 17h.01"/></svg><span>Nginx</span></a>
       <a data-tab="procs" title="Tác vụ &amp; cổng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Tác vụ &amp; cổng</span></a>
       <a data-tab="services" title="Dịch vụ"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Dịch vụ</span></a>
@@ -232,22 +254,36 @@ if ($act !== '') {
 <main id="tab-sites" class="tab" hidden>
   <section class="card wide" id="c-hosts" hidden></section>
   <section class="card wide" id="c-projects"><h2>Dự án</h2><div class="muted">đang tải…</div></section>
-  <section class="card wide"><h2>Tạo site Laravel / PHP mới (wildcard *.test)</h2>
+  <section class="card wide" id="c-certs" hidden></section>
+  <section class="card wide"><h2>Tạo dự án mới</h2>
     <form class="form" id="siteForm">
       <input type="text" id="sf-name" placeholder="ten-site (chữ thường, số, -)" required pattern="[a-z0-9][a-z0-9\-]{0,40}">
       <select id="sf-type">
         <option value="laravel">Laravel (composer create-project)</option>
         <option value="php">PHP trống (public/index.php)</option>
-        <option value="git">Clone từ git</option>
+        <option value="wordpress">WordPress (bản mới nhất + wp-config)</option>
+        <option value="vite-vue">Vue + Vite</option>
+        <option value="vite-vue-ts">Vue + Vite + TypeScript</option>
+        <option value="vite-react">React + Vite</option>
+        <option value="vite-react-ts">React + Vite + TypeScript</option>
+        <option value="git">Clone từ git (tự cài composer/npm, .env)</option>
       </select>
+      <select id="sf-group" title="Thư mục đặt dự án" style="display:none"><option value="">(thư mục gốc)</option></select>
       <input type="text" id="sf-git" placeholder="https://github.com/user/repo.git" style="display:none;min-width:300px">
       <select id="sf-php"></select>
       <label><input type="checkbox" id="sf-db" checked> tạo database</label>
       <button class="primary" type="submit">Tạo site</button>
     </form>
-    <div class="muted" id="sf-note"></div>
+    <div class="muted" id="sf-note">Laravel và PHP trống nằm trong thư mục site wildcard nên có ngay domain <span class="mono">tên.test</span>. Loại khác: bấm "Tạo domain" trong danh sách dự án sau khi tạo.</div>
   </section>
   <section class="card wide" id="c-sites"><h2>Site Laravel: PHP, quyền, log (<span id="sitesdir"></span>)</h2><div id="t-sites" class="muted">đang tải…</div></section>
+</main>
+
+<main id="tab-laravel" class="tab" hidden>
+  <section class="card wide" id="c-lv-head"><h2>Laravel</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-lv-artisan"></section>
+  <section class="card wide" id="c-lv-env"></section>
+  <section class="card wide" id="c-lv-log"></section>
 </main>
 
 <main id="tab-procs" class="tab" hidden>
@@ -277,6 +313,8 @@ if ($act !== '') {
     </form>
   </section>
   <section class="card wide" id="c-dbs"><h2>Database</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-db-backups"><h2>Sao lưu &amp; khôi phục</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-db-slow"></section>
 </main>
 
 <main id="tab-php" class="tab" hidden>

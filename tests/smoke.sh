@@ -25,7 +25,7 @@ else
 fi
 
 echo "▶ Không truy cập trực tiếp được lib/ và collector"
-for p in lib/bootstrap.php lib/probes.php lib/actions.php lib/store.php lib/procs.php lib/diskusage.php lib/hosts.php collector.php du.php; do
+for p in lib/bootstrap.php lib/probes.php lib/actions.php lib/store.php lib/procs.php lib/diskusage.php lib/hosts.php lib/laravel.php lib/workspace.php lib/dbtools.php collector.php du.php; do
   [ -f "$p" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$p")
   [ "$code" = 404 ] || [ "$code" = 403 ] && ok "$p → $code" || bad "$p → $code (cần 403/404)"
@@ -66,6 +66,12 @@ if [ -f lib/store.php ]; then
   json 'proc-log&unit=nginx.service'             '$j["ok"] === false'
   json 'ports'     '$j["ok"] === true && count($j["items"]) > 0 && isset($j["items"][0]["port"], $j["items"][0]["killable"])'
   json 'du'        '$j["ok"] === true && isset($j["disk"]["avail"])'
+  json 'laravel'   '$j["ok"] === true && is_array($j["apps"]) && isset($j["cmds"]["migrate"])'
+  json 'laravel-env&id=/etc'                     '$j["ok"] === false'
+  json 'laravel-log&id=/etc/passwd'              '$j["ok"] === false'
+  json 'git'       '$j["ok"] === true && is_array($j["items"]) && array_key_exists("distro", $j)'
+  json 'certs'     '$j["ok"] === true && is_array($j["sans"]) && is_array($j["uncovered"])'
+  json 'db-extra'  '$j["ok"] === true && is_array($j["backups"]) && isset($j["slow"], $j["auto"])'
 fi
 
 echo "▶ Trang HTML và tài nguyên tĩnh"
@@ -76,7 +82,7 @@ for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|sr
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
 
-for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/js/nginx.js assets/js/projects.js assets/js/procs.js assets/js/disk.js assets/vendor/uPlot.esm.js; do
+for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/js/nginx.js assets/js/projects.js assets/js/procs.js assets/js/disk.js assets/js/laravel.js assets/js/db.js assets/vendor/uPlot.esm.js; do
   [ -f "$a" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
@@ -99,7 +105,7 @@ v 0 'server { return 200 "a;b # access_log /x"; }'   'chuỗi có ; và # không
 echo "▶ Bảo vệ thao tác ghi"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
 [ "$code" = 403 ] && ok "POST thiếu token → 403" || bad "POST thiếu token → $code"
-for a in proc port-kill du-clean cache-clean hosts-add; do
+for a in proc port-kill du-clean cache-clean hosts-add artisan env-save db-restore cert-regen open-explorer slow-set; do
   code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$BASE/?act=$a")
   [ "$code" = 403 ] && ok "POST $a thiếu token → 403" || bad "POST $a thiếu token → $code"
 done

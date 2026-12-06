@@ -244,3 +244,31 @@ table.du tr.du-proj td{border-top:1px solid var(--line);border-bottom:0;padding-
 table.du tr.du-item td{border-bottom:0;padding-top:2px;padding-bottom:2px;font-size:13px}
 table.du tr.du-item td:first-child{padding-left:16px}
 @media (max-width:640px){table.ports td.cmdcell{max-width:220px}}
+
+/* ---------- Dự án: git, mở editor ---------- */
+.gitcell{margin:2px 0 6px}
+.gitcell .tag{margin-top:3px}
+button.linkbtn{border:0;background:none;color:var(--accent);padding:0 4px;font-size:12px}
+button.linkbtn:hover:not(:disabled){text-decoration:underline;background:none}
+.openlinks{margin-left:8px;font-size:12px;white-space:nowrap}
+.openlinks a{margin-right:2px}
+
+/* ---------- Laravel ---------- */
+.artgroup{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0}
+.artgroup>.muted{min-width:80px}
+.artgroup button{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+textarea.envedit{width:100%;min-height:360px;resize:vertical;background:var(--code);color:var(--codetext);border:0;border-radius:8px;padding:12px;
+  font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:4;box-sizing:border-box}
+.lvlog{margin-top:10px;border-top:1px solid var(--line)}
+.lvitem{border-bottom:1px solid var(--line);padding:6px 0;cursor:pointer}
+.lvitem:hover{background:color-mix(in srgb,var(--accent) 4%,transparent)}
+.lvline{display:flex;gap:8px;align-items:baseline;min-width:0}
+.lvline .tag{flex:none}
+.lvline .mono{flex:none}
+.lvmsg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lvitem.open .lvmsg{white-space:normal;word-break:break-word}
+.lvitem pre.log{margin-top:6px;max-height:40vh;cursor:text}
+@media (max-width:640px){.lvline{flex-wrap:wrap}.lvline .mono{order:3}}
+.sqltext{max-width:640px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv>div{min-width:0;overflow-wrap:anywhere}
+#c-sites h2{overflow-wrap:anywhere}
