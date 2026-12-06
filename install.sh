@@ -92,7 +92,7 @@ for u in devportal-collector.service devportal-collector.timer; do
 done
 systemctl daemon-reload
 systemctl enable --now devportal-collector.timer
-systemctl list-timers devportal-collector.timer --no-pager | head -n 2
+systemctl list-timers devportal-collector.timer --no-pager 2>/dev/null | head -n 2 || true   # head đóng pipe sớm: bỏ qua SIGPIPE (pipefail)
 
 echo "▶ 7/7 Cấu hình nginx cho portal.test và log cho collector"
 CONFP=/etc/nginx/conf.d/portal.conf
