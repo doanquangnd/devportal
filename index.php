@@ -15,6 +15,7 @@ define('DEVPORTAL', 1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/actions.php';
+require __DIR__ . '/lib/store.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -40,6 +41,9 @@ if ($part !== '') {
                 'ports'    => ports(),
                 'mysql'    => mysqlInfo(),
                 'redis'    => redisInfo(),
+                // từ collector (mẫu mới nhất): CPU %, kích thước VHDX
+                'metrics'  => storeLatest(['cpu.pct', 'vhdx.size', 'vhdx.alloc']),
+                'collector' => storeLastTs(),
             ]);
         case 'static':
             out([
@@ -51,6 +55,8 @@ if ($part !== '') {
                 'sites'    => sites(),
                 'logs'     => logSources(),
             ]);
+        case 'history':
+            out(storeHistory(explode(',', (string) ($_GET['m'] ?? '')), (string) ($_GET['range'] ?? '1h')));
         case 'updates':
             out(updates());
         case 'job':

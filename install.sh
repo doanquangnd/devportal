@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cài Dev Portal (bản điều khiển) trong WSL2 Ubuntu.
 # Chạy:  sudo bash install.sh
-# Cần có sẵn trong cùng thư mục: index.php, devctl
+# Cần có sẵn trong cùng thư mục: index.php, collector.php, devctl, lib/, assets/, systemd/
 set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Hãy chạy bằng sudo: sudo bash install.sh"; exit 1; }
@@ -15,11 +15,13 @@ PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
 CERT=$DEV_HOME/.certs/test.pem
 KEY=$DEV_HOME/.certs/test-key.pem
 
-[ -f "$HERE/index.php" ] && [ -f "$HERE/devctl" ] || { echo "Thiếu index.php hoặc devctl cạnh install.sh"; exit 1; }
+for f in index.php collector.php devctl lib/bootstrap.php systemd/devportal-collector.timer; do
+  [ -f "$HERE/$f" ] || { echo "Thiếu $f cạnh install.sh"; exit 1; }
+done
 command -v nginx >/dev/null || { echo "Chưa cài nginx"; exit 1; }
 command -v systemd-run >/dev/null || { echo "Không có systemd-run: bật systemd=true trong /etc/wsl.conf rồi wsl --shutdown"; exit 1; }
 
-echo "▶ 1/6 Cấu hình /etc/devportal.conf"
+echo "▶ 1/7 Cấu hình /etc/devportal.conf"
 cat >/etc/devportal.conf <<EOF
 DEV_USER=$DEV_USER
 DEV_HOME=$DEV_HOME
@@ -28,11 +30,11 @@ EOF
 chown root:root /etc/devportal.conf
 chmod 644 /etc/devportal.conf
 
-echo "▶ 2/6 Cài devctl (thuộc root, chỉ root ghi được)"
+echo "▶ 2/7 Cài devctl (thuộc root, chỉ root ghi được)"
 install -o root -g root -m 755 "$HERE/devctl" /usr/local/bin/devctl
 install -d -o root -g root -m 755 /etc/devportal /var/lib/devportal/jobs
 
-echo "▶ 3/6 Cho phép $DEV_USER chạy đúng một lệnh với sudo, không hỏi mật khẩu"
+echo "▶ 3/7 Cho phép $DEV_USER chạy đúng một lệnh với sudo, không hỏi mật khẩu"
 SUDOERS=/etc/sudoers.d/devportal
 TMP=$(mktemp)
 echo "$DEV_USER ALL=(root) NOPASSWD: /usr/local/bin/devctl" >"$TMP"
@@ -40,7 +42,7 @@ visudo -cf "$TMP" >/dev/null
 install -o root -g root -m 440 "$TMP" "$SUDOERS"
 rm -f "$TMP"
 
-echo "▶ 4/6 Chuyển 'map \$site \$php_sock' sang file do devctl quản lý"
+echo "▶ 4/7 Chuyển 'map \$site \$php_sock' sang file do devctl quản lý"
 PHPVER=""
 if [ -e /usr/bin/php ]; then
   PHPVER=$(basename "$(realpath /usr/bin/php)" | sed 's/^php//')
@@ -68,12 +70,29 @@ DEVCTL_INNER=1 SUDO_USER="$DEV_USER" /usr/local/bin/devctl php-map default "$PHP
   exit 1
 }
 
-echo "▶ 5/6 Cài portal vào $PORTAL_DIR"
+echo "▶ 5/7 Cài portal vào $PORTAL_DIR"
 install -d -o "$DEV_USER" -g "$DEV_USER" -m 755 "$PORTAL_DIR"
-install -o "$DEV_USER" -g "$DEV_USER" -m 644 "$HERE/index.php" "$PORTAL_DIR/index.php"
+if [ "$(realpath "$HERE")" != "$(realpath "$PORTAL_DIR")" ]; then
+  install -o "$DEV_USER" -g "$DEV_USER" -m 644 "$HERE/index.php" "$HERE/collector.php" "$PORTAL_DIR/"
+  for d in lib assets; do
+    cp -a "$HERE/$d" "$PORTAL_DIR/"
+    chown -R "$DEV_USER:$DEV_USER" "$PORTAL_DIR/$d"
+  done
+else
+  echo "   portal chạy ngay tại $PORTAL_DIR, không cần sao chép"
+fi
 install -d -o "$DEV_USER" -g "$DEV_USER" -m 700 "$DEV_HOME/.devportal" "$DEV_HOME/.devportal/jobs" "$DEV_HOME/.devportal/trash"
 
-echo "▶ 6/6 Cấu hình nginx cho portal.test"
+echo "▶ 6/7 Cài collector (systemd timer mỗi phút, chạy bằng $DEV_USER)"
+for u in devportal-collector.service devportal-collector.timer; do
+  sed -e "s|@USER@|$DEV_USER|g" -e "s|@DIR@|$PORTAL_DIR|g" "$HERE/systemd/$u" >"/etc/systemd/system/$u"
+  chmod 644 "/etc/systemd/system/$u"
+done
+systemctl daemon-reload
+systemctl enable --now devportal-collector.timer
+systemctl list-timers devportal-collector.timer --no-pager | head -n 2
+
+echo "▶ 7/7 Cấu hình nginx cho portal.test"
 CONFP=/etc/nginx/conf.d/portal.conf
 if [ ! -f "$CONFP" ]; then
   if [ -f "$CERT" ] && [ -f "$KEY" ]; then

@@ -1,0 +1,13 @@
+# Mẫu: install.sh thay @USER@ và @DIR@ rồi cài vào /etc/systemd/system/
+[Unit]
+Description=Dev Portal: đo số liệu và ghi lịch sử (SQLite)
+After=mysql.service nginx.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+ExecStart=/usr/bin/php @DIR@/collector.php
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=50

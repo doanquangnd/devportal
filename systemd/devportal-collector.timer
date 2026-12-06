@@ -1,0 +1,9 @@
+[Unit]
+Description=Dev Portal: chạy collector mỗi phút
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

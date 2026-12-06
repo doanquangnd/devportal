@@ -83,8 +83,9 @@ function systemInfo(): array
         'mem_used'   => max(0, $total - $avail),
         'swap_total' => $mem['SwapTotal'] ?? 0,
         'swap_used'  => max(0, ($mem['SwapTotal'] ?? 0) - ($mem['SwapFree'] ?? 0)),
-        'disk_total' => (int) @disk_total_space('/'),
-        'disk_free'  => (int) @disk_free_space('/'),
+        // như df: dung lượng dùng được = đã dùng + còn trống (không tính phần dành cho root)
+        'disk_total' => ($disk = diskInfo())['used'] + $disk['avail'],
+        'disk_free'  => $disk['avail'],
         'load'       => [(float) ($load[0] ?? 0), (float) ($load[1] ?? 0), (float) ($load[2] ?? 0)],
         'uptime'     => $up,
         'cpus'       => (int) $cpu,
@@ -435,4 +436,93 @@ function readLog(string $src, int $lines): array
     }
     $r = devctl(['log', $src, (string) $lines], 20);
     return ['ok' => $r['ok'], 'text' => $r['out'], 'error' => $r['ok'] ? null : $r['out']];
+}
+
+/* ---------- Số liệu nhẹ cho collector ---------- */
+
+/** Bộ đếm CPU tích lũy từ /proc/stat: [tổng, rảnh (idle + iowait)]. */
+function cpuTimes(): ?array
+{
+    $line = strtok((string) @file_get_contents('/proc/stat'), "\n");
+    if (!is_string($line) || !preg_match('/^cpu\s+(.+)$/', $line, $m)) {
+        return null;
+    }
+    $f = array_map('intval', preg_split('/\s+/', trim($m[1])) ?: []);
+    // user nice system idle iowait irq softirq steal (guest đã nằm trong user)
+    $total = array_sum(array_slice($f, 0, 8));
+    return [$total, ($f[3] ?? 0) + ($f[4] ?? 0)];
+}
+
+/** /proc/meminfo (byte). */
+function memInfo(): array
+{
+    $mem = [];
+    foreach (file('/proc/meminfo') ?: [] as $l) {
+        if (preg_match('/^(\w+):\s+(\d+)/', $l, $m)) {
+            $mem[$m[1]] = (int) $m[2] * 1024;
+        }
+    }
+    return $mem;
+}
+
+/** Ổ / theo df (byte): total, used, avail. */
+function diskInfo(string $path = '/'): array
+{
+    $out = sh('df -B1 --output=size,used,avail -- ' . escapeshellarg($path), 5);
+    if (preg_match('/(\d+)\s+(\d+)\s+(\d+)\s*$/', $out, $m)) {
+        return ['total' => (int) $m[1], 'used' => (int) $m[2], 'avail' => (int) $m[3]];
+    }
+    $total = (int) @disk_total_space($path);
+    $avail = (int) @disk_free_space($path);
+    return ['total' => $total, 'used' => $total - $avail, 'avail' => $avail];
+}
+
+/** Trạng thái MySQL rút gọn (không quét information_schema). */
+function mysqlStatus(): ?array
+{
+    if (!extension_loaded('pdo_mysql')) {
+        return null;
+    }
+    try {
+        $st = [];
+        $q = "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Questions','Slow_queries')";
+        foreach (pdo()->query($q) as $row) {
+            $st[$row['Variable_name']] = (int) $row['Value'];
+        }
+        return $st;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/** Tìm file ext4.vhdx của distro trên ổ Windows (/mnt/c). */
+function vhdxFind(): ?string
+{
+    if (VHDX_PATH !== '') {
+        return VHDX_PATH;
+    }
+    $out = sh("sh -c 'ls -1d /mnt/c/WSL/*/ext4.vhdx /mnt/c/Users/*/AppData/Local/wsl/*/ext4.vhdx"
+        . " /mnt/c/Users/*/AppData/Local/Packages/CanonicalGroupLimited*/LocalState/ext4.vhdx 2>/dev/null'", 8);
+    $all = array_values(array_filter(explode("\n", $out), static fn ($l) => str_ends_with($l, 'ext4.vhdx')));
+    if ($all === []) {
+        return null;
+    }
+    // nhiều distro: ưu tiên đường dẫn chứa tên distro
+    $distro = (string) (getenv('WSL_DISTRO_NAME') ?: '');
+    foreach ($all as $p) {
+        if ($distro !== '' && stripos($p, $distro) !== false) {
+            return $p;
+        }
+    }
+    return $all[0];
+}
+
+/** Kích thước của VHDX: [logic, thực chiếm trên ổ] (byte), qua stat có timeout. */
+function vhdxStat(string $path): ?array
+{
+    $out = sh('stat -c ' . escapeshellarg('%s %b %B') . ' -- ' . escapeshellarg($path), 5);
+    if (!preg_match('/^(\d+) (\d+) (\d+)$/', $out, $m)) {
+        return null;
+    }
+    return [(int) $m[1], (int) $m[2] * (int) $m[3]];
 }

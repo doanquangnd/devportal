@@ -30,6 +30,7 @@ const RE_SITE_ANY = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/';
 const RE_VER      = '/^[78]\.[0-9]$/';
 const RE_DB       = '/^[A-Za-z0-9_]{1,64}$/';
 const DEVCTL      = '/usr/local/bin/devctl';
+const VHDX_PATH   = '';     // để trống = tự tìm ext4.vhdx trong /mnt/c (WSL, AppData)
 
 /* ---------- Môi trường chạy lệnh ---------- */
 $HOME = (string) (getenv('HOME') ?: '');
