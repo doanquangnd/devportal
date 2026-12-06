@@ -15,7 +15,7 @@ PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
 CERT=$DEV_HOME/.certs/test.pem
 KEY=$DEV_HOME/.certs/test-key.pem
 
-for f in index.php collector.php devctl lib/bootstrap.php systemd/devportal-collector.timer; do
+for f in index.php collector.php devctl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
   [ -f "$HERE/$f" ] || { echo "Thiếu $f cạnh install.sh"; exit 1; }
 done
 command -v nginx >/dev/null || { echo "Chưa cài nginx"; exit 1; }
@@ -92,7 +92,7 @@ systemctl daemon-reload
 systemctl enable --now devportal-collector.timer
 systemctl list-timers devportal-collector.timer --no-pager | head -n 2
 
-echo "▶ 7/7 Cấu hình nginx cho portal.test"
+echo "▶ 7/7 Cấu hình nginx cho portal.test và log cho collector"
 CONFP=/etc/nginx/conf.d/portal.conf
 if [ ! -f "$CONFP" ]; then
   if [ -f "$CERT" ] && [ -f "$KEY" ]; then
@@ -126,7 +126,18 @@ $SSL_LINES
 }
 EOF
 fi
-nginx -t
+# Log riêng có tên host để đếm request/5xx theo site (file nằm trong /var/log/nginx nên logrotate đã lo)
+CONFL=/etc/nginx/conf.d/01-devportal-log.conf
+if ! cmp -s "$HERE/nginx/01-devportal-log.conf" "$CONFL"; then
+  [ -f "$CONFL" ] && cp -p "$CONFL" "$CONFL.bak"
+  install -m 644 "$HERE/nginx/01-devportal-log.conf" "$CONFL"
+fi
+if ! nginx -t; then
+  echo "!! nginx -t lỗi, gỡ $CONFL"
+  if [ -f "$CONFL.bak" ]; then mv "$CONFL.bak" "$CONFL"; else rm -f "$CONFL"; fi
+  nginx -t && systemctl reload nginx
+  exit 1
+fi
 systemctl reload nginx
 
 echo

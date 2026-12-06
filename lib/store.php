@@ -199,6 +199,25 @@ function storeLatest(array $names, int $maxAge = 180): array
     return $r;
 }
 
+/** Tổng giá trị của các số liệu (hỗ trợ 'x.*') từ thời điểm $since. @return array<string,float> */
+function storeSums(array $patterns, int $since): array
+{
+    if (!is_file(storePath())) {
+        return [];
+    }
+    $r = [];
+    try {
+        $st = store()->prepare('SELECT SUM(s.v) FROM sample s JOIN metric m ON m.id = s.mid WHERE m.name = ? AND s.ts >= ?');
+        foreach (expandMetrics($patterns) as $n) {
+            $st->execute([$n, $since]);
+            $r[$n] = (float) $st->fetchColumn();
+        }
+    } catch (Throwable $e) {
+        // chưa có dữ liệu
+    }
+    return $r;
+}
+
 /** Thời điểm collector ghi gần nhất (null nếu chưa chạy). */
 function storeLastTs(): ?int
 {

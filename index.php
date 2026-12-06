@@ -16,6 +16,7 @@ require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/actions.php';
 require __DIR__ . '/lib/store.php';
+require __DIR__ . '/lib/sitemon.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -57,6 +58,8 @@ if ($part !== '') {
             ]);
         case 'history':
             out(storeHistory(explode(',', (string) ($_GET['m'] ?? '')), (string) ($_GET['range'] ?? '1h')));
+        case 'sitestats':
+            out(siteStats());
         case 'updates':
             out(updates());
         case 'job':
@@ -125,8 +128,11 @@ if ($act !== '') {
       <figure class="chart" id="ch-svc"><figcaption>RAM theo dịch vụ</figcaption><div class="plot"></div></figure>
       <figure class="chart" id="ch-disk"><figcaption>Ổ đĩa: dữ liệu trong WSL và ext4.vhdx</figcaption><div class="plot"></div></figure>
       <figure class="chart" id="ch-mysql"><figcaption>MySQL: truy vấn mỗi giây</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-req"><figcaption>nginx: request mỗi phút theo site</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-ms"><figcaption>Thời gian phản hồi của site (health check)</figcaption><div class="plot"></div></figure>
     </div>
   </section>
+  <section class="card wide" id="c-sitemon"><h2>Site</h2><div class="muted">đang tải…</div></section>
   <section class="card" id="c-system"><h2>Hệ thống</h2><div class="muted">đang tải…</div></section>
   <section class="card" id="c-ports"><h2>Cổng đang nghe</h2><div class="muted">đang tải…</div></section>
   <section class="card" id="c-mysql"><h2>MySQL</h2><div class="muted">đang tải…</div></section>

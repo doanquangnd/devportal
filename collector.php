@@ -17,6 +17,7 @@ define('DEVPORTAL', 1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/store.php';
+require __DIR__ . '/lib/sitemon.php';
 
 $verbose = in_array('-v', $argv, true);
 
@@ -129,6 +130,61 @@ $probe('redis', static function () use (&$v): void {
     if ($r['ok']) {
         $v['redis.mem'] = $r['memory'];
         $v['redis.ops'] = $r['ops'];
+    }
+});
+
+/* nginx: request, 5xx, thời gian xử lý trung bình theo site (đọc phần log mới) */
+$probe('nginx', static function () use (&$v): void {
+    if (!is_readable(NGINX_DP_LOG)) {
+        return;
+    }
+    [$state, $txt] = tailNew(NGINX_DP_LOG, kvGet('nginx.log'));
+    $first = kvGet('nginx.log') === null;
+    kvSet('nginx.log', $state);
+    if ($first) {
+        return; // lượt đầu chỉ đánh dấu cuối file
+    }
+    $tot = 0;
+    $tot5 = 0;
+    foreach (nginxCount($txt) as $site => $c) {
+        $v["site.req.$site"] = $c['req'];
+        $v["site.5xx.$site"] = $c['s5xx'];
+        $v["site.rt.$site"] = round($c['rt_sum'] / $c['req'] * 1000, 1);
+        $tot += $c['req'];
+        $tot5 += $c['s5xx'];
+    }
+    $v['nginx.req'] = $tot;
+    $v['nginx.5xx'] = $tot5;
+});
+
+/* Site: health check, lỗi mới trong log Laravel, failed_jobs (5 phút/lần), số worker */
+$probe('sites', static function () use (&$v, $ts): void {
+    $dirs = siteDirs();
+    $health = intdiv($ts, 60) % max(1, HEALTH_EVERY) === 0 ? siteHealth(array_keys($dirs)) : [];
+    foreach ($health as $n => $h) {
+        $k = metricSafe($n);
+        $v["site.code.$k"] = $h['code'];
+        if ($h['ms'] !== null) {
+            $v["site.ms.$k"] = $h['ms'];
+        }
+    }
+    $logState = kvGet('laravel.logs', []);
+    $newState = [];
+    foreach ($dirs as $n => $d) {
+        $k = metricSafe($n);
+        $had = isset($logState[$n]);
+        [$newState[$n], $cnt] = laravelNewErrors($d, is_array($logState[$n] ?? null) ? $logState[$n] : []);
+        if ($had) {
+            $v["site.err.$k"] = $cnt;
+        }
+        if (intdiv($ts, 60) % 5 === 0 && ($f = siteFailedJobs($d)) !== null) {
+            $v["site.failed.$k"] = $f;
+        }
+    }
+    kvSet('laravel.logs', $newState);
+    $workers = artisanWorkers();
+    foreach ($dirs as $n => $d) {
+        $v['site.workers.' . metricSafe($n)] = count($workers[$n] ?? []);
     }
 });
 

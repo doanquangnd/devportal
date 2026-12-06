@@ -9,7 +9,11 @@ const SPARK = ['cpu.pct', 'mem.used', 'swap.used', 'disk.used', 'vhdx.size', 'my
 
 const fmtPct = (v) => (v == null ? '–' : v.toFixed(v < 10 ? 1 : 0) + '%');
 const fmtRate = (v) => (v == null ? '–' : (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('vi-VN')) + '/s');
-const FMT = { pct: fmtPct, bytes: fmtBytes, rate: fmtRate };
+const fmtCount = (v) => (v == null ? '–' : (v < 10 && v % 1 ? v.toFixed(1) : Math.round(v).toLocaleString('vi-VN')));
+const fmtMs = (v) => (v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : Math.round(v) + ' ms');
+const FMT = { pct: fmtPct, bytes: fmtBytes, rate: fmtRate, count: fmtCount, ms: fmtMs };
+/* giống metricSafe() bên PHP: tên site → phần đuôi của tên số liệu */
+const metricSafe = (s) => s.toLowerCase().replace(/[^a-z0-9_@-]/g, '_').slice(0, 64);
 /* vạch chia trục byte theo bội 1024 (256 MB, 512 MB, 1 GB…) thay vì thập phân (476.8 MB) */
 const BYTE_INCRS = [1, 1024, 1024 ** 2, 1024 ** 3, 1024 ** 4]
   .flatMap((b) => [1, 2, 4, 8, 16, 32, 64, 128, 256, 512].map((k) => k * b))
@@ -20,10 +24,12 @@ const CHARTS = [
   { id: 'cpu', title: 'CPU', unit: 'pct', max: 100, metrics: ['cpu.pct'], labels: { 'cpu.pct': 'CPU' } },
   { id: 'mem', title: 'RAM của WSL', unit: 'bytes', metrics: ['mem.used', 'mem.cache', 'swap.used'],
     labels: { 'mem.used': 'Đang dùng', 'mem.cache': 'Cache', 'swap.used': 'Swap' } },
-  { id: 'svc', title: 'RAM theo dịch vụ', unit: 'bytes', metrics: ['svc.mem.*'], prefix: 'svc.mem.' },
+  { id: 'svc', title: 'RAM theo dịch vụ', unit: 'bytes', metrics: ['svc.mem.*'], prefix: 'svc.mem.', order: 'svc' },
   { id: 'disk', title: 'Ổ đĩa: dữ liệu trong WSL và file ext4.vhdx', unit: 'bytes', metrics: ['disk.used', 'vhdx.size'],
     labels: { 'disk.used': 'Dữ liệu trong WSL', 'vhdx.size': 'ext4.vhdx trên Windows' } },
   { id: 'mysql', title: 'MySQL: truy vấn mỗi giây', unit: 'rate', metrics: ['mysql.qps'], labels: { 'mysql.qps': 'Truy vấn/giây' } },
+  { id: 'req', title: 'nginx: request mỗi phút theo site', unit: 'count', metrics: ['site.req.*'], prefix: 'site.req.', order: 'sites' },
+  { id: 'ms', title: 'Thời gian phản hồi của site (health check)', unit: 'ms', metrics: ['site.ms.*'], prefix: 'site.ms.', order: 'sites' },
 ];
 
 let range = localStorage.getItem('dp.range') || '1h';
@@ -31,7 +37,9 @@ if (!RANGES.includes(range)) range = '1h';
 let spark = null;          // lịch sử 1 giờ cho sparkline
 let hist = null;           // lịch sử theo khoảng đang chọn
 let lastLive = null;
-let svcOrder = [];         // thứ tự cố định của dịch vụ → màu không đổi khi lọc
+/* thứ tự cố định của thực thể → màu đi theo thực thể, không đổi khi một series biến mất */
+const order = { svc: [], sites: [] };
+let siteStats = null;
 const plots = {};          // id → { u, key }
 let histTimer = null;
 
@@ -77,6 +85,18 @@ const tag = (cls, icon, text) => `<span class="tag ${cls}">${icon} ${esc(text)}<
 const sp = (m, max) => sparkSvg(spark?.series?.[m], max);
 const lastOf = (arr) => { for (let i = (arr?.length ?? 0) - 1; i >= 0; i--) if (arr[i] != null) return arr[i]; return null; };
 
+function siteTile() {
+  const S = siteStats;
+  if (!S) return tile('Site', '–', 'đang tải…');
+  const n = S.items.length;
+  const bad = S.items.filter((i) => i.code != null && (i.code === 0 || i.code >= 500));
+  const okN = S.items.filter((i) => i.code != null && i.code > 0 && i.code < 400).length;
+  const req = S.items.reduce((a, i) => a + i.req, 0);
+  const s5 = S.items.reduce((a, i) => a + i.s5xx, 0);
+  return tile('Site', `${okN}/${n}`, `phản hồi tốt${S.nginx_log ? ` · ${fmtCount(req)} request/giờ` : ''}`, '',
+    bad.length ? tag('bad', '●', bad.length + ' lỗi') : s5 ? tag('warn', '▲', s5 + ' lỗi 5xx') : '');
+}
+
 function renderKpis() {
   const L = lastLive;
   if (!L) return;
@@ -104,6 +124,7 @@ function renderKpis() {
       sp('vhdx.size'), slack != null && slack > VHDX_SLACK_WARN ? tag('warn', '▲', 'nên compact') : ''),
     tile('Dịch vụ', `${svcs.length - down.length}/${svcs.length}`, down.length ? 'đang dừng: ' + down.map((x) => esc(x.label)).join(', ') : 'tất cả đang chạy',
       '', down.length ? tag('bad', '●', down.length + ' dừng') : tag('ok', '✓', 'ổn')),
+    siteTile(),
     tile('MySQL', L.mysql.ok ? fmtRate(qps) : '–', L.mysql.ok ? `truy vấn · ${L.mysql.connections}/${L.mysql.max_conn} kết nối` : 'không kết nối được',
       sp('mysql.qps'), L.mysql.ok ? '' : tag('bad', '●', 'lỗi')),
   ].join('');
@@ -116,13 +137,62 @@ function renderKpis() {
     : `<b>Collector đã ngừng ghi</b> từ ${Math.round(age / 60)} phút trước. Kiểm tra: <span class="mono">systemctl status devportal-collector.timer</span>`;
 }
 
+/* ---------- Site: trạng thái, lưu lượng, lỗi, queue ---------- */
+function httpTag(i) {
+  if (i.code == null) return '<span class="tag">chưa đo</span>';
+  if (i.code === 0) return tag('bad', '●', 'không phản hồi');
+  if (i.code >= 500) return tag('bad', '●', String(i.code));
+  if (i.code >= 400) return tag('warn', '▲', String(i.code));
+  return tag('ok', '✓', String(i.code));
+}
+const KIND = { 'queue:work': 'queue', 'queue:listen': 'queue (listen)', horizon: 'Horizon', 'schedule:work': 'schedule', 'reverb:start': 'Reverb', 'octane:start': 'Octane', 'pulse:check': 'Pulse' };
+function workersCell(i) {
+  if (!i.workers.length) {
+    const q = i.queue && i.queue !== 'sync' ? tag('warn', '▲', `không có worker (QUEUE=${i.queue})`) : '<span class="muted">không có</span>';
+    return q;
+  }
+  const cnt = {};
+  i.workers.forEach((w) => { const k = KIND[w.kind] || w.kind; cnt[k] = (cnt[k] || 0) + 1; });
+  return Object.entries(cnt).map(([k, n]) => tag('ok', '✓', n > 1 ? `${k} ×${n}` : k)).join('');
+}
+
+function renderSites() {
+  const box = $('#c-sitemon');
+  if (!box) return;
+  const S = siteStats;
+  if (!S) { box.innerHTML = '<h2>Site</h2><div class="err">Không tải được trạng thái site.</div>'; return; }
+  const cert = S.cert.ok
+    ? (S.cert.days < 30 ? tag('warn', '▲', `chứng chỉ *.test còn ${S.cert.days} ngày`) : `<span class="muted">chứng chỉ mkcert còn ${S.cert.days} ngày</span>`)
+    : tag('warn', '▲', 'không đọc được chứng chỉ ' + S.cert.path);
+  const note = S.nginx_log ? '' : `<div class="banner" style="margin-bottom:10px">Chưa có log nginx theo site nên cột Request/5xx trống. Bật bằng: <span class="mono">sudo bash install.sh</span></div>`;
+  box.innerHTML = `<div class="chart-head"><h2>Site</h2><div>${cert}</div></div>${note}<div class="scroll"><table>
+    <tr><th>Site</th><th>Trạng thái</th><th class="num">Phản hồi</th><th class="num">Request (1 giờ)</th><th class="num">5xx (1 giờ)</th>
+      <th class="num">Lỗi log (1 giờ)</th><th class="num">failed_jobs</th><th>Worker nền</th></tr>
+    ${S.items.map((i) => `<tr>
+      <td><a href="https://${esc(i.name)}.test" target="_blank" rel="noopener">${esc(i.name)}</a></td>
+      <td>${httpTag(i)}</td>
+      <td class="num">${fmtMs(i.ms)}</td>
+      <td class="num">${S.nginx_log ? fmtCount(i.req) : '–'}</td>
+      <td class="num">${!S.nginx_log ? '–' : i.s5xx ? tag('bad', '●', String(i.s5xx)) : '0'}</td>
+      <td class="num">${i.errors ? `<button class="tag warn" data-sitelog="${esc(i.name)}">▲ ${i.errors}</button>` : '0'}</td>
+      <td class="num">${i.failed == null ? '<span class="muted">–</span>' : i.failed ? tag('warn', '▲', String(i.failed)) : '0'}</td>
+      <td>${workersCell(i)}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">chưa có site nào</td></tr>'}
+    </table></div>`;
+  // cột "Giám sát" ở tab Site
+  S.items.forEach((i) => {
+    const c = document.querySelector(`[data-mon="${CSS.escape(i.name)}"]`);
+    if (c) c.innerHTML = `${httpTag(i)} <span class="muted">${fmtMs(i.ms)}</span>`;
+  });
+}
+
 /* ---------- biểu đồ ---------- */
 function seriesFor(def) {
   if (!hist?.series) return [];
   const names = Object.keys(hist.series).filter((n) => def.prefix ? n.startsWith(def.prefix) : def.metrics.includes(n));
   if (def.prefix) {
-    // màu theo thứ tự dịch vụ cố định (nginx, php-fpm…, mysql, redis), không theo thứ hạng
-    const rank = (n) => { const i = svcOrder.indexOf(n.slice(def.prefix.length)); return i < 0 ? 99 : i; };
+    // màu theo thứ tự thực thể cố định (dịch vụ: nginx, php-fpm…, mysql, redis; site: theo tên), không theo thứ hạng
+    const list = order[def.order] || [];
+    const rank = (n) => { const i = list.indexOf(n.slice(def.prefix.length)); return i < 0 ? 99 : i; };
     names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     return names.slice(0, 8);
   }
@@ -131,8 +201,8 @@ function seriesFor(def) {
 
 function colorFor(def, name, idx) {
   if (!def.prefix) return idx;
-  const i = svcOrder.indexOf(name.slice(def.prefix.length));
-  return i >= 0 && i < 8 ? i : idx;
+  const i = (order[def.order] || []).indexOf(name.slice(def.prefix.length));
+  return i >= 0 && i < 8 ? i : Math.min(idx, 7);
 }
 
 /* nhãn trục thời gian: 24 giờ, thêm ngày khi xem nhiều ngày */
@@ -216,8 +286,13 @@ async function loadHistory() {
   } catch (e) {
     hist = { ok: false, error: 'Không tải được lịch sử: ' + e.message };
   }
+  try {
+    siteStats = await get('sitestats');
+    order.sites = siteStats.items.map((i) => metricSafe(i.name));
+  } catch (e) { siteStats = null; }
   drawCharts();
   renderKpis();
+  renderSites();
 }
 
 function scheduleHistory() {
@@ -228,7 +303,7 @@ function scheduleHistory() {
 /* ---------- API cho app.js ---------- */
 export function renderDashboard(live) {
   lastLive = live;
-  svcOrder = (live.services || []).map((s) => s.unit);
+  order.svc = (live.services || []).map((s) => s.unit);
   renderKpis();
 }
 
@@ -263,4 +338,5 @@ export function initDashboard() {
   scheduleHistory();
 }
 
-export const CHART_DEFS = CHARTS;
+/* tab Site vẽ lại bảng thì gọi để điền lại cột "Giám sát" */
+export function refreshSiteMon() { renderSites(); }

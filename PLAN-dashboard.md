@@ -90,10 +90,10 @@ Mỗi giai đoạn khi xong đều phải dùng được và kiểm tra được
 
 | # | Việc | Kết quả kiểm tra |
 |---|---|---|
-| **0** | `git init` và commit bản hiện tại làm mốc. Tách `index.php` thành `lib/` và `assets/`, **không đổi hành vi**, API `?part=`/`?act=` giữ nguyên. Viết `tests/smoke.sh`. | Smoke test qua, 7 tab hoạt động như cũ |
-| **1** | `store.php` + `collector.php` + systemd timer: CPU%, RAM, swap, disk, load, RAM từng dịch vụ, MySQL, Redis, VHDX. API `?part=history&m=…&range=1h\|24h\|7d`. | `systemctl --user list-timers` thấy timer; sau 10 phút có khoảng 10 mẫu cho mỗi số liệu |
-| **2** | Trang Tổng quan mới: hàng KPI có sparkline, biểu đồ CPU/RAM, RAM từng dịch vụ (stacked), ổ đĩa + VHDX, chọn khoảng 1h/24h/7d. | Mở portal thấy biểu đồ có dữ liệu thật |
-| **3** | Giám sát mới: nginx req/5xx theo site, health check site, queue worker/Horizon/schedule, `failed_jobs`, số dòng ERROR trong log Laravel, hạn chứng chỉ mkcert. | Mỗi site trên tab Site có cột trạng thái và độ trễ |
+| **0** ✅ | `git init` và commit bản hiện tại làm mốc. Tách `index.php` thành `lib/` và `assets/`, **không đổi hành vi**, API `?part=`/`?act=` giữ nguyên. Viết `tests/smoke.sh`. | Smoke test qua, 7 tab hoạt động như cũ |
+| **1** ✅ | `store.php` + `collector.php` + systemd timer: CPU%, RAM, swap, disk, load, RAM từng dịch vụ, MySQL, Redis, VHDX. API `?part=history&m=…&range=1h\|24h\|7d`. | `systemctl --user list-timers` thấy timer; sau 10 phút có khoảng 10 mẫu cho mỗi số liệu |
+| **2** ✅ | Trang Tổng quan mới: hàng KPI có sparkline, biểu đồ CPU/RAM, RAM từng dịch vụ (stacked), ổ đĩa + VHDX, chọn khoảng 1h/24h/7d. | Mở portal thấy biểu đồ có dữ liệu thật |
+| **3** ✅ | Giám sát mới: nginx req/5xx theo site, health check site, queue worker/Horizon/schedule, `failed_jobs`, số dòng ERROR trong log Laravel, hạn chứng chỉ mkcert. | Mỗi site trên tab Site có cột trạng thái và độ trễ |
 | **4** | Cảnh báo: luật ngưỡng ghi trong cấu hình, collector mở/đóng sự kiện (có chống nhấp nháy: phải vượt N lần liên tiếp), banner trên giao diện, lịch sử sự kiện. Tùy chọn: thông báo toast trên Windows qua `powershell.exe`. | Dừng MySQL thì trong vòng 1–2 phút có cảnh báo; bật lại thì cảnh báo tự đóng |
 | **5** | Hoàn thiện: trang Cài đặt (ngưỡng, thời gian giữ dữ liệu), dark mode, giao diện vừa màn hình nhỏ, cập nhật `install.sh` và `Instructions.md`. | Cài lại sạch bằng `sudo bash install.sh` chạy được |
 

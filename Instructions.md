@@ -44,3 +44,4 @@ Cấu trúc: index.php (router + HTML), lib/{bootstrap,probes,actions,store}.php
 Collector: chạy mỗi phút (systemd timer, User=doanquangnd), ghi ~/.devportal/metrics.sqlite (thô 48h, gộp 5 phút 30 ngày). Chạy thử: php collector.php -v. Cài timer: sudo bash install.sh (chạy lại được nhiều lần).
 API lịch sử: ?part=history&m=cpu.pct,svc.mem.*&range=1h|6h|24h|7d|30d.
 Kiểm tra sau khi sửa code: bash tests/smoke.sh.
+Giai đoạn 3 (giám sát site): lib/sitemon.php. Collector đọc tăng dần /var/log/nginx/devportal.log (log riêng có $host, do nginx/01-devportal-log.conf tạo, bỏ qua request của portal và health check), health check HTTPS từng site mỗi HEALTH_EVERY phút (User-Agent DevPortal-Health), đếm dòng ERROR mới trong storage/logs, failed_jobs (5 phút/lần), worker artisan (queue/horizon/schedule… quét /proc). API ?part=sitestats. Unit test: php tests/unit.php.

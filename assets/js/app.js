@@ -1,5 +1,5 @@
 import { $, $$, TOKEN, esc, fmtBytes, fmtDur, num, pct, level, get, post } from './core.js';
-import { renderDashboard, initDashboard } from './dashboard.js';
+import { renderDashboard, initDashboard, refreshSiteMon } from './dashboard.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -176,7 +176,7 @@ function renderStatic() {
   $('#sitesdir').textContent = s.base;
   $('#t-sites').className = '';
   $('#t-sites').innerHTML = `<div class="scroll"><table>
-    <tr><th>Site</th><th>Laravel</th><th>PHP</th><th>Git</th><th>APP_ENV</th><th>Tình trạng</th><th>Thao tác</th></tr>
+    <tr><th>Site</th><th>Giám sát</th><th>Laravel</th><th>PHP</th><th>Git</th><th>APP_ENV</th><th>Tình trạng</th><th>Thao tác</th></tr>
     ${s.items.map((i) => {
       const flags = [];
       if (!i.public) flags.push('<span class="tag warn">không có public/index.php</span>');
@@ -185,6 +185,7 @@ function renderStatic() {
       if (i.debug === 'true' && i.env && i.env !== 'local') flags.push('<span class="tag bad">APP_DEBUG=true</span>');
       const n = esc(i.name);
       return `<tr><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${n}</a></td>
+        <td data-mon="${n}"><span class="muted">–</span></td>
         <td class="mono">${esc(i.laravel || '–')}</td>
         <td><select data-sitephp="${n}"${dis}>${phpOptions(i.php || 'default', true).replace('value="default">PHP mặc định', `value="default">mặc định${s.default_php ? ' (' + esc(s.default_php) + ')' : ''}`)}</select></td>
         <td class="mono">${esc(i.branch || '–')}</td>
@@ -195,7 +196,7 @@ function renderStatic() {
           ${i.owner_issue ? `<button class="sm"${dis} data-sitechown="${n}">Sửa quyền</button>` : ''}
           <button class="sm danger" data-sitetrash="${n}">Xóa</button>
         </div></td></tr>`;
-    }).join('') || '<tr><td colspan="7" class="muted">chưa có site nào</td></tr>'}
+    }).join('') || '<tr><td colspan="8" class="muted">chưa có site nào</td></tr>'}
     </table></div>`;
   const sel = $('#sf-php'); const keep = sel.value;
   sel.innerHTML = phpOptions('default', true); if (keep) sel.value = keep;
@@ -249,7 +250,7 @@ async function refreshLive() {
   } catch (e) { $('#stamp').textContent = 'lỗi: ' + e.message; }
 }
 async function refreshStatic() {
-  try { stat = await get('static'); renderStatic(); if (live) renderServices(); } catch (e) { /* bỏ qua */ }
+  try { stat = await get('static'); renderStatic(); refreshSiteMon(); if (live) renderServices(); } catch (e) { /* bỏ qua */ }
 }
 let timer = null;
 function schedule() { clearInterval(timer); if ($('#auto').checked && !document.hidden) timer = setInterval(refreshLive, 5000); }
