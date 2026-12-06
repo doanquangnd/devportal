@@ -15,7 +15,7 @@ PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
 CERT=$DEV_HOME/.certs/test.pem
 KEY=$DEV_HOME/.certs/test-key.pem
 
-for f in index.php collector.php devctl nginx-validate.pl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
+for f in index.php collector.php du.php devctl nginx-validate.pl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
   [ -f "$HERE/$f" ] || { echo "Thiếu $f cạnh install.sh"; exit 1; }
 done
 command -v nginx >/dev/null || { echo "Chưa cài nginx"; exit 1; }
@@ -75,7 +75,7 @@ DEVCTL_INNER=1 SUDO_USER="$DEV_USER" /usr/local/bin/devctl php-map default "$PHP
 echo "▶ 5/7 Cài portal vào $PORTAL_DIR"
 install -d -o "$DEV_USER" -g "$DEV_USER" -m 755 "$PORTAL_DIR"
 if [ "$(realpath "$HERE")" != "$(realpath "$PORTAL_DIR")" ]; then
-  install -o "$DEV_USER" -g "$DEV_USER" -m 644 "$HERE/index.php" "$HERE/collector.php" "$PORTAL_DIR/"
+  install -o "$DEV_USER" -g "$DEV_USER" -m 644 "$HERE/index.php" "$HERE/collector.php" "$HERE/du.php" "$PORTAL_DIR/"
   for d in lib assets; do
     cp -a "$HERE/$d" "$PORTAL_DIR/"
     chown -R "$DEV_USER:$DEV_USER" "$PORTAL_DIR/$d"

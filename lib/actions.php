@@ -262,6 +262,61 @@ function handleAct(string $act, array $in): never
                 : fail('Không tìm thấy powershell.exe (interop WSL bị tắt?)');
 
         /* ----- Cấu hình nginx (ghi qua devctl: kiểm tra, sao lưu, nginx -t, hoàn tác) ----- */
+        case 'hosts-add':
+            $d = $in['domains'] ?? [];
+            out(hostsElevate(is_array($d) ? array_map('strval', $d) : []));
+
+        case 'proc':
+            $action = $str('action');
+            if ($action === 'stop') {
+                out(procStop($str('unit')));
+            }
+            if ($action === 'forget') {
+                out(procForget($str('unit')));
+            }
+            if ($action === 'restart') {
+                $p = projectByPath($str('path'));
+                if ($p === null) {
+                    fail('dự án không hợp lệ');
+                }
+                procStop(taskUnit($p, $str('task')));
+                out(procStart($str('path'), $str('task')));
+            }
+            if ($action === 'start') {
+                out(procStart($str('path'), $str('task')));
+            }
+            fail('hành động không hợp lệ');
+
+        case 'port-kill':
+            out(portKill((int) ($in['port'] ?? 0), (int) ($in['pid'] ?? 0), $str('sig')));
+
+        case 'du-scan':
+            $path = $str('path');
+            if ($path !== '' && projectByPath($path) === null) {
+                fail('dự án không hợp lệ');
+            }
+            $script = 'php ' . escapeshellarg(dirname(__DIR__) . '/du.php') . ($path !== '' ? ' ' . escapeshellarg($path) : '');
+            out(['ok' => true, 'job' => startUserJob('Quét dung lượng' . ($path !== '' ? ' ' . basename($path) : ''), $script)]);
+
+        case 'du-clean':
+            [$cmd, $label] = duCleanCmd($str('path'), $str('rel'));
+            if ($cmd === null) {
+                fail($label);
+            }
+            $script = "echo '\$ " . str_replace("'", '', $cmd) . "'\n$cmd\necho; echo 'Quét lại dung lượng…'\n"
+                . 'php ' . escapeshellarg(dirname(__DIR__) . '/du.php') . ' ' . escapeshellarg($str('path'));
+            out(['ok' => true, 'job' => startUserJob("Dọn $label · " . basename($str('path')), $script)]);
+
+        case 'cache-clean':
+            $defs = duCacheDefs();
+            $id = $str('id');
+            if (!isset($defs[$id])) {
+                fail('cache không hợp lệ');
+            }
+            $script = "echo '\$ " . str_replace("'", '', $defs[$id][2]) . "'\n{$defs[$id][2]}\n"
+                . 'php ' . escapeshellarg(dirname(__DIR__) . '/du.php') . ' --caches';
+            out(['ok' => true, 'job' => startUserJob('Dọn ' . $defs[$id][0], $script)]);
+
         case 'nginx-check':
         case 'nginx-save':
             $dir = $str('dir');

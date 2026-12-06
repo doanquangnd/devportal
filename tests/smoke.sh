@@ -25,7 +25,7 @@ else
 fi
 
 echo "▶ Không truy cập trực tiếp được lib/ và collector"
-for p in lib/bootstrap.php lib/probes.php lib/actions.php lib/store.php collector.php; do
+for p in lib/bootstrap.php lib/probes.php lib/actions.php lib/store.php lib/procs.php lib/diskusage.php lib/hosts.php collector.php du.php; do
   [ -f "$p" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$p")
   [ "$code" = 404 ] || [ "$code" = 403 ] && ok "$p → $code" || bad "$p → $code (cần 403/404)"
@@ -60,6 +60,12 @@ if [ -f lib/store.php ]; then
   json 'nginx-file&dir=conf.d&name=portal.conf' '$j["ok"] === true && str_contains($j["content"], "portal.test")'
   json 'nginx-file&dir=conf.d&name=../../passwd' '$j["ok"] === false'
   json 'nginx-file&dir=etc&name=passwd'          '$j["ok"] === false'
+  json 'hosts'     'array_key_exists("missing", $j) && is_array($j["items"])'
+  json 'procs'     '$j["ok"] === true && is_array($j["units"]) && is_array($j["projects"])'
+  json 'proc-log&unit=../../etc/passwd'          '$j["ok"] === false'
+  json 'proc-log&unit=nginx.service'             '$j["ok"] === false'
+  json 'ports'     '$j["ok"] === true && count($j["items"]) > 0 && isset($j["items"][0]["port"], $j["items"][0]["killable"])'
+  json 'du'        '$j["ok"] === true && isset($j["disk"]["avail"])'
 fi
 
 echo "▶ Trang HTML và tài nguyên tĩnh"
@@ -70,7 +76,7 @@ for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|sr
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
 
-for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/js/nginx.js assets/js/projects.js assets/vendor/uPlot.esm.js; do
+for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/js/nginx.js assets/js/projects.js assets/js/procs.js assets/js/disk.js assets/vendor/uPlot.esm.js; do
   [ -f "$a" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
@@ -93,6 +99,10 @@ v 0 'server { return 200 "a;b # access_log /x"; }'   'chuỗi có ; và # không
 echo "▶ Bảo vệ thao tác ghi"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
 [ "$code" = 403 ] && ok "POST thiếu token → 403" || bad "POST thiếu token → $code"
+for a in proc port-kill du-clean cache-clean hosts-add; do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$BASE/?act=$a")
+  [ "$code" = 403 ] && ok "POST $a thiếu token → 403" || bad "POST $a thiếu token → $code"
+done
 code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/?act=nginx-test")
 [ "$code" = 405 ] && ok "GET ?act → 405" || bad "GET ?act → $code"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "$BASE/")

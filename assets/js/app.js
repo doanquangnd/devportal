@@ -4,6 +4,8 @@ import { renderAlerts, initAlerts } from './alerts.js';
 import { initSettings, getPoll } from './settings.js';
 import { initNginx } from './nginx.js';
 import { initProjects } from './projects.js';
+import { initProcs } from './procs.js';
+import { initDisk } from './disk.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -20,7 +22,10 @@ function openCon(title, extraHtml = '') {
   if (!con.open) con.showModal();
 }
 $('#con-close').addEventListener('click', () => { clearInterval(jobTimer); con.close(); });
-con.addEventListener('close', () => { clearInterval(jobTimer); refreshStatic(); refreshLive(); });
+con.addEventListener('close', () => { clearInterval(jobTimer); refreshStatic(); refreshLive(); document.dispatchEvent(new Event('dp-con-closed')); });
+/* module khác mở hộp thoại job / kết quả qua sự kiện (tránh import vòng) */
+document.addEventListener('dp-job', (e) => followJob(e.detail.id, e.detail.title));
+document.addEventListener('dp-result', (e) => showResult(e.detail.title, e.detail.r));
 
 function showResult(title, r) {
   openCon(title);
@@ -263,6 +268,7 @@ async function refreshLive() {
     live = await get('live');
     renderSystem(); renderPorts(); renderServices(); renderMysql(); renderRedis(); renderDashboard(live); renderAlerts(live.alerts || []);
     $('#stamp').textContent = 'cập nhật ' + new Date(live.time * 1000).toLocaleTimeString('vi-VN');
+    document.dispatchEvent(new Event('dp-tick'));
   } catch (e) { $('#stamp').textContent = 'lỗi: ' + e.message; }
 }
 async function refreshStatic() {
@@ -392,13 +398,15 @@ $('#lg-auto').addEventListener('change', (e) => {
   if (e.target.checked) logTimer = setInterval(loadLog, 5000);
 });
 
-$('#reload').addEventListener('click', () => { refreshLive(); refreshStatic(); });
+$('#reload').addEventListener('click', () => { refreshLive(); refreshStatic(); document.dispatchEvent(new Event('dp-reload')); });
 $('#auto').addEventListener('change', schedule);
 
 showTab((location.hash || '#overview').slice(1) || 'overview');
 initSettings();
 initNginx();
 initProjects();
+initProcs();
+initDisk();
 initDashboard();
 initAlerts();
 refreshLive().then(refreshStatic);

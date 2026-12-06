@@ -20,6 +20,9 @@ require __DIR__ . '/lib/sitemon.php';
 require __DIR__ . '/lib/alerts.php';
 require __DIR__ . '/lib/nginx.php';
 require __DIR__ . '/lib/projects.php';
+require __DIR__ . '/lib/hosts.php';
+require __DIR__ . '/lib/procs.php';
+require __DIR__ . '/lib/diskusage.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -107,6 +110,16 @@ if ($part !== '') {
                 }
             }
             out(['ok' => $r['ok'], 'items' => $items, 'error' => $r['ok'] ? null : $r['out']]);
+        case 'hosts':
+            out(hostsCheck());
+        case 'procs':
+            out(procsOverview());
+        case 'proc-log':
+            out(procLog((string) ($_GET['unit'] ?? '')));
+        case 'ports':
+            out(portsDetail());
+        case 'du':
+            out(duRead());
         case 'sitestats':
             out(siteStats());
         case 'updates':
@@ -156,12 +169,14 @@ if ($act !== '') {
     <div class="navgroup">Web</div>
       <a data-tab="sites" title="Dự án &amp; site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Dự án &amp; site</span></a>
       <a data-tab="nginx" title="Nginx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h16v6H4z"/><path d="M8 7h.01M8 17h.01"/></svg><span>Nginx</span></a>
+      <a data-tab="procs" title="Tác vụ &amp; cổng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Tác vụ &amp; cổng</span></a>
       <a data-tab="services" title="Dịch vụ"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Dịch vụ</span></a>
     <div class="navgroup">Môi trường</div>
       <a data-tab="db" title="Database"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg><span>Database</span></a>
       <a data-tab="php" title="PHP &amp; Node"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/></svg><span>PHP &amp; Node</span></a>
     <div class="navgroup">Hệ thống</div>
       <a data-tab="logs" title="Log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></svg><span>Log</span></a>
+      <a data-tab="disk" title="Dung lượng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12H2M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1zM6 16h.01M10 16h.01"/></svg><span>Dung lượng</span></a>
       <a data-tab="system" title="Gói apt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg><span>Gói apt</span></a>
       <a data-tab="settings" title="Cài đặt"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Cài đặt</span></a>
   </nav>
@@ -215,6 +230,7 @@ if ($act !== '') {
 </main>
 
 <main id="tab-sites" class="tab" hidden>
+  <section class="card wide" id="c-hosts" hidden></section>
   <section class="card wide" id="c-projects"><h2>Dự án</h2><div class="muted">đang tải…</div></section>
   <section class="card wide"><h2>Tạo site Laravel / PHP mới (wildcard *.test)</h2>
     <form class="form" id="siteForm">
@@ -232,6 +248,25 @@ if ($act !== '') {
     <div class="muted" id="sf-note"></div>
   </section>
   <section class="card wide" id="c-sites"><h2>Site Laravel: PHP, quyền, log (<span id="sitesdir"></span>)</h2><div id="t-sites" class="muted">đang tải…</div></section>
+</main>
+
+<main id="tab-procs" class="tab" hidden>
+  <div class="banner" id="procs-note" hidden></div>
+  <section class="card wide" id="c-units"><h2>Tác vụ đang chạy</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-unitlog" hidden>
+    <div class="chart-head"><h2 id="ul-title">Log</h2>
+      <div class="actions"><label><input type="checkbox" id="ul-follow" checked> tự cuộn</label>
+        <button type="button" class="sm" id="ul-close">Đóng</button></div></div>
+    <pre class="log" id="ul-out"></pre>
+  </section>
+  <section class="card wide" id="c-tasks"><h2>Chạy tác vụ của dự án</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-portlist"><h2>Cổng đang nghe</h2><div class="muted">đang tải…</div></section>
+</main>
+
+<main id="tab-disk" class="tab" hidden>
+  <section class="card wide" id="c-du-sum"><h2>Dung lượng</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-du-projects"></section>
+  <section class="card wide" id="c-du-caches"></section>
 </main>
 
 <main id="tab-db" class="tab" hidden>
