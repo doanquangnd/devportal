@@ -1,7 +1,8 @@
 <?php
 declare(strict_types=1);
 
-/* Dev Portal: so file hosts của Windows với các domain .test đang dùng trong nginx.
+/* Dev Portal: so file hosts của Windows với các domain đang dùng trong nginx.
+ * Domain *.localhost không cần hosts (trình duyệt tự trỏ về 127.0.0.1) nên bị bỏ qua.
  * Đọc thẳng /mnt/c/... (không cần quyền). Thêm domain cần quyền Administrator bên Windows:
  * portal sinh sẵn lệnh PowerShell để dán, hoặc bật hộp thoại UAC qua powershell.exe. */
 if (!defined('DEVPORTAL')) { http_response_code(404); exit; }
@@ -28,8 +29,20 @@ function hostsParse(string $text): array
     return $r;
 }
 
-/** Mọi domain cụ thể cần có trong hosts: tên server nginx + domain wildcard của từng dự án. */
+/** Trình duyệt tự phân giải localhost và *.localhost (RFC 6761): không cần file hosts. */
+function hostsAuto(string $d): bool
+{
+    return $d === 'localhost' || str_ends_with($d, '.localhost');
+}
+
+/** Domain cần có trong file hosts: bỏ *.localhost (trình duyệt tự phân giải). */
 function hostsWanted(): array
+{
+    return array_filter(siteDomains(), static fn ($d) => !hostsAuto((string) $d), ARRAY_FILTER_USE_KEY);
+}
+
+/** Mọi domain cụ thể đang dùng: tên server nginx + domain wildcard của từng dự án (domain => file nguồn). */
+function siteDomains(): array
 {
     $want = [];
     foreach (nginxServers() as $s) {

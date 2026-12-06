@@ -38,8 +38,8 @@ function siteDirs(): array
 }
 
 /**
- * Tên cần health check: site trong thư mục Laravel (wildcard *.test) + mọi domain *.test
- * khai báo cụ thể trong nginx (trừ portal). Tên = domain bỏ đuôi .test.
+ * Tên cần health check: site trong thư mục Laravel (wildcard *.SITE_TLD) + mọi domain *.SITE_TLD
+ * khai báo cụ thể trong nginx (trừ portal). Tên = domain bỏ đuôi .SITE_TLD.
  */
 function healthTargets(): array
 {
@@ -302,11 +302,11 @@ function laravelNewErrors(string $dir, array $state): array
     return [$new, $count];
 }
 
-/** Hạn chứng chỉ mkcert dùng cho *.test. */
+/** Hạn chứng chỉ mkcert (~/.certs/CERT_NAME.pem). */
 function certInfo(): array
 {
     global $HOME;
-    $f = "$HOME/.certs/test.pem";
+    $f = "$HOME/.certs/" . CERT_NAME . '.pem';
     if (!is_readable($f) || !function_exists('openssl_x509_parse')) {
         return ['ok' => false, 'path' => $f];
     }

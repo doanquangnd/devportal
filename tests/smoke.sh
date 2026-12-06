@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Kiểm tra nhanh Dev Portal sau khi sửa code (chỉ đọc, không thay đổi hệ thống).
-# Chạy: bash tests/smoke.sh   (BASE mặc định https://portal.test)
+# Chạy: bash tests/smoke.sh   (BASE mặc định https://portal.localhost)
 set -uo pipefail
 cd "$(dirname "$0")/.."
-BASE=${BASE:-https://portal.test}
+BASE=${BASE:-https://portal.localhost}
+# WSL chưa chắc phân giải được *.localhost (cần libnss-myhostname): trỏ thẳng về 127.0.0.1
+HOSTN=$(printf '%s' "$BASE" | sed -E 's#^https?://([^/:]+).*#\1#')
+curl() { command curl --resolve "$HOSTN:443:127.0.0.1" --resolve "$HOSTN:80:127.0.0.1" "$@"; }
 pass=0 fail=0
 ok()  { echo "  ✔ $1"; pass=$((pass + 1)); }
 bad() { echo "  ✘ $1"; fail=$((fail + 1)); }
@@ -57,7 +60,7 @@ if [ -f lib/store.php ]; then
   json 'sitestats' 'isset($j["items"], $j["cert"])'
   json 'projects'  'isset($j["items"], $j["other"]) && count($j["items"]) > 0'
   json 'nginx'     '$j["ok"] === true && count($j["files"]) > 0'
-  json 'nginx-file&dir=conf.d&name=portal.conf' '$j["ok"] === true && str_contains($j["content"], "portal.test")'
+  json 'nginx-file&dir=conf.d&name=portal.conf' '$j["ok"] === true && str_contains($j["content"], "portal.localhost")'
   json 'nginx-file&dir=conf.d&name=../../passwd' '$j["ok"] === false'
   json 'nginx-file&dir=etc&name=passwd'          '$j["ok"] === false'
   json 'hosts'     'array_key_exists("missing", $j) && is_array($j["items"])'

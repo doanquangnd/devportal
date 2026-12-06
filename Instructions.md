@@ -65,3 +65,10 @@ Mở dự án: link vscode://vscode-remote/wsl+Ubuntu/<đường dẫn> (hoặc 
 Chứng chỉ (mkcert): thẻ trong tab Dự án & site: SAN của ~/.certs/test.pem, hạn dùng, Windows có tin CA không (so thumbprint trong kho Root), domain chưa được phủ (*.test chỉ phủ một cấp). "Tạo lại" chạy mkcert cùng CA, giữ SAN cũ + thêm domain thiếu, lưu .bak, reload nginx qua devctl.
 install.sh: sửa lỗi dừng sau bước 6 (systemctl list-timers | head gây SIGPIPE với pipefail), chạy lại để cài bước 7 (log nginx riêng).
 Kiểm tra: smoke 114, unit 27, unit-devtools 67. Đã chạy thật: devctl nginx-conf check/save/toggle/delete (file thử zz-dptest.conf, giờ ở thùng rác).
+
+## Domain *.localhost thay cho *.test (không cần file hosts của Windows)
+
+- `SITE_TLD = 'localhost'`, portal ở `https://portal.localhost`. Chrome/Edge/Firefox tự trỏ `*.localhost` về 127.0.0.1 (RFC 6761); WSL ở `networkingMode=mirrored` nên 127.0.0.1 của Windows tới thẳng nginx trong WSL. Kaspersky khóa file hosts nên bỏ hẳn việc sửa hosts.
+- Trong WSL: `libnss-myhostname` + `myhostname` trong `/etc/nsswitch.conf` (install.sh bước 7) để `getent`/curl/PHP cũng phân giải `*.localhost`.
+- Chứng chỉ: `~/.certs/dev.pem` (`CERT_NAME`). **Wildcard `*.localhost` bị OpenSSL/Windows schannel từ chối** (wildcard ngay dưới một nhãn), nên chứng chỉ ghi rõ từng domain; `certCovers()` không tính wildcard dạng `*.tld`. Domain mới được thêm tự động: tạo site trong thư mục wildcard (nối vào job), lưu file nginx (`certJob` trong kết quả `nginx-save`), hoặc nút "Tạo lại" ở thẻ chứng chỉ.
+- `hostsWanted()` bỏ `*.localhost`; `siteDomains()` là danh sách đầy đủ (dùng cho chứng chỉ). Thẻ file hosts tự ẩn khi không còn domain cần hosts.

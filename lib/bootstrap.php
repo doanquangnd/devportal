@@ -13,8 +13,11 @@ const MYSQL_PASS = 'dev';
 const REDIS_HOST = '127.0.0.1';
 const REDIS_PORT = 6379;
 const SITES_DIR  = '';      // để trống = ~/workspace/projects/laravel (nên khớp /etc/devportal.conf)
-const SITE_TLD   = 'test';
-const PORTAL_HOSTS = ['portal.test', 'localhost', '127.0.0.1'];
+// .localhost: trình duyệt (Chrome/Edge/Firefox) tự trỏ *.localhost về 127.0.0.1, không cần file hosts của Windows
+const SITE_TLD   = 'localhost';
+const PORTAL_HOST = 'portal.' . SITE_TLD;
+const PORTAL_HOSTS = [PORTAL_HOST, 'localhost', '127.0.0.1'];
+const CERT_NAME  = 'dev';        // ~/.certs/dev.pem + dev-key.pem (mkcert: *.localhost, localhost, IP)
 const WATCH_PORTS = [80 => 'nginx HTTP', 443 => 'nginx HTTPS', 3306 => 'MySQL', 6379 => 'Redis'];
 const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
 const PHP_INI_KEYS = ['memory_limit', 'upload_max_filesize', 'post_max_size', 'max_execution_time', 'max_input_vars', 'display_errors', 'date.timezone'];

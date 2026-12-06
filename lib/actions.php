@@ -53,7 +53,7 @@ function handleAct(string $act, array $in): never
             if (!in_array($type, ['laravel', 'php', 'git', 'wordpress'], true) && !isset($vite[$type])) {
                 fail('loại site không hợp lệ');
             }
-            // Laravel/PHP nằm trong thư mục site wildcard (*.test tự có domain); loại khác vào nhóm đã chọn
+            // Laravel/PHP nằm trong thư mục site wildcard (*.localhost tự có domain); loại khác vào nhóm đã chọn
             $wild = in_array($type, ['laravel', 'php'], true);
             $group = $str('group');
             if ($wild) {
@@ -87,7 +87,7 @@ function handleAct(string $act, array $in): never
                     $warn = 'Chưa đặt được PHP ' . $ver . ' cho site: ' . $r['out'];
                 }
             }
-            $hosts = 'Add-Content C:\\Windows\\System32\\drivers\\etc\\hosts "127.0.0.1 ' . $name . '.' . SITE_TLD . '"';
+            $hosts = hostsAuto($name . '.' . SITE_TLD) ? null : 'Add-Content C:\\Windows\\System32\\drivers\\etc\\hosts "127.0.0.1 ' . $name . '.' . SITE_TLD . '"';
             $domainNote = $wild ? '' : 'Dự án nằm ngoài thư mục site wildcard: vào "Dự án & site" bấm "Tạo domain" để có ' . $name . '.' . SITE_TLD . '.';
 
             if ($type === 'php') {
@@ -95,7 +95,9 @@ function handleAct(string $act, array $in): never
                     fail('không tạo được thư mục site');
                 }
                 file_put_contents("$dir/public/index.php", "<?php\necho '" . $name . " OK - PHP ' . PHP_VERSION;\n");
-                out(['ok' => true, 'created' => $name, 'hosts' => $hosts, 'warn' => $warn, 'url' => 'https://' . $name . '.' . SITE_TLD]);
+                // domain mới phải có trong chứng chỉ (wildcard *.localhost không được TLS chấp nhận)
+                $cj = $wild ? certAutoJob([$name . '.' . SITE_TLD]) : null;
+                out(['ok' => true, 'created' => $name, 'job' => $cj, 'hosts' => $hosts, 'warn' => $warn, 'url' => 'https://' . $name . '.' . SITE_TLD]);
             }
 
             $q = static fn (string $s): string => escapeshellarg($s);
@@ -154,6 +156,9 @@ function handleAct(string $act, array $in): never
                 $title = "Clone $name từ git";
             }
             $script .= 'echo "✔ Xong: ' . $name . ' (' . $base . '/' . $name . ')"' . ($domainNote !== '' ? "\necho " . $q($domainNote) : '');
+            if ($wild && ($cs = certAddScript([$name . '.' . SITE_TLD])) !== null) {
+                $script .= "\necho\necho 'Thêm " . $name . '.' . SITE_TLD . " vào chứng chỉ HTTPS…'\n(\n" . $cs . ")";
+            }
             $id = startUserJob($title, $script);
             out(['ok' => true, 'job' => $id, 'hosts' => $hosts, 'warn' => $warn, 'url' => 'https://' . $name . '.' . SITE_TLD, 'note' => $domainNote]);
 
@@ -452,7 +457,11 @@ function handleAct(string $act, array $in): never
             if (!str_ends_with($content, "\n")) {
                 $content .= "\n";
             }
-            out(devctlIn(['nginx-conf', $act === 'nginx-save' ? 'save' : 'check', $dir, $name], $content, 60));
+            $r = devctlIn(['nginx-conf', $act === 'nginx-save' ? 'save' : 'check', $dir, $name], $content, 60);
+            if ($act === 'nginx-save' && $r['ok']) {
+                $r['certJob'] = certAutoJob();   // domain mới trong file vừa lưu → thêm vào chứng chỉ
+            }
+            out($r);
 
         case 'nginx-toggle':
         case 'nginx-delete':

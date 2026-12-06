@@ -346,9 +346,9 @@ document.addEventListener('submit', async (e) => {
       group: $('#sf-group').value,
     });
     if (!r.ok) { showResult('Tạo site ' + name, r); return; }
-    const extra = `<div class="muted">Thêm vào hosts của Windows (PowerShell quyền Admin), rồi mở <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>:</div>
-      <div class="copy"><code id="hostcmd">${esc(r.hosts)}</code><button type="button" class="sm" onclick="navigator.clipboard.writeText(document.getElementById('hostcmd').textContent)">Sao chép</button></div>
-      ${r.warn ? `<div class="err">${esc(r.warn)}</div>` : ''}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}`;
+    const extra = (r.hosts ? `<div class="muted">Thêm vào hosts của Windows (PowerShell quyền Admin), rồi mở <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>:</div>
+      <div class="copy"><code id="hostcmd">${esc(r.hosts)}</code><button type="button" class="sm" onclick="navigator.clipboard.writeText(document.getElementById('hostcmd').textContent)">Sao chép</button></div>`
+      : `<div>Mở <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a> (không cần sửa file hosts).</div>`) + `${r.warn ? `<div class="err">${esc(r.warn)}</div>` : ''}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}`;
     if (r.job) followJob(r.job, 'Tạo site ' + name, extra);
     else { showResult('Tạo site ' + name, { ok: true, out: '✔ Đã tạo ' + name }); $('#con-extra').innerHTML = extra; }
     $('#siteForm').reset(); syncSiteForm();

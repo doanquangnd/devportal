@@ -51,8 +51,8 @@ check('logrotate: đọc nốt file .1 rồi file mới', $txt === "4.0 a.test 2
 check('không có gì mới thì trả rỗng', $txt === '' && $st2 === $st);
 
 echo "▶ nginxCount\n";
-$c = nginxCount("1.0 shofy.test 200 0.100\n2.0 shofy.test 503 0.300\n3.0 pma.test 200 0.050\n3.1 localhost 404 0.001\nrác\n");
-check('đếm theo site (bỏ .test)', ($c['shofy']['req'] ?? 0) === 2 && ($c['shofy']['s5xx'] ?? 0) === 1, json_encode($c));
+$c = nginxCount("1.0 shofy.localhost 200 0.100\n2.0 shofy.localhost 503 0.300\n3.0 pma.localhost 200 0.050\n3.1 localhost 404 0.001\nrác\n");
+check('đếm theo site (bỏ .localhost)', ($c['shofy']['req'] ?? 0) === 2 && ($c['shofy']['s5xx'] ?? 0) === 1, json_encode($c));
 check('thời gian xử lý cộng dồn', abs(($c['shofy']['rt_sum'] ?? 0) - 0.4) < 1e-9);
 check('host khác giữ nguyên tên an toàn', isset($c['pma'], $c['localhost']));
 check('bỏ dòng rác', array_sum(array_column($c, 'req')) === 4);

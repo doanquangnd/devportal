@@ -164,10 +164,12 @@ check('git: đếm file chưa theo dõi', $g['untracked'] >= 2 && $g['changed'] 
 check('git: thư mục không có repo', gitInfo($app_dir = "$tmp/outside") === null);
 
 echo "▶ Chứng chỉ\n";
-check('wildcard phủ một cấp', certCovers(['*.test'], 'a.test') && !certCovers(['*.test'], 'a.b.test') && !certCovers(['*.test'], 'test'));
+check('wildcard phủ một cấp', certCovers(['*.dev.lan'], 'a.dev.lan') && !certCovers(['*.dev.lan'], 'a.b.dev.lan') && !certCovers(['*.dev.lan'], 'dev.lan'));
+check('wildcard ngay dưới TLD (*.localhost) không tính', !certCovers(['*.localhost'], 'a.localhost') && certCovers(['*.localhost', 'a.localhost'], 'a.localhost'));
+check('*.localhost không cần hosts', hostsAuto('a.localhost') && hostsAuto('localhost') && !hostsAuto('a.test') && !hostsAuto('xlocalhost'));
 check('SAN đúng tên', certCovers(['*.test', 'a.b.test'], 'A.B.test') && !certCovers(['x.test'], 'y.test'));
 $cs = (string) certRegenScript(['a.b.test', 'bad"; rm -rf /']);
-check('mkcert: thêm domain hợp lệ, bỏ domain lạ', str_contains($cs, "'a.b.test'") && !str_contains($cs, 'rm -rf /') && str_contains($cs, "'*.test'"));
+check('mkcert: thêm domain hợp lệ, bỏ domain lạ', str_contains($cs, "'a.b.test'") && !str_contains($cs, 'rm -rf /') && str_contains($cs, "'localhost'") && !str_contains($cs, "'*."));
 
 echo "▶ Database\n";
 mkdir("$tmp/backup/auto", 0777, true);

@@ -12,8 +12,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 DEV_HOME=$(getent passwd "$DEV_USER" | cut -d: -f6)
 SITES_DIR=${SITES_DIR:-$DEV_HOME/workspace/projects/laravel}
 PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
-CERT=$DEV_HOME/.certs/test.pem
-KEY=$DEV_HOME/.certs/test-key.pem
+CERT=$DEV_HOME/.certs/dev.pem
+KEY=$DEV_HOME/.certs/dev-key.pem
 
 for f in index.php collector.php du.php devctl nginx-validate.pl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
   [ -f "$HERE/$f" ] || { echo "Thiếu $f cạnh install.sh"; exit 1; }
@@ -94,7 +94,16 @@ systemctl daemon-reload
 systemctl enable --now devportal-collector.timer
 systemctl list-timers devportal-collector.timer --no-pager 2>/dev/null | head -n 2 || true   # head đóng pipe sớm: bỏ qua SIGPIPE (pipefail)
 
-echo "▶ 7/7 Cấu hình nginx cho portal.test và log cho collector"
+echo "▶ 7/7 Cấu hình nginx cho portal.localhost và log cho collector"
+# Trong WSL, cho *.localhost phân giải về 127.0.0.1 (giống trình duyệt): nss-myhostname của systemd
+if ! getent hosts portal.localhost >/dev/null; then
+  dpkg -s libnss-myhostname >/dev/null 2>&1 || apt-get install -y -qq libnss-myhostname >/dev/null || echo "   (không cài được libnss-myhostname)"
+  if ! grep -qE '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
+    cp -p /etc/nsswitch.conf /etc/nsswitch.conf.bak-devportal
+    sed -i -E 's/^(hosts:[[:space:]]+files)/\1 myhostname/' /etc/nsswitch.conf
+  fi
+  getent hosts portal.localhost >/dev/null && echo "   *.localhost → 127.0.0.1 trong WSL: OK" || echo "   !! WSL vẫn chưa phân giải được *.localhost"
+fi
 CONFP=/etc/nginx/conf.d/portal.conf
 if [ ! -f "$CONFP" ]; then
   if [ -f "$CERT" ] && [ -f "$KEY" ]; then
@@ -109,7 +118,7 @@ if [ ! -f "$CONFP" ]; then
 server {
     listen 80;
 $SSL_LINES
-    server_name portal.test;
+    server_name portal.localhost;
 
     root $PORTAL_DIR;
     index index.php;
@@ -143,10 +152,7 @@ fi
 systemctl reload nginx
 
 echo
-echo "✔ Xong. Việc còn lại trên Windows (PowerShell quyền Admin), nếu chưa có:"
-echo '    Add-Content C:\Windows\System32\drivers\etc\hosts "127.0.0.1 portal.test"'
-echo '    ipconfig /flushdns'
-echo "Rồi mở https://portal.test"
+echo "✔ Xong. Mở https://portal.localhost (trình duyệt tự trỏ *.localhost về 127.0.0.1, không cần sửa file hosts)."
 echo
 echo "Kiểm tra hạn chế của php-fpm (không bắt buộc):"
 systemctl show "php${PHPVER}-fpm" -p NoNewPrivileges -p ProtectSystem 2>/dev/null || true

@@ -36,7 +36,7 @@ if (PHP_SAPI !== 'cli') {
     $hostHeader = strtolower((string) preg_replace('/:\d+$/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')));
     if (!in_array($hostHeader, PORTAL_HOSTS, true)) {
         http_response_code(403);
-        exit('Host không hợp lệ (chống DNS rebinding). Hãy mở bằng https://portal.test');
+        exit('Host không hợp lệ (chống DNS rebinding). Hãy mở bằng https://' . PORTAL_HOST);
     }
 }
 /* ---------- API đọc (GET ?part=...) ---------- */
@@ -174,7 +174,7 @@ if ($act !== '') {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>window.DP_HOME = <?= json_encode($HOME, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;</script>
+<script>window.DP_HOME = <?= json_encode($HOME, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>; window.DP_TLD = <?= json_encode(SITE_TLD) ?>; window.DP_CERT = <?= json_encode(CERT_NAME) ?>;</script>
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/img/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/img/favicon-32x32.png">
@@ -278,7 +278,7 @@ if ($act !== '') {
       <label><input type="checkbox" id="sf-db" checked> tạo database</label>
       <button class="primary" type="submit">Tạo site</button>
     </form>
-    <div class="muted" id="sf-note">Laravel và PHP trống nằm trong thư mục site wildcard nên có ngay domain <span class="mono">tên.test</span>. Loại khác: bấm "Tạo domain" trong danh sách dự án sau khi tạo.</div>
+    <div class="muted" id="sf-note">Laravel và PHP trống nằm trong thư mục site wildcard nên có ngay domain <span class="mono">tên.<?= SITE_TLD ?></span>. Loại khác: bấm "Tạo domain" trong danh sách dự án sau khi tạo.</div>
   </section>
   <section class="card wide" id="c-sites"><h2>Site Laravel: PHP, quyền, log (<span id="sitesdir"></span>)</h2><div id="t-sites" class="muted">đang tải…</div></section>
 </main>

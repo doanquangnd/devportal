@@ -135,7 +135,8 @@ function certCovers(array $sans, string $d): bool
         if ($s === $d) {
             return true;
         }
-        if (str_starts_with($s, '*.') && str_ends_with($d, substr($s, 1)) && !str_contains(substr($d, 0, -strlen($s) + 1), '.')) {
+        // wildcard ngay dưới một nhãn (*.localhost, *.test) bị OpenSSL/Windows từ chối: không tính là phủ
+        if (str_starts_with($s, '*.') && substr_count($s, '.') >= 2 && str_ends_with($d, substr($s, 1)) && !str_contains(substr($d, 0, -strlen($s) + 1), '.')) {
             return true;
         }
     }
@@ -145,8 +146,8 @@ function certCovers(array $sans, string $d): bool
 function certStatus(bool $checkWindows = false): array
 {
     global $HOME;
-    $f = "$HOME/.certs/test.pem";
-    $r = ['ok' => true, 'path' => $f, 'key' => "$HOME/.certs/test-key.pem", 'mkcert' => binpath('mkcert') !== null,
+    $f = "$HOME/.certs/" . CERT_NAME . '.pem';
+    $r = ['ok' => true, 'path' => $f, 'key' => "$HOME/.certs/" . CERT_NAME . '-key.pem', 'mkcert' => binpath('mkcert') !== null,
           'caroot' => null, 'exists' => is_readable($f), 'sans' => [], 'uncovered' => []];
     if ($r['mkcert']) {
         $r['caroot'] = trim(sh('mkcert -CAROOT', 5)) ?: null;
@@ -167,7 +168,7 @@ function certStatus(bool $checkWindows = false): array
             $r['issuer'] = (string) ($c['issuer']['O'] ?? $c['issuer']['CN'] ?? '');
         }
     }
-    foreach (array_keys(hostsWanted()) as $d) {
+    foreach (array_keys(siteDomains()) as $d) {
         if (!certCovers($r['sans'], $d)) {
             $r['uncovered'][] = $d;
         }
@@ -190,11 +191,11 @@ function certWindowsTrust(string $ca): ?bool
     return preg_match('/(\d+)\s*$/', $out, $m) ? (int) $m[1] > 0 : null; // bỏ cảnh báo UNC của powershell
 }
 
-/** Lệnh tạo lại chứng chỉ: *.test + localhost + IP + các domain chưa được phủ (giữ bản cũ .bak). */
+/** Lệnh tạo lại chứng chỉ: localhost + IP + từng domain (không dùng wildcard *.localhost: TLS từ chối), giữ bản cũ .bak. */
 function certRegenScript(array $extra): ?string
 {
     global $HOME;
-    $names = ['*.' . SITE_TLD, 'localhost', '127.0.0.1', '::1'];
+    $names = ['localhost', '127.0.0.1', '::1'];
     foreach ($extra as $d) {
         if (preg_match(RE_HOST, $d)) {
             $names[] = $d;
@@ -203,12 +204,44 @@ function certRegenScript(array $extra): ?string
     $names = array_values(array_unique($names));
     $c = "$HOME/.certs";
     $q = 'escapeshellarg';
+    $n = CERT_NAME;
     return 'mkdir -p ' . $q($c) . "\ncd " . $q($c) . "\n"
-        . 'mkcert -cert-file test.pem.new -key-file test-key.pem.new ' . implode(' ', array_map($q, $names)) . "\n"
-        . "[ -f test.pem ] && cp -p test.pem test.pem.bak && cp -p test-key.pem test-key.pem.bak\n"
-        . "mv test.pem.new test.pem && mv test-key.pem.new test-key.pem\n"
-        . "chmod 644 test.pem; chmod 600 test-key.pem\n"
-        . "openssl x509 -in test.pem -noout -ext subjectAltName -enddate\n"
+        . "mkcert -cert-file $n.pem.new -key-file $n-key.pem.new " . implode(' ', array_map($q, $names)) . "\n"
+        . "[ -f $n.pem ] && cp -p $n.pem $n.pem.bak && cp -p $n-key.pem $n-key.pem.bak\n"
+        . "mv $n.pem.new $n.pem && mv $n-key.pem.new $n-key.pem\n"
+        . "chmod 644 $n.pem; chmod 600 $n-key.pem\n"
+        . "openssl x509 -in $n.pem -noout -ext subjectAltName -enddate\n"
         . 'echo "Reload nginx để dùng chứng chỉ mới…"' . "\n"
         . 'sudo -n ' . $q(DEVCTL) . " service reload nginx\n";
+}
+
+/**
+ * Thêm vào chứng chỉ các domain đang dùng mà chưa được phủ (+ $more), giữ các SAN cũ.
+ * $run = false: chỉ trả về đoạn script (để nối vào job khác); true: chạy job riêng, trả job id.
+ * null = không cần làm gì (hoặc chưa cài mkcert).
+ */
+function certAddScript(array $more = []): ?string
+{
+    $st = certStatus();
+    if (!$st['mkcert']) {
+        return null;
+    }
+    $add = $st['uncovered'];
+    foreach ($more as $d) {
+        $d = strtolower((string) $d);
+        if (preg_match(RE_HOST, $d) && !certCovers($st['sans'], $d)) {
+            $add[] = $d;
+        }
+    }
+    if (!$add) {
+        return null;
+    }
+    $keep = array_filter($st['sans'], static fn ($s) => preg_match(RE_HOST, strtolower($s)) && $s !== 'localhost');
+    return certRegenScript(array_merge($keep, $add));
+}
+
+function certAutoJob(array $more = []): ?string
+{
+    $s = certAddScript($more);
+    return $s === null ? null : startUserJob('Thêm domain vào chứng chỉ mkcert', $s);
 }

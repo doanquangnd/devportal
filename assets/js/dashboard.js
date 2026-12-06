@@ -170,14 +170,14 @@ function renderSites() {
   const S = siteStats;
   if (!S) { box.innerHTML = '<h2>Site</h2><div class="err">Không tải được trạng thái site.</div>'; return; }
   const cert = S.cert.ok
-    ? (S.cert.days < 30 ? tag('warn', '▲', `chứng chỉ *.test còn ${S.cert.days} ngày`) : `<span class="muted">chứng chỉ mkcert còn ${S.cert.days} ngày</span>`)
+    ? (S.cert.days < 30 ? tag('warn', '▲', `chứng chỉ *.${window.DP_TLD} còn ${S.cert.days} ngày`) : `<span class="muted">chứng chỉ mkcert còn ${S.cert.days} ngày</span>`)
     : tag('warn', '▲', 'không đọc được chứng chỉ ' + S.cert.path);
   const note = S.nginx_log ? '' : `<div class="banner" style="margin-bottom:10px">Chưa có log nginx theo site nên cột Request/5xx trống. Bật bằng: <span class="mono">sudo bash install.sh</span></div>`;
   box.innerHTML = `<div class="chart-head"><h2>Site</h2><div>${cert}</div></div>${note}<div class="scroll"><table>
     <tr><th>Site</th><th>Trạng thái</th><th class="num">Phản hồi</th><th class="num">Request (1 giờ)</th><th class="num">5xx (1 giờ)</th>
       <th class="num">Lỗi log (1 giờ)</th><th class="num">failed_jobs</th><th>Worker nền</th></tr>
     ${S.items.map((i) => `<tr>
-      <td><a href="https://${esc(i.name)}.test" target="_blank" rel="noopener">${esc(i.name)}</a></td>
+      <td><a href="https://${esc(i.name)}.${window.DP_TLD}" target="_blank" rel="noopener">${esc(i.name)}</a></td>
       <td>${httpTag(i)}</td>
       <td class="num">${fmtMs(i.ms)}</td>
       <td class="num">${S.nginx_log ? fmtCount(i.req) : '–'}</td>

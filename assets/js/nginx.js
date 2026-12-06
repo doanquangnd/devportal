@@ -10,8 +10,8 @@ const when = (ts) => new Date(ts * 1000).toLocaleString('vi-VN', { hour: '2-digi
 
 /* ---------- mẫu cấu hình ---------- */
 function certLines() {
-  return `    ssl_certificate     ${window.DP_HOME}/.certs/test.pem;
-    ssl_certificate_key ${window.DP_HOME}/.certs/test-key.pem;`;
+  return `    ssl_certificate     ${window.DP_HOME}/.certs/${window.DP_CERT}.pem;
+    ssl_certificate_key ${window.DP_HOME}/.certs/${window.DP_CERT}-key.pem;`;
 }
 export const TEMPLATES = {
   php: { label: 'PHP (Laravel, WordPress, PHP thuần)', make: (d, root) => `server {
@@ -204,7 +204,10 @@ async function action(kind) {
     if (kind === 'save' && !confirm(`Lưu /etc/nginx/${cur.dir}/${cur.name} và reload nginx?\n(Nếu nginx -t lỗi, file cũ được giữ nguyên.)`)) return;
     $('#ngx-msg').className = 'muted'; $('#ngx-msg').textContent = kind === 'save' ? 'đang lưu, nginx -t, reload…' : 'đang chạy nginx -t…';
     const r = await post(kind === 'save' ? 'nginx-save' : 'nginx-check', { ...base, content, mtime: cur.mtime });
-    if (r.ok && kind === 'save') { dirty = false; await load(); await open(cur.dir, cur.name); }
+    if (r.ok && kind === 'save') {
+      dirty = false; await load(); await open(cur.dir, cur.name);
+      if (r.certJob) document.dispatchEvent(new CustomEvent('dp-job', { detail: { id: r.certJob, title: 'Thêm domain vào chứng chỉ HTTPS' } }));
+    }
     out(r);
     return;
   }
@@ -240,7 +243,7 @@ function newDialog() {
   d.innerHTML = `<form method="dialog" class="newform">
     <div class="head"><b>Tạo file cấu hình nginx</b></div>
     <label class="fld"><span>Mẫu</span><select name="tpl">${tpl}</select></label>
-    <label class="fld"><span>Domain</span><input type="text" name="domain" placeholder="ten-site.test" required pattern="[a-z0-9][a-z0-9.\\-]{0,62}"></label>
+    <label class="fld"><span>Domain</span><input type="text" name="domain" placeholder="ten-site.${window.DP_TLD}" required pattern="[a-z0-9][a-z0-9.\\-]{0,62}"></label>
     <label class="fld wide"><span>Thư mục root (PHP / web tĩnh)</span><input type="text" name="root" data-path placeholder="${esc(window.DP_HOME)}/workspace/projects/…/public  (dán được C:\\… hoặc \\\\wsl.localhost\\…)"></label>
     <label class="fld"><span>Cổng dev server (reverse proxy)</span><input type="number" name="port" value="5173" min="1" max="65535"></label>
     <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary">Tạo (chưa lưu)</button></div>

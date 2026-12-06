@@ -59,7 +59,7 @@ function renderCerts() {
     ${c.exists ? `<div>${days}${trust}<span class="muted small mono">${esc(c.path)}</span></div>
       <div class="chips">${c.sans.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>` : '<div class="err">Chưa có chứng chỉ ' + esc(c.path) + '</div>'}
     ${c.uncovered.length ? `<div class="err" style="margin-top:8px">Chưa được chứng chỉ phủ (trình duyệt sẽ báo không an toàn): ${c.uncovered.map(esc).join(', ')}</div>
-      <div class="muted small">*.${'test'} chỉ phủ một cấp: a.test có, a.b.test không.</div>` : '<div class="muted small" style="margin-top:6px">Mọi domain đang dùng đều nằm trong chứng chỉ.</div>'}
+      <div class="muted small">*.${window.DP_TLD} chỉ phủ một cấp: a.${window.DP_TLD} có, a.b.${window.DP_TLD} không.</div>` : '<div class="muted small" style="margin-top:6px">Mọi domain đang dùng đều nằm trong chứng chỉ.</div>'}
     ${c.windows === false ? `<div class="muted small">Cài CA vào Windows: copy <span class="mono">${esc(c.caroot)}/rootCA.pem</span> sang Windows rồi chạy <span class="mono">certutil -addstore -user Root rootCA.pem</span>.</div>` : ''}`;
 }
 
@@ -92,7 +92,7 @@ function render() {
           ? `<span class="tag warn">Nhiều phần</span><div class="muted small">${esc(p.label.replace(/^Nhiều phần: /, ''))}</div>`
           : `<span class="tag ${TYPE_CLS[p.type] || ''}">${esc(p.label)}</span>${p.version ? ` <span class="muted mono">${esc(p.version)}</span>` : ''}`}</td>
         <td>${doms.map((d) => {
-          const s = stats[d.replace(/\.test$/, '')];
+          const s = stats[siteKey(d)];
           return `<div><a href="https://${esc(d)}" target="_blank" rel="noopener">${esc(d)}</a> ${httpTag(s)}${hostsTag(d)}</div>`;
         }).join('') || '<span class="muted">chưa có</span>'}</td>
         <td>${p.dev.map((d) => `<div><a href="http://localhost:${d.port}" target="_blank" rel="noopener" title="${esc(d.cmd)}">:${d.port}</a></div>`).join('') || '<span class="muted">–</span>'}</td>
@@ -102,10 +102,12 @@ function render() {
     </table></div>
     ${data.other.length ? `<h2 style="margin-top:16px">Domain khác (không thuộc thư mục dự án)</h2><div class="scroll"><table>
       <tr><th>Domain</th><th>Trỏ tới</th><th>File cấu hình</th></tr>
-      ${data.other.map((o) => `<tr><td><a href="https://${esc(o.domain)}" target="_blank" rel="noopener">${esc(o.domain)}</a> ${httpTag(stats[o.domain.replace(/\.test$/, '')])}${hostsTag(o.domain)}</td>
+      ${data.other.map((o) => `<tr><td><a href="https://${esc(o.domain)}" target="_blank" rel="noopener">${esc(o.domain)}</a> ${httpTag(stats[siteKey(o.domain)])}${hostsTag(o.domain)}</td>
         <td class="mono muted">${esc(o.proxy ? '→ ' + o.proxy : o.root || '–')}</td>
         <td><button type="button" class="tag" data-open="${esc(o.file.split('/')[0])}|${esc(o.file.split('/').slice(1).join('/'))}" data-goto-nginx>${esc(o.file)}</button></td></tr>`).join('')}</table></div>` : ''}`;
 }
+
+const siteKey = (d) => (d.endsWith('.' + window.DP_TLD) ? d.slice(0, -window.DP_TLD.length - 1) : d);
 
 function hostsTag(d) {
   return hosts?.ok && hosts.missing.includes(d.toLowerCase())
@@ -165,7 +167,7 @@ function hostsDialog() {
 /** Thẻ kiểm tra file hosts của Windows: liệt kê domain thiếu + lệnh PowerShell để thêm. */
 function renderHosts() {
   const box = $('#c-hosts');
-  if (!hosts) { box.hidden = true; return; }
+  if (!hosts || (hosts.ok && !hosts.items.length)) { box.hidden = true; return; }   // chỉ còn *.localhost: không cần file hosts
   box.hidden = false;
   if (!hosts.ok) { box.innerHTML = `<h2>File hosts của Windows</h2><div class="err">${esc(hosts.error)}</div>`; return; }
   if (!hosts.missing.length) {
@@ -188,7 +190,7 @@ function makeDomain(path) {
   const p = data.items.find((x) => x.path === path);
   if (!p) return;
   const slug = p.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-  const dom = prompt('Domain cho ' + p.name + ' (nhớ thêm vào file hosts của Windows):', slug + '.test');
+  const dom = prompt('Domain cho ' + p.name + ':', slug + '.' + window.DP_TLD);
   if (!dom) return;
   let content;
   if (p.type === 'laravel' || p.type === 'wordpress' || p.type === 'php') {
