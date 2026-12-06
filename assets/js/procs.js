@@ -1,6 +1,6 @@
 /* Dev Portal: tab Tác vụ & cổng — chạy dev server / worker của dự án (systemd user unit),
  * xem log trực tiếp, và danh sách cổng đang nghe (gộp check-ports.sh + cleanup-ports.sh). */
-import { $, esc, get, post } from './core.js';
+import { $, esc, get, post, toast, toastResult } from './core.js';
 
 let procs = null, ports = null, filter = '';
 let logUnit = null, logTimer = null, loading = false;
@@ -149,11 +149,8 @@ async function procAct(b) {
   if (d.pact === 'stop' && !confirm('Dừng tác vụ này?')) return;
   b.disabled = true;
   const r = await post('proc', { action: d.pact, path: d.path, task: d.task, unit: d.unit });
-  if (!r.ok) {
-    b.disabled = false;
-    document.dispatchEvent(new CustomEvent('dp-result', { detail: { title: 'Tác vụ', r } }));
-    return;
-  }
+  toastResult(r);
+  if (!r.ok) return;
   if ((d.pact === 'start' || d.pact === 'restart') && r.unit) openLog(r.unit, b.closest('tr')?.querySelector('b')?.textContent + ' · ' + (b.textContent.replace(/^▶\s*/, '').trim()));
   if (d.pact === 'forget' && d.unit === logUnit) closeLog();
   setTimeout(loadProcs, 800);
@@ -167,7 +164,7 @@ async function kill(b) {
   if (!confirm(msg)) return;
   b.disabled = true;
   const r = await post('port-kill', { port: +d.port, pid: +d.pid, sig: d.kill });
-  if (!r.ok || r.alive) document.dispatchEvent(new CustomEvent('dp-result', { detail: { title: `Cổng ${d.port}`, r } }));
+  r.ok && r.alive ? toast(r.out, 'warn') : toastResult(r);
   loadProcs();
 }
 

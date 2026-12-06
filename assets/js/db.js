@@ -1,5 +1,5 @@
 /* Dev Portal: tab Database (phần thêm) — khôi phục từ file sao lưu, tự sao lưu theo lịch, slow query log. */
-import { $, esc, fmtBytes, get, post } from './core.js';
+import { $, esc, fmtBytes, get, post, toastResult } from './core.js';
 
 let d = null;
 const job = (id, title) => document.dispatchEvent(new CustomEvent('dp-job', { detail: { id, title } }));
@@ -64,19 +64,19 @@ export function initDb() {
     } else if (b.dataset.bdel) {
       if (!confirm('Xóa file sao lưu ' + b.dataset.bdel + '?')) return;
       const r = await post('backup-delete', { file: b.dataset.bdel });
-      if (!r.ok) result('Xóa', r);
+      toastResult(r);
       loadDb();
     } else if (b.id === 'db-auto-now') {
       const r = await post('db-backup-auto');
       r.job ? job(r.job, 'Sao lưu database') : result('Sao lưu', r);
     } else if (b.dataset.slow) {
       const r = await post('slow-set', { on: b.dataset.slow === 'on', long: +$('#slow-long').value, noindex: $('#slow-noindex').checked });
-      if (!r.ok) result('Slow query log', r);
+      toastResult(r);
       loadDb();
     } else if (b.id === 'slow-clear') {
       if (!confirm('Xóa toàn bộ bảng mysql.slow_log?')) return;
       const r = await post('slow-clear');
-      if (!r.ok) result('Slow query log', r);
+      toastResult(r);
       loadDb();
     } else if (b.id === 'slow-reload') loadDb();
   });

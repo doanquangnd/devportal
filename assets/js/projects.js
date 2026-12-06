@@ -1,5 +1,5 @@
 /* Dev Portal: tab Dự án & site — mọi dự án (không chỉ Laravel), domain nginx, dev server, trạng thái. */
-import { $, esc, get, post } from './core.js';
+import { $, esc, get, post, toast, toastResult } from './core.js';
 import { TEMPLATES, newFile } from './nginx.js';
 
 let data = null;
@@ -183,24 +183,24 @@ export function initProjects() {
     const m = e.target.closest('[data-mkdomain]');
     if (m) makeDomain(m.dataset.mkdomain);
     if (e.target.id === 'hosts-copy') {
-      navigator.clipboard.writeText($('#hosts-ps').textContent).then(() => { $('#hosts-msg').textContent = 'Đã sao chép.'; });
+      navigator.clipboard.writeText($('#hosts-ps').textContent).then(() => toast('Đã sao chép lệnh PowerShell'), () => toast('Trình duyệt chặn clipboard: bôi đen lệnh rồi Ctrl+C', 'bad'));
     }
     if (e.target.id === 'hosts-add') {
       e.target.disabled = true;
       $('#hosts-msg').textContent = 'Đang mở hộp thoại UAC bên Windows…';
       post('hosts-add', { domains: hosts.missing }).then((r) => {
         $('#hosts-msg').textContent = r.out || r.error || '';
-        e.target.disabled = false;
+        toastResult(r);
         if (r.ok) setTimeout(loadProjects, 6000);
       });
     }
     const gf = e.target.closest('[data-gitfetch]');
     if (gf) post('git-fetch', { path: gf.dataset.gitfetch }).then((r) => {
       if (r.job) document.dispatchEvent(new CustomEvent('dp-job', { detail: { id: r.job, title: 'git fetch' } }));
-      else document.dispatchEvent(new CustomEvent('dp-result', { detail: { title: 'git fetch', r } }));
+      else toastResult(r);
     });
     const ex = e.target.closest('[data-explorer]');
-    if (ex) post('open-explorer', { path: ex.dataset.explorer }).then((r) => { if (!r.ok) document.dispatchEvent(new CustomEvent('dp-result', { detail: { title: 'Explorer', r } })); });
+    if (ex) post('open-explorer', { path: ex.dataset.explorer }).then(toastResult);
     if (e.target.id === 'cert-regen') {
       const extra = certs.uncovered;
       if (confirm('Tạo lại chứng chỉ bằng mkcert (cùng CA, giữ bản cũ .bak) rồi reload nginx?' + (extra.length ? '\nThêm: ' + extra.join(', ') : ''))) {

@@ -1,6 +1,6 @@
 /* Dev Portal: tab Dung lượng — mỗi dự án chiếm bao nhiêu (node_modules, vendor, build, log, .git…)
  * và cache dùng chung trong $HOME. Quét chạy nền (du.php); dọn có xác nhận, kiểm tra lại phía server. */
-import { $, esc, fmtBytes, get, post } from './core.js';
+import { $, esc, fmtBytes, get, post, toast, toastResult } from './core.js';
 
 let data = null, pollTimer = null;
 const KB = (kb) => fmtBytes(kb * 1024);
@@ -91,7 +91,7 @@ async function act(b) {
   let r;
   if ('duscan' in d) {
     r = await post('du-scan', { path: d.duscan });
-    if (r.ok) { b.disabled = true; setTimeout(loadDisk, 500); return; }
+    if (r.ok) { toast('Đang quét dung lượng ở chế độ nền…', 'info'); setTimeout(loadDisk, 500); return; }
   } else if (d.duclean) {
     const what = d.kind === 'git' ? `Chạy git gc cho ${d.path.split('/').pop()}?`
       : d.kind === 'logs' ? `Xóa các file *.log trong ${d.duclean} (${KB(+d.size)})?`
@@ -104,7 +104,7 @@ async function act(b) {
     r = await post('cache-clean', { id: d.cacheclean });
     if (r.ok && r.job) { document.dispatchEvent(new CustomEvent('dp-job', { detail: { id: r.job, title: 'Dọn ' + d.label } })); return; }
   } else return;
-  document.dispatchEvent(new CustomEvent('dp-result', { detail: { title: 'Dung lượng', r } }));
+  toastResult(r);
 }
 
 export function initDisk() {

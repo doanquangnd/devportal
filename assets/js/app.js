@@ -334,6 +334,8 @@ document.addEventListener('change', async (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  // form trong <dialog method="dialog"> phải được submit bình thường để hộp thoại tự đóng
+  if (e.target.method === 'dialog') return;
   e.preventDefault();
   const id = e.target.id;
   if (id === 'siteForm') {

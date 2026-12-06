@@ -1,5 +1,5 @@
 /* Dev Portal: tab Laravel — lệnh artisan hay dùng, sửa .env, xem log Laravel lọc theo mức. */
-import { $, esc, fmtBytes, get, post } from './core.js';
+import { $, esc, fmtBytes, get, post, toast, toastResult } from './core.js';
 
 let apps = [], cmds = {}, cur = null;
 let env = null, envDirty = false;
@@ -105,7 +105,8 @@ async function saveEnv() {
     env.content = $('#env-text').value; env.mtime = r.mtime; env.backup = true; envDirty = false;
     renderEnv();
     $('#env-msg').textContent = r.out;
-  } else result('.env', r);
+    toast(r.out, r.out.includes('config:clear') ? 'warn' : 'ok', 7000);
+  } else toastResult(r);
 }
 
 export function initLaravel() {
@@ -154,7 +155,7 @@ export function initLaravel() {
       r.job ? job(r.job, `php artisan ${m.args} · ${cur.name}`) : result('artisan', r);
     } else if (b.id === 'env-save') saveEnv();
     else if (b.id === 'env-reload') { if (!envDirty || confirm('Bỏ thay đổi chưa lưu?')) loadEnv(); }
-    else if (b.id === 'env-example') { const r = await post('env-example', { id: cur.id }); result('.env', r); loadEnv(); }
+    else if (b.id === 'env-example') { const r = await post('env-example', { id: cur.id }); toastResult(r); loadEnv(); }
     else if (b.id === 'lg-reload') loadLog();
     else if ('lvl' in b.dataset) { logq.level = b.dataset.lvl; loadLog(); }
   });

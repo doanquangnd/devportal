@@ -1,5 +1,5 @@
 /* Dev Portal: cảnh báo (thanh trên cùng, thẻ trên Tổng quan, lịch sử, thông báo trình duyệt / Windows). */
-import { $, esc, fmtDur, get, post } from './core.js';
+import { $, esc, fmtDur, get, post, toast, toastResult } from './core.js';
 
 const SEV = { crit: ['bad', '●', 'Nghiêm trọng'], warn: ['warn', '▲', 'Cảnh báo'], info: ['acc', 'ℹ', 'Thông tin'] };
 const sevTag = (s) => { const [c, i, l] = SEV[s] || SEV.info; return `<span class="tag ${c}">${i} ${l}</span>`; };
@@ -85,19 +85,19 @@ export function initAlerts() {
       $('#c-alerts').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else if (t.dataset.ack) {
       const r = await post('alert-ack', { id: Number(t.dataset.ack) });
-      if (!r.ok) alert(r.error); else loadInfo();
+      if (!r.ok) toastResult(r); else { toast('Đã đánh dấu đã xem'); loadInfo(); }
     } else if (t.dataset.notify !== undefined) {
       await Notification.requestPermission(); renderCard();
     } else if (t.dataset.toasttest !== undefined) {
       const r = await post('toast-test');
-      alert(r.ok ? r.out : r.error);
+      toastResult(r);
     }
   });
   document.addEventListener('change', async (e) => {
     const t = e.target.closest('[data-toast]');
     if (!t) return;
     const r = await post('toast', { on: t.checked });
-    if (!r.ok) { alert(r.error); t.checked = !t.checked; } else if (info) info.toast = r.toast;
+    if (!r.ok) { toastResult(r); t.checked = !t.checked; } else { toast(r.toast ? 'Đã bật thông báo Windows' : 'Đã tắt thông báo Windows'); if (info) info.toast = r.toast; }
   });
   loadInfo();
   clearInterval(timer);

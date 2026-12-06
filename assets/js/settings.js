@@ -1,5 +1,5 @@
 /* Dev Portal: tab Cài đặt (giao diện, thu thập & lưu trữ, thông báo, ngưỡng cảnh báo, dữ liệu). */
-import { $, esc, fmtBytes, get, post } from './core.js';
+import { $, esc, fmtBytes, get, post, toast } from './core.js';
 
 const POLLS = [5, 10, 30, 60];
 const THEMES = { auto: 'Theo hệ thống', light: 'Sáng', dark: 'Tối' };
@@ -36,7 +36,7 @@ function field(k) {
   }
   const ph = k === 'vhdx_path' && data.vhdx ? `tự tìm thấy: ${data.vhdx}` : '';
   return `<label class="fld wide"><span>${esc(g.label)}</span>
-    <input type="text" data-g="${k}" value="${esc(g.value)}" placeholder="${esc(ph)}" spellcheck="false"></label>`;
+    <input type="text" data-g="${k}"${k.endsWith('_dir') || k.endsWith('_path') ? ' data-path' : ''} value="${esc(g.value)}" placeholder="${esc(ph)}" spellcheck="false"></label>`;
 }
 
 function render() {
@@ -118,7 +118,7 @@ async function load() {
   render();
 }
 
-const msg = (t, ok) => { const m = $('#st-msg'); if (m) { m.className = ok ? 'ok-text' : 'err'; m.textContent = t; } };
+const msg = (t, ok) => { const m = $('#st-msg'); if (m) { m.className = ok ? 'ok-text' : 'err'; m.textContent = t; } toast(t, ok ? 'ok' : 'bad'); };
 
 export function initSettings() {
   applyTheme();

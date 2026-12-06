@@ -1,5 +1,5 @@
 /* Dev Portal: tab Nginx — danh sách file cấu hình, xem/sửa, kiểm tra (nginx -t), bật/tắt, xóa, sao lưu. */
-import { $, esc, fmtBytes, get, post } from './core.js';
+import { $, esc, fmtBytes, get, post, toast, toastResult, winToLinux } from './core.js';
 
 let files = [];
 let meta = { ctl: false, validator: false };
@@ -146,6 +146,18 @@ function gutter() {
   const n = $('#ngx-text').value.split('\n').length;
   $('.code-edit .gutter').textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n');
 }
+/** Đổi đường dẫn Windows trong các directive chứa đường dẫn (root, alias, ssl_certificate…) sang Linux. */
+function fixWinPaths(text) {
+  let n = 0;
+  const t = text.replace(/^(\s*(?:root|alias|ssl_certificate|ssl_certificate_key|include|access_log|error_log)\s+)("[^"]+"|'[^']+'|[^\s;]+)/gm, (all, pre, val) => {
+    const conv = winToLinux(val);
+    if (conv === val.replace(/^["']|["']$/g, '')) return all;
+    n++;
+    return pre + (/\s/.test(conv) ? `"${conv}"` : conv);
+  });
+  return [t, n];
+}
+
 function out(r, title) {
   const o = $('#ngx-out');
   o.hidden = false;
@@ -153,12 +165,14 @@ function out(r, title) {
   const m = $('#ngx-msg');
   m.className = r.ok ? 'ok-text' : 'err';
   m.textContent = r.ok ? '✓ thành công' : '✘ thất bại, xem chi tiết bên dưới';
+  toastResult(r);
+  if (!r.ok) o.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 async function open(dir, name) {
   if (dirty && !confirm('Bỏ các thay đổi chưa lưu?')) return;
   const r = await get('nginx-file', `&dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`);
-  if (!r.ok) { alert(r.error); return; }
+  if (!r.ok) { toast(r.error || 'Không mở được file', 'bad'); return; }
   const f = files.find((x) => x.dir === dir && x.name === name);
   cur = { dir, name, content: r.content, mtime: r.mtime, isNew: false, managed: !!f?.managed };
   dirty = false;
@@ -179,21 +193,25 @@ async function action(kind) {
   const base = { dir: cur.dir, name: cur.name };
   if (kind === 'revert') {
     if (cur.isNew) { cur = null; dirty = false; renderList(); renderEditor(); return; }
-    $('#ngx-text').value = cur.content; dirty = false; gutter(); return;
+    $('#ngx-text').value = cur.content; dirty = false; gutter(); toast('Đã hủy thay đổi', 'info'); return;
   }
   if (kind === 'check' || kind === 'save') {
-    const content = $('#ngx-text').value;
+    const [content, nfix] = fixWinPaths($('#ngx-text').value);
+    if (nfix) {
+      $('#ngx-text').value = content; gutter();
+      toast(`Đã chuyển ${nfix} đường dẫn Windows sang Linux`, 'info');
+    }
     if (kind === 'save' && !confirm(`Lưu /etc/nginx/${cur.dir}/${cur.name} và reload nginx?\n(Nếu nginx -t lỗi, file cũ được giữ nguyên.)`)) return;
-    $('#ngx-msg').className = 'muted'; $('#ngx-msg').textContent = 'đang chạy…';
+    $('#ngx-msg').className = 'muted'; $('#ngx-msg').textContent = kind === 'save' ? 'đang lưu, nginx -t, reload…' : 'đang chạy nginx -t…';
     const r = await post(kind === 'save' ? 'nginx-save' : 'nginx-check', { ...base, content, mtime: cur.mtime });
+    if (r.ok && kind === 'save') { dirty = false; await load(); await open(cur.dir, cur.name); }
     out(r);
-    if (r.ok && kind === 'save') { await load(); await open(cur.dir, cur.name); out(r); }
     return;
   }
   if (kind === 'toggle' || kind === 'delete') {
     if (kind === 'delete' && !confirm(`Xóa ${cur.name}? File được chuyển vào /var/lib/devportal/nginx-trash.`)) return;
     const r = await post('nginx-' + kind, base);
-    if (kind === 'delete' && r.ok) { cur = null; dirty = false; await load(); renderEditor(); alert(r.out); return; }
+    if (kind === 'delete' && r.ok) { cur = null; dirty = false; await load(); renderEditor(); toastResult(r); return; }
     await load();
     if (r.ok && kind === 'toggle') {
       const nn = cur.dir === 'conf.d' ? (cur.name.endsWith('.disabled') ? cur.name.slice(0, -9) : cur.name + '.disabled') : cur.name;
@@ -205,7 +223,7 @@ async function action(kind) {
   if (kind === 'backups') {
     const r = await get('nginx-backups', `&dir=${encodeURIComponent(cur.dir)}&name=${encodeURIComponent(cur.name)}`);
     if (!r.ok) { out({ ok: false, error: r.error }); return; }
-    if (!r.items.length) { alert('Chưa có bản sao lưu nào (mỗi lần lưu sẽ giữ bản cũ, tối đa 20 bản).'); return; }
+    if (!r.items.length) { toast('Chưa có bản sao lưu nào (mỗi lần lưu sẽ giữ bản cũ, tối đa 20 bản).', 'info'); return; }
     const list = r.items.map((b, i) => `${i + 1}. ${b.file} (${fmtBytes(b.size)})`).join('\n');
     const pick = prompt(`Khôi phục bản sao lưu nào? Nhập số:\n${list}`);
     const b = r.items[Number(pick) - 1];
@@ -223,7 +241,7 @@ function newDialog() {
     <div class="head"><b>Tạo file cấu hình nginx</b></div>
     <label class="fld"><span>Mẫu</span><select name="tpl">${tpl}</select></label>
     <label class="fld"><span>Domain</span><input type="text" name="domain" placeholder="ten-site.test" required pattern="[a-z0-9][a-z0-9.\\-]{0,62}"></label>
-    <label class="fld wide"><span>Thư mục root (PHP / web tĩnh)</span><input type="text" name="root" placeholder="${esc(window.DP_HOME)}/workspace/projects/…/public"></label>
+    <label class="fld wide"><span>Thư mục root (PHP / web tĩnh)</span><input type="text" name="root" data-path placeholder="${esc(window.DP_HOME)}/workspace/projects/…/public  (dán được C:\\… hoặc \\\\wsl.localhost\\…)"></label>
     <label class="fld"><span>Cổng dev server (reverse proxy)</span><input type="number" name="port" value="5173" min="1" max="65535"></label>
     <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary">Tạo (chưa lưu)</button></div>
   </form>`;
@@ -231,8 +249,14 @@ function newDialog() {
   d.addEventListener('close', () => {
     if (d.returnValue !== 'ok') return;
     const f = new FormData(d.querySelector('form'));
-    const dom = String(f.get('domain')).trim();
-    newFile(dom.replace(/[^A-Za-z0-9._-]/g, '-') + '.conf', TEMPLATES[f.get('tpl')].make(dom, String(f.get('root')).trim() || '/var/www/html', f.get('port')));
+    const dom = String(f.get('domain')).trim().toLowerCase();
+    const name = dom.replace(/[^A-Za-z0-9._-]/g, '-') + '.conf';
+    if (files.some((x) => x.dir === 'conf.d' && (x.name === name || x.name === name + '.disabled'))) {
+      toast(`conf.d/${name} đã tồn tại: mở file đó để sửa`, 'bad');
+      return;
+    }
+    newFile(name, TEMPLATES[f.get('tpl')].make(dom, winToLinux(String(f.get('root'))) || '/var/www/html', f.get('port')));
+    toast(`Đã tạo bản nháp ${name}: kiểm tra rồi bấm "Lưu và reload"`, 'info', 6000);
   }, { once: true });
 }
 
