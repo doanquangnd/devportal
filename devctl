@@ -9,6 +9,9 @@ CONF=/etc/devportal.conf
 JOBDIR=/var/lib/devportal/jobs
 MAPFILE=/etc/devportal/php-map.entries
 NGINX_MAP=/etc/nginx/conf.d/00-devportal-map.conf
+NGINX_VALIDATE=/usr/local/lib/devportal/nginx-validate.pl
+NGINX_BACKUP=/var/lib/devportal/nginx-backup
+NGINX_TRASH=/var/lib/devportal/nginx-trash
 SELF=/usr/local/bin/devctl
 
 die() {
@@ -253,6 +256,114 @@ cmd_chown_site() {
   echo "✔ đã chown -R $DEV_USER $real"
 }
 
+# ---------- Sửa cấu hình nginx (nội dung đọc từ stdin) ----------
+# Chỉ trong /etc/nginx/conf.d (*.conf, *.conf.disabled) và /etc/nginx/sites-available.
+# Mọi lần ghi: kiểm tra directive nguy hiểm → sao lưu → ghi → nginx -t → lỗi thì hoàn tác.
+nginx_path() {
+  local dir=${1:-} name=${2:-}
+  case "$dir" in
+    conf.d)
+      [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\.conf(\.disabled)?$ ]] || die "tên file không hợp lệ (cần *.conf)"
+      case "${name%.disabled}" in 00-devportal-map.conf | 01-devportal-log.conf) die "$name do Dev Portal quản lý, không sửa tay" ;; esac
+      ;;
+    sites-available)
+      [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]] || die "tên file không hợp lệ"
+      ;;
+    *) die "thư mục không hợp lệ" ;;
+  esac
+  [[ $name != *..* ]] || die "tên file không hợp lệ"
+  echo "/etc/nginx/$dir/$name"
+}
+
+nginx_test_or() {   # $1 = lệnh hoàn tác khi nginx -t lỗi
+  local out
+  if out=$(nginx -t 2>&1); then return 0; fi
+  echo "nginx -t báo lỗi, đã hoàn tác:"
+  echo "$out" | tail -n 8
+  eval "$1"
+  return 1
+}
+
+cmd_nginx_conf() {
+  local sub=${1:-} dir=${2:-} name=${3:-} f tmp old=""
+  f=$(nginx_path "$dir" "$name") || exit 2
+  case "$sub" in
+    check | save)
+      [ -x "$NGINX_VALIDATE" ] || die "thiếu $NGINX_VALIDATE (chạy lại install.sh)"
+      tmp=$(mktemp)
+      head -c 65537 >"$tmp"
+      [ -s "$tmp" ] || { rm -f "$tmp"; die "nội dung trống"; }
+      if ! "$NGINX_VALIDATE" <"$tmp"; then rm -f "$tmp"; return 1; fi
+      if [ -f "$f" ]; then old=$(mktemp); cp -p -- "$f" "$old"; fi
+      install -m 644 -o root -g root "$tmp" "$f"
+      rm -f "$tmp"
+      local undo
+      if [ -n "$old" ]; then undo="install -m 644 '$old' '$f'"; else undo="rm -f '$f'"; fi
+      if ! nginx_test_or "$undo"; then rm -f "$old"; return 1; fi
+      if [ "$sub" = check ]; then
+        eval "$undo"
+        rm -f "$old"
+        echo "✔ nginx -t: cấu hình hợp lệ (chưa lưu)"
+        return 0
+      fi
+      if [ -n "$old" ]; then
+        install -d -m 700 "$NGINX_BACKUP"
+        cp -p -- "$old" "$NGINX_BACKUP/$name.$(date +%Y%m%d-%H%M%S)"
+        ls -1t "$NGINX_BACKUP/$name".* 2>/dev/null | tail -n +21 | xargs -r rm -f --
+        rm -f "$old"
+      fi
+      systemctl reload nginx
+      echo "✔ đã lưu $f và reload nginx"
+      ;;
+    toggle)
+      [ -f "$f" ] || die "không có $f"
+      if [ "$dir" = conf.d ]; then
+        local to
+        if [[ $name == *.disabled ]]; then to="${f%.disabled}"; else to="$f.disabled"; fi
+        [ ! -e "$to" ] || die "đã có $(basename "$to")"
+        mv -- "$f" "$to"
+        nginx_test_or "mv -- '$to' '$f'" || return 1
+        echo "✔ $(basename "$f") → $(basename "$to")"
+      else
+        local link="/etc/nginx/sites-enabled/$name"
+        if [ -L "$link" ]; then
+          rm -f -- "$link"
+          nginx_test_or "ln -s '$f' '$link'" || return 1
+          echo "✔ đã tắt $name (gỡ khỏi sites-enabled)"
+        else
+          [ ! -e "$link" ] || die "$link không phải symlink, không đụng tới"
+          ln -s -- "$f" "$link"
+          nginx_test_or "rm -f '$link'" || return 1
+          echo "✔ đã bật $name (sites-enabled)"
+        fi
+      fi
+      systemctl reload nginx
+      ;;
+    delete)
+      [ -f "$f" ] || die "không có $f"
+      install -d -m 700 "$NGINX_TRASH"
+      local dest="$NGINX_TRASH/$name.$(date +%Y%m%d-%H%M%S)" link="/etc/nginx/sites-enabled/$name" relink=""
+      mv -- "$f" "$dest"
+      if [ "$dir" = sites-available ] && [ -L "$link" ]; then rm -f -- "$link"; relink="ln -s '$f' '$link';"; fi
+      nginx_test_or "mv -- '$dest' '$f'; $relink" || return 1
+      systemctl reload nginx
+      echo "✔ đã chuyển vào $dest"
+      ;;
+    backups)
+      ls -1t "$NGINX_BACKUP/$name".* 2>/dev/null | head -n 20 | while read -r b; do
+        printf '%s\t%s\n' "$(basename "$b")" "$(stat -c %s "$b")"
+      done
+      ;;
+    restore)
+      local b=${4:-}
+      [[ $b =~ ^[A-Za-z0-9._-]+\.[0-9]{8}-[0-9]{6}$ ]] && [[ $b == "$name".* ]] || die "bản sao lưu không hợp lệ"
+      [ -f "$NGINX_BACKUP/$b" ] || die "không có bản sao lưu $b"
+      cmd_nginx_conf save "$dir" "$name" <"$NGINX_BACKUP/$b"
+      ;;
+    *) die "dùng: nginx-conf check|save|toggle|delete|backups|restore <conf.d|sites-available> <tên> [bản sao lưu]" ;;
+  esac
+}
+
 cmd_apt_update()  { apt-get update; }
 cmd_apt_upgrade() { apt-get -y -o Dpkg::Options::=--force-confold upgrade; }
 
@@ -261,6 +372,7 @@ cmd=${1:-}
 case "$cmd" in
   service)      cmd_service "$@" ;;
   nginx-test)   cmd_nginx_test ;;
+  nginx-conf)   cmd_nginx_conf "$@" ;;
   log)          cmd_log "$@" ;;
   php-install)  cmd_php_install "$@" ;;
   php-default)  cmd_php_default "$@" ;;

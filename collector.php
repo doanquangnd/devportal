@@ -19,6 +19,7 @@ require __DIR__ . '/lib/probes.php';
 require __DIR__ . '/lib/store.php';
 require __DIR__ . '/lib/sitemon.php';
 require __DIR__ . '/lib/alerts.php';
+require __DIR__ . '/lib/nginx.php';
 
 $verbose = in_array('-v', $argv, true);
 
@@ -171,7 +172,10 @@ $probe('sites', static function () use (&$v, &$ctx, $ts): void {
         $ctx['sites'][$n] = ['queue' => $e['QUEUE_CONNECTION'], 'failed_mysql' => $e['DB_CONNECTION'] === 'mysql'];
     }
     $ctx['cert'] = certInfo();
-    $health = intdiv($ts, 60) % cfg('health_every') === 0 ? siteHealth(array_keys($dirs)) : [];
+    $health = intdiv($ts, 60) % cfg('health_every') === 0 ? siteHealth(healthTargets()) : [];
+    foreach (healthTargets() as $n) {
+        $ctx['sites'][$n] ??= ['queue' => null, 'failed_mysql' => false];   // domain không phải Laravel
+    }
     foreach ($health as $n => $h) {
         $k = metricSafe($n);
         $v["site.code.$k"] = $h['code'];

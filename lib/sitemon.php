@@ -37,6 +37,26 @@ function siteDirs(): array
     return $r;
 }
 
+/**
+ * Tên cần health check: site trong thư mục Laravel (wildcard *.test) + mọi domain *.test
+ * khai báo cụ thể trong nginx (trừ portal). Tên = domain bỏ đuôi .test.
+ */
+function healthTargets(): array
+{
+    $names = array_keys(siteDirs());
+    if (function_exists('nginxServers')) {
+        foreach (nginxServers() as $s) {
+            foreach ($s['names'] as $n) {
+                $n = strtolower($n);
+                if (str_ends_with($n, '.' . SITE_TLD) && $n !== 'portal.' . SITE_TLD && preg_match('/^[a-z0-9][a-z0-9-]{0,62}\.' . SITE_TLD . '$/', $n)) {
+                    $names[] = substr($n, 0, -strlen(SITE_TLD) - 1);
+                }
+            }
+        }
+    }
+    return array_values(array_unique($names));
+}
+
 /** Đọc vài khóa trong .env của site. */
 function siteEnv(string $dir, array $keys): array
 {
@@ -304,7 +324,8 @@ function certInfo(): array
  */
 function siteStats(): array
 {
-    $names = array_keys(siteDirs());
+    $dirs = siteDirs();
+    $names = healthTargets();
     $since = time() - 3600;
     $workers = artisanWorkers();
     $items = [];
@@ -322,7 +343,8 @@ function siteStats(): array
             'errors'  => (int) ($sum["site.err.$k"] ?? 0),
             'failed'  => $failed !== null ? (int) $failed : null,
             'workers' => $workers[$n] ?? [],
-            'queue'   => siteEnv(sitesBase() . '/' . $n, ['QUEUE_CONNECTION'])['QUEUE_CONNECTION'],
+            'queue'   => isset($dirs[$n]) ? siteEnv($dirs[$n], ['QUEUE_CONNECTION'])['QUEUE_CONNECTION'] : null,
+            'laravel' => isset($dirs[$n]),
         ];
     }
     return [

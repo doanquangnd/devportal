@@ -39,6 +39,7 @@ const SETTINGS_SCHEMA = [
     'keep_alert_days'  => [30, 7, 365, 'Giữ lịch sử cảnh báo (ngày)'],
     'toast'            => [false, null, null, 'Thông báo Windows khi có cảnh báo mới'],
     'toast_resolved'   => [false, null, null, 'Thông báo Windows khi cảnh báo hết'],
+    'projects_dir'     => ['', '#^(/[^\0]{1,250})?$#', null, 'Thư mục dự án (trống = ~/workspace/projects)'],
     'vhdx_path'        => ['', '#^(/mnt/[a-z]/[^\0]{1,250}\.vhdx)?$#i', null, 'Đường dẫn ext4.vhdx (trống = tự tìm)'],
 ];
 

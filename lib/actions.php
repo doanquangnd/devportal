@@ -261,6 +261,46 @@ function handleAct(string $act, array $in): never
                 ? out(['ok' => true, 'out' => 'Đã gửi. Nếu không thấy, kiểm tra Settings → System → Notifications của Windows (mục Windows PowerShell).'])
                 : fail('Không tìm thấy powershell.exe (interop WSL bị tắt?)');
 
+        /* ----- Cấu hình nginx (ghi qua devctl: kiểm tra, sao lưu, nginx -t, hoàn tác) ----- */
+        case 'nginx-check':
+        case 'nginx-save':
+            $dir = $str('dir');
+            $name = $str('name');
+            $content = (string) ($in['content'] ?? '');
+            if (nginxPath($dir, $name) === null) {
+                fail('Tên file không hợp lệ (conf.d cần đuôi .conf).');
+            }
+            if ($content === '' || strlen($content) > 65536) {
+                fail('Nội dung trống hoặc lớn hơn 64 KB.');
+            }
+            if ($act === 'nginx-save' && isset($in['mtime']) && is_file("/etc/nginx/$dir/$name")
+                && (int) $in['mtime'] !== (int) filemtime("/etc/nginx/$dir/$name")) {
+                fail('File đã bị sửa ở nơi khác kể từ lúc bạn mở. Tải lại rồi sửa tiếp.');
+            }
+            $content = str_replace("\r\n", "\n", $content);
+            if (!str_ends_with($content, "\n")) {
+                $content .= "\n";
+            }
+            out(devctlIn(['nginx-conf', $act === 'nginx-save' ? 'save' : 'check', $dir, $name], $content, 60));
+
+        case 'nginx-toggle':
+        case 'nginx-delete':
+            $dir = $str('dir');
+            $name = $str('name');
+            if (nginxPath($dir, $name) === null) {
+                fail('tên file không hợp lệ');
+            }
+            out(devctl(['nginx-conf', $act === 'nginx-toggle' ? 'toggle' : 'delete', $dir, $name], 60));
+
+        case 'nginx-restore':
+            $dir = $str('dir');
+            $name = $str('name');
+            $b = $str('backup');
+            if (nginxPath($dir, $name) === null || !preg_match('/^[A-Za-z0-9._-]+\.\d{8}-\d{6}$/', $b)) {
+                fail('tham số không hợp lệ');
+            }
+            out(devctl(['nginx-conf', 'restore', $dir, $name, $b], 60));
+
         /* ----- Cài đặt ----- */
         case 'settings':
             $patch = [];

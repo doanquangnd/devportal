@@ -93,6 +93,7 @@ function siteTile() {
   const okN = S.items.filter((i) => i.code != null && i.code > 0 && i.code < 400).length;
   const req = S.items.reduce((a, i) => a + i.req, 0);
   const s5 = S.items.reduce((a, i) => a + i.s5xx, 0);
+  if (!S.items.some((i) => i.code != null)) return tile('Site', '–', `${n} site · chưa có health check`);
   return tile('Site', `${okN}/${n}`, `phản hồi tốt${S.nginx_log ? ` · ${fmtCount(req)} request/giờ` : ''}`, '',
     bad.length ? tag('bad', '●', bad.length + ' lỗi') : s5 ? tag('warn', '▲', s5 + ' lỗi 5xx') : '');
 }

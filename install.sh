@@ -15,7 +15,7 @@ PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
 CERT=$DEV_HOME/.certs/test.pem
 KEY=$DEV_HOME/.certs/test-key.pem
 
-for f in index.php collector.php devctl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
+for f in index.php collector.php devctl nginx-validate.pl lib/bootstrap.php systemd/devportal-collector.timer nginx/01-devportal-log.conf; do
   [ -f "$HERE/$f" ] || { echo "Thiếu $f cạnh install.sh"; exit 1; }
 done
 command -v nginx >/dev/null || { echo "Chưa cài nginx"; exit 1; }
@@ -32,6 +32,8 @@ chmod 644 /etc/devportal.conf
 
 echo "▶ 2/7 Cài devctl (thuộc root, chỉ root ghi được)"
 install -o root -g root -m 755 "$HERE/devctl" /usr/local/bin/devctl
+install -d -o root -g root -m 755 /usr/local/lib/devportal
+install -o root -g root -m 755 "$HERE/nginx-validate.pl" /usr/local/lib/devportal/nginx-validate.pl
 install -d -o root -g root -m 755 /etc/devportal /var/lib/devportal/jobs
 
 echo "▶ 3/7 Cho phép $DEV_USER chạy đúng một lệnh với sudo, không hỏi mật khẩu"

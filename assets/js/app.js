@@ -2,6 +2,8 @@ import { $, $$, TOKEN, esc, fmtBytes, fmtDur, num, pct, level, get, post } from 
 import { renderDashboard, initDashboard, refreshSiteMon } from './dashboard.js';
 import { renderAlerts, initAlerts } from './alerts.js';
 import { initSettings, getPoll } from './settings.js';
+import { initNginx } from './nginx.js';
+import { initProjects } from './projects.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -57,10 +59,22 @@ async function run(title, act, body, extraHtml = '') {
 
 /* ---------- Tab ---------- */
 function showTab(name) {
+  if (!document.getElementById('tab-' + name)) name = 'overview';
   $$('.tab').forEach((t) => (t.hidden = t.id !== 'tab-' + name));
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.tab === name));
+  const a = document.querySelector(`#nav a[data-tab="${name}"] span`);
+  $('#page-title').textContent = a ? a.textContent : 'Dev Portal';
+  document.title = (a ? a.textContent + ' · ' : '') + 'Dev Portal';
   history.replaceState(null, '', '#' + name);
+  setSidebar(false);
 }
+/* sidebar trượt ra trên màn hình hẹp */
+function setSidebar(open) {
+  document.body.classList.toggle('nav-open', open);
+  $('#scrim').hidden = !open;
+}
+$('#menubtn').addEventListener('click', () => setSidebar(!document.body.classList.contains('nav-open')));
+$('#scrim').addEventListener('click', () => setSidebar(false));
 $('#nav').addEventListener('click', (e) => { const a = e.target.closest('a[data-tab]'); if (a) showTab(a.dataset.tab); });
 
 /* ---------- Render: tổng quan ---------- */
@@ -383,6 +397,8 @@ $('#auto').addEventListener('change', schedule);
 
 showTab((location.hash || '#overview').slice(1) || 'overview');
 initSettings();
+initNginx();
+initProjects();
 initDashboard();
 initAlerts();
 refreshLive().then(refreshStatic);

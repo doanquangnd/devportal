@@ -18,6 +18,8 @@ require __DIR__ . '/lib/actions.php';
 require __DIR__ . '/lib/store.php';
 require __DIR__ . '/lib/sitemon.php';
 require __DIR__ . '/lib/alerts.php';
+require __DIR__ . '/lib/nginx.php';
+require __DIR__ . '/lib/projects.php';
 
 /* ---------- Chỉ cho phép từ chính máy này, đúng tên host ---------- */
 if (PHP_SAPI !== 'cli') {
@@ -85,6 +87,26 @@ if ($part !== '') {
                 'vhdx'     => is_file(storePath()) ? kvGet('vhdx.path') : null,
                 'file'     => settingsPath(),
             ]);
+        case 'projects':
+            out(projects());
+        case 'nginx':
+            out(['ok' => true, 'files' => nginxConfFiles(), 'ctl' => ctlReady(),
+                 'validator' => is_file('/usr/local/lib/devportal/nginx-validate.pl')]);
+        case 'nginx-file':
+            $p = nginxPath((string) ($_GET['dir'] ?? ''), (string) ($_GET['name'] ?? ''));
+            if ($p === null || !is_file($p)) {
+                fail('file không hợp lệ');
+            }
+            out(['ok' => true, 'content' => (string) file_get_contents($p), 'mtime' => (int) filemtime($p)]);
+        case 'nginx-backups':
+            $r = devctl(['nginx-conf', 'backups', (string) ($_GET['dir'] ?? ''), (string) ($_GET['name'] ?? '')], 20);
+            $items = [];
+            foreach ($r['ok'] ? explode("\n", $r['out']) : [] as $l) {
+                if (preg_match('/^(\S+)\t(\d+)$/', $l, $m)) {
+                    $items[] = ['file' => $m[1], 'size' => (int) $m[2]];
+                }
+            }
+            out(['ok' => $r['ok'], 'items' => $items, 'error' => $r['ok'] ? null : $r['out']]);
         case 'sitestats':
             out(siteStats());
         case 'updates':
@@ -118,6 +140,7 @@ if ($act !== '') {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>window.DP_HOME = <?= json_encode($HOME, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;</script>
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <title>Dev Portal</title>
 <script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
@@ -125,25 +148,37 @@ if ($act !== '') {
 <link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
 </head>
 <body>
+<aside class="sidebar" id="sidebar">
+  <div class="brand"><span class="logo">DP</span><span>Dev Portal</span></div>
+  <nav id="nav">
+    <div class="navgroup">Giám sát</div>
+      <a data-tab="overview" title="Tổng quan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/></svg><span>Tổng quan</span></a>
+    <div class="navgroup">Web</div>
+      <a data-tab="sites" title="Dự án &amp; site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Dự án &amp; site</span></a>
+      <a data-tab="nginx" title="Nginx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h16v6H4z"/><path d="M8 7h.01M8 17h.01"/></svg><span>Nginx</span></a>
+      <a data-tab="services" title="Dịch vụ"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Dịch vụ</span></a>
+    <div class="navgroup">Môi trường</div>
+      <a data-tab="db" title="Database"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg><span>Database</span></a>
+      <a data-tab="php" title="PHP &amp; Node"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/></svg><span>PHP &amp; Node</span></a>
+    <div class="navgroup">Hệ thống</div>
+      <a data-tab="logs" title="Log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></svg><span>Log</span></a>
+      <a data-tab="system" title="Gói apt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg><span>Gói apt</span></a>
+      <a data-tab="settings" title="Cài đặt"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Cài đặt</span></a>
+  </nav>
+  <div class="side-foot muted" id="host"></div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
+<div class="content">
 <header>
   <div class="top">
-    <h1>Dev Portal <small id="host"></small></h1>
+    <button type="button" class="menubtn" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <h1 id="page-title">Tổng quan</h1>
     <div class="bar-actions">
       <span id="stamp">đang tải…</span>
       <label><input type="checkbox" id="auto" checked> <span>tự làm mới (<span id="poll-label">5s</span>)</span></label>
       <button id="reload">Làm mới</button>
     </div>
   </div>
-  <nav id="nav">
-    <a data-tab="overview">Tổng quan</a>
-    <a data-tab="services">Dịch vụ</a>
-    <a data-tab="sites">Site</a>
-    <a data-tab="db">Database</a>
-    <a data-tab="php">PHP &amp; Node</a>
-    <a data-tab="logs">Log</a>
-    <a data-tab="system">Hệ thống</a>
-    <a data-tab="settings">Cài đặt</a>
-  </nav>
 </header>
 <div id="alertbar" class="alertbar" role="status" hidden></div>
 
@@ -180,7 +215,8 @@ if ($act !== '') {
 </main>
 
 <main id="tab-sites" class="tab" hidden>
-  <section class="card wide"><h2>Tạo site mới</h2>
+  <section class="card wide" id="c-projects"><h2>Dự án</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide"><h2>Tạo site Laravel / PHP mới (wildcard *.test)</h2>
     <form class="form" id="siteForm">
       <input type="text" id="sf-name" placeholder="ten-site (chữ thường, số, -)" required pattern="[a-z0-9][a-z0-9\-]{0,40}">
       <select id="sf-type">
@@ -195,7 +231,7 @@ if ($act !== '') {
     </form>
     <div class="muted" id="sf-note"></div>
   </section>
-  <section class="card wide" id="c-sites"><h2>Site (<span id="sitesdir"></span>)</h2><div id="t-sites" class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-sites"><h2>Site Laravel: PHP, quyền, log (<span id="sitesdir"></span>)</h2><div id="t-sites" class="muted">đang tải…</div></section>
 </main>
 
 <main id="tab-db" class="tab" hidden>
@@ -241,9 +277,20 @@ if ($act !== '') {
   </section>
 </main>
 
+<main id="tab-nginx" class="tab" hidden>
+  <div class="banner" id="ngx-warn" hidden></div>
+  <section class="card ngx-side"><div class="chart-head"><h2>File cấu hình</h2>
+      <div class="actions"><button type="button" class="sm" id="ngx-reload">Tải lại</button><button type="button" class="sm primary" id="ngx-newbtn">+ Tạo mới</button></div></div>
+    <div id="ngx-list" class="muted">đang tải…</div></section>
+  <section class="card ngx-main" id="ngx-editor"><div class="muted">Chọn một file bên trái, hoặc tạo file mới.</div></section>
+</main>
+
 <main id="tab-settings" class="tab" hidden>
   <div id="settings-body" class="contents"><div class="muted">đang tải…</div></div>
 </main>
+
+<dialog id="ngx-new"></dialog>
+</div><!-- .content -->
 
 <dialog id="con">
   <div class="head"><b id="con-title"></b><button id="con-close">Đóng</button></div>

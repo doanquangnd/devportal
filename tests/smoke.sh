@@ -55,6 +55,11 @@ if [ -f lib/store.php ]; then
   json 'settings'  '$j["ok"] === true && isset($j["general"]["health_every"], $j["alerts"]["svc_down"], $j["store"]["bytes"])'
   json 'alerts'    '$j["ok"] === true && is_array($j["open"]) && is_array($j["history"])'
   json 'sitestats' 'isset($j["items"], $j["cert"])'
+  json 'projects'  'isset($j["items"], $j["other"]) && count($j["items"]) > 0'
+  json 'nginx'     '$j["ok"] === true && count($j["files"]) > 0'
+  json 'nginx-file&dir=conf.d&name=portal.conf' '$j["ok"] === true && str_contains($j["content"], "portal.test")'
+  json 'nginx-file&dir=conf.d&name=../../passwd' '$j["ok"] === false'
+  json 'nginx-file&dir=etc&name=passwd'          '$j["ok"] === false'
 fi
 
 echo "▶ Trang HTML và tài nguyên tĩnh"
@@ -65,11 +70,25 @@ for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|sr
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
 
-for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/vendor/uPlot.esm.js; do
+for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/js/nginx.js assets/js/projects.js assets/vendor/uPlot.esm.js; do
   [ -f "$a" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
+
+echo "▶ Bộ kiểm tra cấu hình nginx (nginx-validate.pl)"
+v() { printf '%s' "$2" | perl nginx-validate.pl >/dev/null; rc=$?; [ "$rc" = "$1" ] && ok "$3" || bad "$3 (mã $rc)"; }
+for f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-available/*; do [ -f "$f" ] && v 0 "$(cat "$f")" "chấp nhận file thật $(basename "$f")"; done
+v 1 'server { access_log /etc/cron.d/x; }'          'chặn access_log ngoài /var/log/nginx'
+v 1 'server { error_log "/root/x" debug; }'          'chặn error_log trong nháy'
+v 1 'server{listen 80;}load_module x.so;'            'chặn load_module'
+v 1 'server { client_body_temp_path /etc/x; }'       'chặn *_temp_path'
+v 1 'proxy_cache_path /etc/x keys_zone=a:1m;'        'chặn *_cache_path'
+v 1 'include ../../etc/shadow;'                      'chặn include có ..'
+v 1 'include /home/x/*.conf;'                        'chặn include ngoài /etc/nginx'
+v 1 'server { perl_set $x "sub{}"; }'                'chặn perl_*'
+v 1 'server { listen 80;'                            'chặn thiếu }'
+v 0 'server { return 200 "a;b # access_log /x"; }'   'chuỗi có ; và # không gây lỗi'
 
 echo "▶ Bảo vệ thao tác ghi"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
