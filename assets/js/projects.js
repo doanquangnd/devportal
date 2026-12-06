@@ -112,52 +112,46 @@ function hostsTag(d) {
     ? '<span class="tag bad" title="Chưa có trong file hosts của Windows: trình duyệt bên Windows không mở được">thiếu hosts</span>' : '';
 }
 
-/** Modal chọn domain (checkbox, nhóm theo file cấu hình/dự án) trước khi bật UAC thêm vào hosts. */
+/** Modal chọn domain (bảng có checkbox) trước khi bật UAC thêm vào file hosts của Windows. */
 function hostsDialog() {
-  const groups = new Map();
-  for (const it of hosts.items) {
-    if (!hosts.missing.includes(it.domain)) continue;
-    if (!groups.has(it.file)) groups.set(it.file, []);
-    groups.get(it.file).push(it.domain);
-  }
+  const rows = hosts.items.filter((it) => hosts.missing.includes(it.domain));
   let d = $('#hosts-dlg');
   if (!d) { d = document.createElement('dialog'); d.id = 'hosts-dlg'; document.body.append(d); }
-  d.innerHTML = `<form method="dialog" class="newform">
-    <div class="head"><b>Thêm domain vào file hosts của Windows</b>
-      <div class="actions"><button type="button" class="sm" data-hsel="all">Chọn tất cả</button><button type="button" class="sm" data-hsel="none">Bỏ chọn</button></div></div>
-    <div class="muted small">Mỗi domain được thêm dạng <span class="mono">${esc('127.0.0.1 <domain>')}</span> vào <span class="mono">${esc(hosts.path)}</span>. Windows sẽ hỏi quyền Administrator (UAC).</div>
-    <div class="hostpick">${[...groups].map(([file, ds], gi) => `<fieldset>
-      <legend><label><input type="checkbox" data-hgroup="${gi}" checked> <span class="mono small">${esc(file || '(không rõ nguồn)')}</span></label></legend>
-      ${ds.map((dm) => `<label class="hostrow"><input type="checkbox" name="d" value="${esc(dm)}" data-hg="${gi}" checked> ${esc(dm)}</label>`).join('')}
-    </fieldset>`).join('')}</div>
-    <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary" id="hosts-go"></button></div>
+  d.innerHTML = `<form method="dialog" class="hostform">
+    <div class="head"><b>Thêm domain vào file hosts của Windows</b></div>
+    <div class="muted small">Mỗi domain được thêm dạng <span class="mono">127.0.0.1 &lt;domain&gt;</span> vào <span class="mono">${esc(hosts.path)}</span>. Windows sẽ hỏi quyền Administrator (UAC).</div>
+    <div class="scroll hostpick"><table>
+      <thead><tr><th class="ck"><input type="checkbox" id="hosts-all" checked aria-label="Chọn tất cả"></th><th>Domain</th><th>Nguồn</th></tr></thead>
+      <tbody>${rows.map((it) => `<tr><td class="ck"><input type="checkbox" name="d" value="${esc(it.domain)}" checked aria-label="${esc(it.domain)}"></td>
+        <td><b>${esc(it.domain)}</b></td><td class="mono small muted">${esc(it.file || '—')}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <div class="actions foot"><span class="muted small" id="hosts-count"></span>
+      <button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary" id="hosts-go">Thêm (UAC)</button></div>
   </form>`;
   const form = d.querySelector('form');
-  const boxes = () => [...form.querySelectorAll('input[name="d"]')];
+  const boxes = [...form.querySelectorAll('input[name="d"]')];
+  const all = $('#hosts-all');
   const sync = () => {
-    const sel = boxes().filter((b) => b.checked).length;
-    form.querySelectorAll('[data-hgroup]').forEach((g) => {
-      const mine = boxes().filter((b) => b.dataset.hg === g.dataset.hgroup);
-      const on = mine.filter((b) => b.checked).length;
-      g.checked = on === mine.length; g.indeterminate = on > 0 && on < mine.length;
-    });
-    const go = $('#hosts-go');
-    go.textContent = sel ? `Thêm ${sel} domain (UAC)` : 'Chưa chọn domain';
-    go.disabled = !sel;
+    const sel = boxes.filter((b) => b.checked).length;
+    all.checked = sel === boxes.length; all.indeterminate = sel > 0 && sel < boxes.length;
+    boxes.forEach((b) => b.closest('tr').classList.toggle('off', !b.checked));
+    $('#hosts-count').textContent = `Đã chọn ${sel}/${boxes.length}`;
+    $('#hosts-go').disabled = !sel;
   };
   form.addEventListener('change', (e) => {
-    const g = e.target.dataset.hgroup;
-    if (g !== undefined) boxes().filter((b) => b.dataset.hg === g).forEach((b) => { b.checked = e.target.checked; });
+    if (e.target === all) boxes.forEach((b) => { b.checked = all.checked; });
     sync();
   });
-  form.addEventListener('click', (e) => {
-    const s = e.target.closest('[data-hsel]');
-    if (s) { boxes().forEach((b) => { b.checked = s.dataset.hsel === 'all'; }); sync(); }
+  // bấm vào cả dòng cũng chọn/bỏ chọn
+  form.querySelector('tbody').addEventListener('click', (e) => {
+    if (e.target.matches('input')) return;
+    const b = e.target.closest('tr')?.querySelector('input'); if (!b) return;
+    b.checked = !b.checked; sync();
   });
   form.addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'ok') return;          // Hủy: để hộp thoại tự đóng
     e.preventDefault();                               // giữ hộp thoại mở trong lúc chờ Windows
-    const domains = boxes().filter((b) => b.checked).map((b) => b.value);
+    const domains = boxes.filter((b) => b.checked).map((b) => b.value);
     if (!domains.length) return;
     const r = await post('hosts-add', { domains });
     $('#hosts-msg').textContent = r.out || r.error || '';
