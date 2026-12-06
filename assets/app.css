@@ -294,3 +294,9 @@ button.primary.busy::after{border-color:#fff;border-top-color:transparent}
 .toast.out{opacity:0;transform:translateY(6px);transition:all .25s}
 @keyframes dpin{from{opacity:0;transform:translateY(8px)}}
 @media (prefers-reduced-motion:reduce){button,.toast{animation:none;transition:none}button:active:not(:disabled){transform:none}}
+.hostpick{max-height:55vh;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.hostpick fieldset{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:0}
+.hostpick legend{padding:0 4px}
+.hostpick .hostrow{display:flex;align-items:center;gap:8px;padding:3px 0 3px 18px;cursor:pointer;overflow-wrap:anywhere}
+.hostpick label{cursor:pointer}
+#hosts-dlg{width:min(560px,94vw)}

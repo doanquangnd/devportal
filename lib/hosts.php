@@ -98,6 +98,12 @@ function hostsElevate(array $domains): array
             return ['ok' => false, 'out' => "domain không hợp lệ: $d"];
         }
     }
+    // chỉ nhận domain portal đang báo thiếu (không cho ghi domain tùy ý vào hosts)
+    $missing = hostsCheck()['missing'];
+    $extra = array_diff($domains, $missing);
+    if ($extra) {
+        return ['ok' => false, 'out' => 'domain không nằm trong danh sách thiếu: ' . implode(', ', array_slice($extra, 0, 5))];
+    }
     if (!is_file(PS_EXE)) {
         return ['ok' => false, 'out' => 'không tìm thấy powershell.exe (interop của WSL tắt?)'];
     }

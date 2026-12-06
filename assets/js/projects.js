@@ -112,6 +112,62 @@ function hostsTag(d) {
     ? '<span class="tag bad" title="Chưa có trong file hosts của Windows: trình duyệt bên Windows không mở được">thiếu hosts</span>' : '';
 }
 
+/** Modal chọn domain (checkbox, nhóm theo file cấu hình/dự án) trước khi bật UAC thêm vào hosts. */
+function hostsDialog() {
+  const groups = new Map();
+  for (const it of hosts.items) {
+    if (!hosts.missing.includes(it.domain)) continue;
+    if (!groups.has(it.file)) groups.set(it.file, []);
+    groups.get(it.file).push(it.domain);
+  }
+  let d = $('#hosts-dlg');
+  if (!d) { d = document.createElement('dialog'); d.id = 'hosts-dlg'; document.body.append(d); }
+  d.innerHTML = `<form method="dialog" class="newform">
+    <div class="head"><b>Thêm domain vào file hosts của Windows</b>
+      <div class="actions"><button type="button" class="sm" data-hsel="all">Chọn tất cả</button><button type="button" class="sm" data-hsel="none">Bỏ chọn</button></div></div>
+    <div class="muted small">Mỗi domain được thêm dạng <span class="mono">${esc('127.0.0.1 <domain>')}</span> vào <span class="mono">${esc(hosts.path)}</span>. Windows sẽ hỏi quyền Administrator (UAC).</div>
+    <div class="hostpick">${[...groups].map(([file, ds], gi) => `<fieldset>
+      <legend><label><input type="checkbox" data-hgroup="${gi}" checked> <span class="mono small">${esc(file || '(không rõ nguồn)')}</span></label></legend>
+      ${ds.map((dm) => `<label class="hostrow"><input type="checkbox" name="d" value="${esc(dm)}" data-hg="${gi}" checked> ${esc(dm)}</label>`).join('')}
+    </fieldset>`).join('')}</div>
+    <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary" id="hosts-go"></button></div>
+  </form>`;
+  const form = d.querySelector('form');
+  const boxes = () => [...form.querySelectorAll('input[name="d"]')];
+  const sync = () => {
+    const sel = boxes().filter((b) => b.checked).length;
+    form.querySelectorAll('[data-hgroup]').forEach((g) => {
+      const mine = boxes().filter((b) => b.dataset.hg === g.dataset.hgroup);
+      const on = mine.filter((b) => b.checked).length;
+      g.checked = on === mine.length; g.indeterminate = on > 0 && on < mine.length;
+    });
+    const go = $('#hosts-go');
+    go.textContent = sel ? `Thêm ${sel} domain (UAC)` : 'Chưa chọn domain';
+    go.disabled = !sel;
+  };
+  form.addEventListener('change', (e) => {
+    const g = e.target.dataset.hgroup;
+    if (g !== undefined) boxes().filter((b) => b.dataset.hg === g).forEach((b) => { b.checked = e.target.checked; });
+    sync();
+  });
+  form.addEventListener('click', (e) => {
+    const s = e.target.closest('[data-hsel]');
+    if (s) { boxes().forEach((b) => { b.checked = s.dataset.hsel === 'all'; }); sync(); }
+  });
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'ok') return;          // Hủy: để hộp thoại tự đóng
+    e.preventDefault();                               // giữ hộp thoại mở trong lúc chờ Windows
+    const domains = boxes().filter((b) => b.checked).map((b) => b.value);
+    if (!domains.length) return;
+    const r = await post('hosts-add', { domains });
+    $('#hosts-msg').textContent = r.out || r.error || '';
+    if (r.ok) { d.close(); setTimeout(loadProjects, 6000); }
+    toastResult(r);
+  });
+  sync();
+  d.showModal();
+}
+
 /** Thẻ kiểm tra file hosts của Windows: liệt kê domain thiếu + lệnh PowerShell để thêm. */
 function renderHosts() {
   const box = $('#c-hosts');
@@ -185,15 +241,7 @@ export function initProjects() {
     if (e.target.id === 'hosts-copy') {
       navigator.clipboard.writeText($('#hosts-ps').textContent).then(() => toast('Đã sao chép lệnh PowerShell'), () => toast('Trình duyệt chặn clipboard: bôi đen lệnh rồi Ctrl+C', 'bad'));
     }
-    if (e.target.id === 'hosts-add') {
-      e.target.disabled = true;
-      $('#hosts-msg').textContent = 'Đang mở hộp thoại UAC bên Windows…';
-      post('hosts-add', { domains: hosts.missing }).then((r) => {
-        $('#hosts-msg').textContent = r.out || r.error || '';
-        toastResult(r);
-        if (r.ok) setTimeout(loadProjects, 6000);
-      });
-    }
+    if (e.target.id === 'hosts-add') hostsDialog();
     const gf = e.target.closest('[data-gitfetch]');
     if (gf) post('git-fetch', { path: gf.dataset.gitfetch }).then((r) => {
       if (r.job) document.dispatchEvent(new CustomEvent('dp-job', { detail: { id: r.job, title: 'git fetch' } }));
