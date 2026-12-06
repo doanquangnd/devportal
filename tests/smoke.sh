@@ -52,6 +52,9 @@ if [ -f lib/store.php ]; then
   json 'history&m=cpu.pct,mem.used&range=1h' '$j["ok"] === true && is_array($j["ts"]) && isset($j["series"]["cpu.pct"])'
   json 'history&m=svc.mem.*&range=24h'       '$j["ok"] === true && is_array($j["series"])'
   json 'history&m=cpu.pct&range=bad'         '$j["ok"] === false'
+  json 'settings'  '$j["ok"] === true && isset($j["general"]["health_every"], $j["alerts"]["svc_down"], $j["store"]["bytes"])'
+  json 'alerts'    '$j["ok"] === true && is_array($j["open"]) && is_array($j["history"])'
+  json 'sitestats' 'isset($j["items"], $j["cert"])'
 fi
 
 echo "▶ Trang HTML và tài nguyên tĩnh"
@@ -62,7 +65,7 @@ for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|sr
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
 
-for a in assets/js/core.js assets/js/dashboard.js assets/vendor/uPlot.esm.js; do
+for a in assets/js/core.js assets/js/dashboard.js assets/js/alerts.js assets/js/settings.js assets/vendor/uPlot.esm.js; do
   [ -f "$a" ] || continue
   code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"

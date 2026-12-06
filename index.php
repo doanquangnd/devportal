@@ -67,7 +67,23 @@ if ($part !== '') {
                 'history' => alertsHistory(100),
                 'rules'   => alertRules(),
                 'sev'     => ALERT_SEV,
-                'toast'   => !empty(settings()['toast']),
+                'toast'   => cfg('toast'),
+            ]);
+        case 'settings':
+            $general = [];
+            foreach (SETTINGS_SCHEMA as $k => [$def, $a, $b, $label]) {
+                $general[$k] = ['value' => cfg($k), 'default' => $def, 'min' => is_int($def) ? $a : null,
+                                'max' => is_int($def) ? $b : null, 'label' => $label, 'type' => get_debug_type($def)];
+            }
+            out([
+                'ok'       => true,
+                'general'  => $general,
+                'alerts'   => alertRules(),
+                'defaults' => ALERT_DEFAULTS,
+                'sev'      => ALERT_SEV,
+                'store'    => storeStats(),
+                'vhdx'     => is_file(storePath()) ? kvGet('vhdx.path') : null,
+                'file'     => settingsPath(),
             ]);
         case 'sitestats':
             out(siteStats());
@@ -104,6 +120,7 @@ if ($act !== '') {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <title>Dev Portal</title>
+<script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
 <link rel="stylesheet" href="assets/vendor/uPlot.min.css">
 <link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
 </head>
@@ -113,7 +130,7 @@ if ($act !== '') {
     <h1>Dev Portal <small id="host"></small></h1>
     <div class="bar-actions">
       <span id="stamp">đang tải…</span>
-      <label><input type="checkbox" id="auto" checked> tự làm mới (5s)</label>
+      <label><input type="checkbox" id="auto" checked> <span>tự làm mới (<span id="poll-label">5s</span>)</span></label>
       <button id="reload">Làm mới</button>
     </div>
   </div>
@@ -125,6 +142,7 @@ if ($act !== '') {
     <a data-tab="php">PHP &amp; Node</a>
     <a data-tab="logs">Log</a>
     <a data-tab="system">Hệ thống</a>
+    <a data-tab="settings">Cài đặt</a>
   </nav>
 </header>
 <div id="alertbar" class="alertbar" role="status" hidden></div>
@@ -221,6 +239,10 @@ if ($act !== '') {
     </div>
     <div id="upd" class="muted">Chưa kiểm tra.</div>
   </section>
+</main>
+
+<main id="tab-settings" class="tab" hidden>
+  <div id="settings-body" class="contents"><div class="muted">đang tải…</div></div>
 </main>
 
 <dialog id="con">

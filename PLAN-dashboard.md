@@ -95,7 +95,7 @@ Mỗi giai đoạn khi xong đều phải dùng được và kiểm tra được
 | **2** ✅ | Trang Tổng quan mới: hàng KPI có sparkline, biểu đồ CPU/RAM, RAM từng dịch vụ (stacked), ổ đĩa + VHDX, chọn khoảng 1h/24h/7d. | Mở portal thấy biểu đồ có dữ liệu thật |
 | **3** ✅ | Giám sát mới: nginx req/5xx theo site, health check site, queue worker/Horizon/schedule, `failed_jobs`, số dòng ERROR trong log Laravel, hạn chứng chỉ mkcert. | Mỗi site trên tab Site có cột trạng thái và độ trễ |
 | **4** ✅ | Cảnh báo: luật ngưỡng ghi trong cấu hình, collector mở/đóng sự kiện (có chống nhấp nháy: phải vượt N lần liên tiếp), banner trên giao diện, lịch sử sự kiện. Tùy chọn: thông báo toast trên Windows qua `powershell.exe`. | Dừng MySQL thì trong vòng 1–2 phút có cảnh báo; bật lại thì cảnh báo tự đóng |
-| **5** | Hoàn thiện: trang Cài đặt (ngưỡng, thời gian giữ dữ liệu), dark mode, giao diện vừa màn hình nhỏ, cập nhật `install.sh` và `Instructions.md`. | Cài lại sạch bằng `sudo bash install.sh` chạy được |
+| **5** ✅ | Hoàn thiện: trang Cài đặt (ngưỡng, thời gian giữ dữ liệu), dark mode, giao diện vừa màn hình nhỏ, cập nhật `install.sh` và `Instructions.md`. | Cài lại sạch bằng `sudo bash install.sh` chạy được |
 
 Thứ tự nên làm 0 → 1 → 2 trước vì đó là phần cốt lõi. 3, 4 và 5 có thể đổi thứ tự.
 

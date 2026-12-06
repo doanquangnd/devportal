@@ -30,8 +30,17 @@ const RE_SITE_ANY = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/';
 const RE_VER      = '/^[78]\.[0-9]$/';
 const RE_DB       = '/^[A-Za-z0-9_]{1,64}$/';
 const DEVCTL      = '/usr/local/bin/devctl';
-const HEALTH_EVERY = 1;     // health check site mỗi N phút (mỗi lần Laravel khởi động một request)
-const VHDX_PATH   = '';     // để trống = tự tìm ext4.vhdx trong /mnt/c (WSL, AppData)
+/* Cài đặt sửa được trên giao diện (tab Cài đặt), lưu ở ~/.devportal/settings.json.
+ * khóa => [mặc định, nhỏ nhất, lớn nhất, nhãn]  (chuỗi: [mặc định, regex, null, nhãn]) */
+const SETTINGS_SCHEMA = [
+    'health_every'     => [1, 1, 60, 'Health check site mỗi (phút)'],
+    'keep_raw_hours'   => [48, 6, 168, 'Giữ mẫu từng phút (giờ)'],
+    'keep_rollup_days' => [30, 7, 365, 'Giữ dữ liệu gộp 5 phút (ngày)'],
+    'keep_alert_days'  => [30, 7, 365, 'Giữ lịch sử cảnh báo (ngày)'],
+    'toast'            => [false, null, null, 'Thông báo Windows khi có cảnh báo mới'],
+    'toast_resolved'   => [false, null, null, 'Thông báo Windows khi cảnh báo hết'],
+    'vhdx_path'        => ['', '#^(/mnt/[a-z]/[^\0]{1,250}\.vhdx)?$#i', null, 'Đường dẫn ext4.vhdx (trống = tự tìm)'],
+];
 
 /* ---------- Môi trường chạy lệnh ---------- */
 $HOME = (string) (getenv('HOME') ?: '');
@@ -146,6 +155,29 @@ function settingsSave(array $patch): bool
     }
     @chmod($tmp, 0600);
     return rename($tmp, $f);
+}
+
+/** Một giá trị cài đặt chung, đã kiểm tra kiểu và giới hạn (sai thì dùng mặc định). */
+function cfg(string $key): mixed
+{
+    $def = SETTINGS_SCHEMA[$key][0];
+    return cfgNormalize($key, settings()[$key] ?? $def) ?? $def;
+}
+
+/** Chuẩn hóa giá trị theo SETTINGS_SCHEMA; null = không hợp lệ. */
+function cfgNormalize(string $key, mixed $x): mixed
+{
+    if (!isset(SETTINGS_SCHEMA[$key])) {
+        return null;
+    }
+    [$def, $a, $b] = SETTINGS_SCHEMA[$key];
+    if (is_bool($def)) {
+        return is_bool($x) ? $x : null;
+    }
+    if (is_int($def)) {
+        return (is_int($x) || (is_string($x) && ctype_digit($x))) && (int) $x >= $a && (int) $x <= $b ? (int) $x : null;
+    }
+    return is_string($x) && preg_match($a, trim($x)) ? trim($x) : null;
 }
 
 function portalToken(): string

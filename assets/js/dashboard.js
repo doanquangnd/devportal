@@ -331,10 +331,8 @@ export function initDashboard() {
   CHARTS.forEach((d) => ro.observe($('#ch-' + d.id)));
 
   // đổi sáng/tối: vẽ lại với màu mới
-  const mq = matchMedia('(prefers-color-scheme: dark)');
-  const setScheme = () => { document.documentElement.dataset.scheme = mq.matches ? 'dark' : 'light'; drawCharts(); };
-  mq.addEventListener('change', setScheme);
-  document.documentElement.dataset.scheme = mq.matches ? 'dark' : 'light';
+  // settings.js đặt data-scheme (theo hệ thống hoặc chọn tay) rồi phát sự kiện dp-theme
+  document.addEventListener('dp-theme', drawCharts);
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadHistory(); scheduleHistory(); });
   loadHistory();

@@ -498,8 +498,8 @@ function mysqlStatus(): ?array
 /** Tìm file ext4.vhdx của distro trên ổ Windows (/mnt/c). */
 function vhdxFind(): ?string
 {
-    if (VHDX_PATH !== '') {
-        return VHDX_PATH;
+    if (cfg('vhdx_path') !== '') {
+        return cfg('vhdx_path');
     }
     $out = sh("sh -c 'ls -1d /mnt/c/WSL/*/ext4.vhdx /mnt/c/Users/*/AppData/Local/wsl/*/ext4.vhdx"
         . " /mnt/c/Users/*/AppData/Local/Packages/CanonicalGroupLimited*/LocalState/ext4.vhdx 2>/dev/null'", 8);

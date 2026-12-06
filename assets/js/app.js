@@ -1,6 +1,7 @@
 import { $, $$, TOKEN, esc, fmtBytes, fmtDur, num, pct, level, get, post } from './core.js';
 import { renderDashboard, initDashboard, refreshSiteMon } from './dashboard.js';
 import { renderAlerts, initAlerts } from './alerts.js';
+import { initSettings, getPoll } from './settings.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
@@ -254,7 +255,12 @@ async function refreshStatic() {
   try { stat = await get('static'); renderStatic(); refreshSiteMon(); if (live) renderServices(); } catch (e) { /* bỏ qua */ }
 }
 let timer = null;
-function schedule() { clearInterval(timer); if ($('#auto').checked && !document.hidden) timer = setInterval(refreshLive, 5000); }
+function schedule() {
+  $('#poll-label').textContent = getPoll() + 's';
+  clearInterval(timer);
+  if ($('#auto').checked && !document.hidden) timer = setInterval(refreshLive, getPoll() * 1000);
+}
+document.addEventListener('dp-poll', schedule);
 // tab trình duyệt bị ẩn: dừng hỏi máy chủ, hiện lại thì làm mới ngay
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLive(); schedule(); });
 
@@ -376,6 +382,7 @@ $('#reload').addEventListener('click', () => { refreshLive(); refreshStatic(); }
 $('#auto').addEventListener('change', schedule);
 
 showTab((location.hash || '#overview').slice(1) || 'overview');
+initSettings();
 initDashboard();
 initAlerts();
 refreshLive().then(refreshStatic);

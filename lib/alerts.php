@@ -11,7 +11,6 @@ declare(strict_types=1);
 if (!defined('DEVPORTAL')) { http_response_code(404); exit; }
 
 const ALERT_CLEAR = 2;
-const ALERT_KEEP_DAYS = 30;
 const ALERT_SEV = ['crit' => 'Nghiêm trọng', 'warn' => 'Cảnh báo', 'info' => 'Thông tin'];
 
 /* on: bật/tắt · sev: crit|warn|info · for: số lượt (phút) liên tiếp trước khi mở · các khóa khác là ngưỡng */
@@ -31,9 +30,10 @@ const ALERT_DEFAULTS = [
 ];
 
 /** Luật đã gộp mặc định + settings.json (chỉ nhận khóa và kiểu hợp lệ). */
-function alertRules(): array
+function alertRules(?array $user = null): array
 {
-    $user = settings()['alerts'] ?? [];
+    $user ??= settings()['alerts'] ?? [];
+    $user = is_array($user) ? $user : [];
     $rules = ALERT_DEFAULTS;
     foreach ($rules as $id => &$r) {
         $u = is_array($user[$id] ?? null) ? $user[$id] : [];
@@ -53,6 +53,20 @@ function alertRules(): array
         $r['for'] = max(1, min(60, $r['for']));
     }
     return $rules;
+}
+
+/** Phần khác mặc định của bộ luật (để lưu gọn vào settings.json). */
+function alertRulesDiff(array $rules): array
+{
+    $d = [];
+    foreach (ALERT_DEFAULTS as $id => $def) {
+        foreach ($def as $k => $x) {
+            if ($k !== 'label' && isset($rules[$id][$k]) && $rules[$id][$k] !== $x) {
+                $d[$id][$k] = $rules[$id][$k];
+            }
+        }
+    }
+    return $d;
 }
 
 function alertsSchema(): void
@@ -196,7 +210,7 @@ function alertsApply(array $cond, array $rules, int $now): array
         }
         $state = array_intersect_key($state, $cond);
         if (intdiv($now, 60) % 60 === 0) {
-            $db->prepare('DELETE FROM alert WHERE closed IS NOT NULL AND closed < ?')->execute([$now - ALERT_KEEP_DAYS * 86400]);
+            $db->prepare('DELETE FROM alert WHERE closed IS NOT NULL AND closed < ?')->execute([$now - cfg('keep_alert_days') * 86400]);
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -231,7 +245,7 @@ function alertsRun(array $v, array $ctx, int $now): array
 {
     $rules = alertRules();
     $events = alertsApply(alertsEvaluate($v, $ctx, $rules), $rules, $now);
-    if ($events && !empty(settings()['toast'])) {
+    if ($events && cfg('toast')) {
         $opened = array_values(array_filter($events, static fn ($e) => $e['type'] === 'open'));
         $closed = array_values(array_filter($events, static fn ($e) => $e['type'] === 'close'));
         if (count($opened) === 1) {
@@ -239,7 +253,7 @@ function alertsRun(array $v, array $ctx, int $now): array
         } elseif ($opened) {
             toastNotify('Dev Portal: ' . count($opened) . ' cảnh báo mới', implode("\n", array_column(array_slice($opened, 0, 3), 'title')));
         }
-        if ($closed && !empty(settings()['toast_resolved'])) {
+        if ($closed && cfg('toast_resolved')) {
             toastNotify('Dev Portal: đã ổn trở lại', implode("\n", array_column(array_slice($closed, 0, 3), 'title')));
         }
     }

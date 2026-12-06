@@ -5,13 +5,19 @@
   --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
   --grid:#eceef2; --axis:#c2c6cf;
 }
+/* tối: theo hệ thống (trừ khi chọn Sáng) hoặc chọn tay Tối trong Cài đặt */
 @media (prefers-color-scheme: dark){
-  :root{ --bg:#12151c; --card:#1b1f29; --text:#e6e9f0; --muted:#8c94a8; --line:#2a3040;
+  :root:not([data-theme=light]){color-scheme:dark; --bg:#12151c; --card:#1b1f29; --text:#e6e9f0; --muted:#8c94a8; --line:#2a3040;
          --ok:#35c77f; --warn:#f0a928; --bad:#f2625c; --accent:#6f95ff; --bar:#2a3040; --code:#0b0e14; --codetext:#cfd5e4;
          /* cùng 8 sắc, chọn bậc cho nền tối #1b1f29 (đã kiểm tra) */
          --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
          --grid:#262b38; --axis:#474d5e; }
 }
+:root[data-theme=dark]{color-scheme:dark; --bg:#12151c; --card:#1b1f29; --text:#e6e9f0; --muted:#8c94a8; --line:#2a3040;
+         --ok:#35c77f; --warn:#f0a928; --bad:#f2625c; --accent:#6f95ff; --bar:#2a3040; --code:#0b0e14; --codetext:#cfd5e4;
+         /* cùng 8 sắc, chọn bậc cho nền tối #1b1f29 (đã kiểm tra) */
+         --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+         --grid:#262b38; --axis:#474d5e; }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{padding:12px 20px 0;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:5}
@@ -112,3 +118,36 @@ dialog .head b{font-size:15px}
 .okline{color:var(--ok)}
 .hist{margin-top:10px}.hist summary{cursor:pointer;color:var(--muted);font-size:13px}
 .sm-label{font-size:12px;color:var(--muted)}
+
+/* ---------- Cài đặt ---------- */
+.contents{display:contents}
+.fields{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start}
+.fields.col{flex-direction:column;gap:8px}
+.fld{display:flex;flex-direction:column;align-items:flex-start;gap:4px;cursor:default}
+.fld>span{font-size:13px;color:var(--muted)}
+.fld.wide{flex:1 1 100%}.fld.wide input{width:100%}
+.fld small{font-size:11px}
+input[type=number]{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 8px;width:110px}
+table.rules input[type=number]{width:90px;text-align:right}
+table.rules select{padding:3px 6px}
+.savebar{grid-column:1/-1;display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;position:sticky;bottom:0;padding:12px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.savebar #st-msg{margin-right:auto}
+.ok-text{color:var(--ok)}
+input:invalid{border-color:var(--bad)}
+
+/* ---------- Màn hình nhỏ ---------- */
+@media (max-width: 640px){
+  header{padding:10px 12px 0}
+  .top{gap:6px}
+  .bar-actions{width:100%;justify-content:space-between;font-size:12px}
+  main{padding:12px;gap:12px}
+  .card{padding:12px}
+  .alertbar{padding:6px 12px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .kpi-value{font-size:18px}
+  .charts{grid-template-columns:1fr}
+  .chart-head{flex-direction:column;align-items:flex-start}
+  .segs .seg{padding:4px 8px}
+  td,th{padding-right:6px}
+  .form input[type=text]{min-width:0;flex:1 1 100%}
+}

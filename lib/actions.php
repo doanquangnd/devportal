@@ -261,6 +261,42 @@ function handleAct(string $act, array $in): never
                 ? out(['ok' => true, 'out' => 'Đã gửi. Nếu không thấy, kiểm tra Settings → System → Notifications của Windows (mục Windows PowerShell).'])
                 : fail('Không tìm thấy powershell.exe (interop WSL bị tắt?)');
 
+        /* ----- Cài đặt ----- */
+        case 'settings':
+            $patch = [];
+            foreach ((array) ($in['general'] ?? []) as $k => $x) {
+                if (!isset(SETTINGS_SCHEMA[$k])) {
+                    continue;
+                }
+                $n = cfgNormalize($k, $x);
+                if ($n === null) {
+                    [$def, $a, $b, $label] = SETTINGS_SCHEMA[$k];
+                    fail("Giá trị không hợp lệ: $label" . (is_int($def) ? " (từ $a đến $b)" : ''));
+                }
+                $patch[$k] = $n;
+            }
+            if (isset($in['alerts']) && is_array($in['alerts'])) {
+                $patch['alerts'] = alertRulesDiff(alertRules($in['alerts']));
+            }
+            settingsSave($patch) ? out(['ok' => true, 'out' => 'Đã lưu. Collector áp dụng từ lượt chạy kế tiếp (≤ 1 phút).'])
+                                 : fail('không ghi được ' . settingsPath());
+
+        case 'settings-reset':
+            $f = settingsPath();
+            if (is_file($f) && !@rename($f, $f . '.bak')) {
+                fail('không đổi tên được ' . $f);
+            }
+            out(['ok' => true, 'out' => "Đã về mặc định. Bản cũ lưu ở $f.bak"]);
+
+        case 'store-compact':
+            try {
+                $r = storeCompact();
+                out(['ok' => true, 'out' => sprintf('Từ %.1f MB còn %.1f MB, bỏ %d số liệu không còn dùng.',
+                    $r['before'] / 1048576, $r['after'] / 1048576, $r['metrics_removed'])]);
+            } catch (Throwable $e) {
+                fail($e->getMessage());
+            }
+
         default:
             fail('hành động không tồn tại', 404);
     }

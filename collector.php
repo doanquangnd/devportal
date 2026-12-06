@@ -82,9 +82,10 @@ $probe('disk', static function () use (&$v): void {
 
 /* ext4.vhdx trên Windows (đường dẫn được nhớ, tìm lại tối đa mỗi giờ nếu mất) */
 $probe('vhdx', static function () use (&$v, $now): void {
-    $path = kvGet('vhdx.path');
+    $fixed = cfg('vhdx_path');                      // đặt trong Cài đặt thì dùng luôn, không tự tìm
+    $path = $fixed !== '' ? $fixed : kvGet('vhdx.path');
     $st = is_string($path) ? vhdxStat($path) : null;
-    if ($st === null && (int) kvGet('vhdx.search', 0) < $now - 3600) {
+    if ($st === null && $fixed === '' && (int) kvGet('vhdx.search', 0) < $now - 3600) {
         kvSet('vhdx.search', $now);
         $path = vhdxFind();
         kvSet('vhdx.path', $path);
@@ -170,7 +171,7 @@ $probe('sites', static function () use (&$v, &$ctx, $ts): void {
         $ctx['sites'][$n] = ['queue' => $e['QUEUE_CONNECTION'], 'failed_mysql' => $e['DB_CONNECTION'] === 'mysql'];
     }
     $ctx['cert'] = certInfo();
-    $health = intdiv($ts, 60) % max(1, HEALTH_EVERY) === 0 ? siteHealth(array_keys($dirs)) : [];
+    $health = intdiv($ts, 60) % cfg('health_every') === 0 ? siteHealth(array_keys($dirs)) : [];
     foreach ($health as $n => $h) {
         $k = metricSafe($n);
         $v["site.code.$k"] = $h['code'];

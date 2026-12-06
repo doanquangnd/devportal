@@ -311,7 +311,7 @@ function siteStats(): array
     $sum = storeSums(['site.req.*', 'site.5xx.*', 'site.err.*'], $since);
     foreach ($names as $n) {
         $k = metricSafe($n);
-        $lat = storeLatest(["site.code.$k", "site.ms.$k"], 120 + 60 * max(1, HEALTH_EVERY));
+        $lat = storeLatest(["site.code.$k", "site.ms.$k"], 120 + 60 * cfg('health_every'));
         $failed = storeLatest(["site.failed.$k"], 900)["site.failed.$k"];
         $items[] = [
             'name'    => $n,

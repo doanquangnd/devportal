@@ -2,14 +2,12 @@
 declare(strict_types=1);
 
 /* Dev Portal: lưu lịch sử số liệu bằng SQLite (~/.devportal/metrics.sqlite).
- *  - sample: mẫu thô mỗi phút, giữ STORE_RAW_KEEP giây.
- *  - rollup: gộp 5 phút (trung bình, lớn nhất), giữ STORE_ROLLUP_KEEP giây.
+ *  - sample: mẫu thô mỗi phút, giữ cfg('keep_raw_hours') giờ.
+ *  - rollup: gộp 5 phút (trung bình, lớn nhất), giữ cfg('keep_rollup_days') ngày.
  *  - kv:     trạng thái nhỏ của collector (bộ đếm CPU, MySQL, đường dẫn VHDX…).
  */
 if (!defined('DEVPORTAL')) { http_response_code(404); exit; }
 
-const STORE_RAW_KEEP    = 48 * 3600;
-const STORE_ROLLUP_KEEP = 30 * 86400;
 const STORE_ROLLUP_STEP = 300;
 /* khoảng xem => [độ dài (giây), bước (giây), nguồn] */
 const STORE_RANGES = [
@@ -97,8 +95,8 @@ function storeWrite(int $ts, array $values): void
                       SELECT mid, (ts / ' . STORE_ROLLUP_STEP . ') * ' . STORE_ROLLUP_STEP . ', AVG(v), MAX(v)
                       FROM sample WHERE ts >= ? GROUP BY mid, ts / ' . STORE_ROLLUP_STEP)->execute([$from]);
         if (intdiv($ts, 60) % 10 === 0) {
-            $db->prepare('DELETE FROM sample WHERE ts < ?')->execute([$ts - STORE_RAW_KEEP]);
-            $db->prepare('DELETE FROM rollup WHERE ts < ?')->execute([$ts - STORE_ROLLUP_KEEP]);
+            $db->prepare('DELETE FROM sample WHERE ts < ?')->execute([$ts - cfg('keep_raw_hours') * 3600]);
+            $db->prepare('DELETE FROM rollup WHERE ts < ?')->execute([$ts - cfg('keep_rollup_days') * 86400]);
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -230,4 +228,45 @@ function storeLastTs(): ?int
     } catch (Throwable $e) {
         return null;
     }
+}
+
+/** Thống kê file SQLite cho trang Cài đặt. */
+function storeStats(): array
+{
+    $f = storePath();
+    $size = 0;
+    foreach ([$f, "$f-wal", "$f-shm"] as $p) {
+        $size += is_file($p) ? (int) filesize($p) : 0;
+    }
+    $r = ['path' => $f, 'bytes' => $size, 'samples' => 0, 'rollups' => 0, 'metrics' => 0, 'oldest' => null, 'alerts' => 0];
+    if (!is_file($f)) {
+        return $r;
+    }
+    try {
+        $db = store();
+        $r['samples'] = (int) $db->query('SELECT COUNT(*) FROM sample')->fetchColumn();
+        $r['rollups'] = (int) $db->query('SELECT COUNT(*) FROM rollup')->fetchColumn();
+        $r['metrics'] = (int) $db->query('SELECT COUNT(*) FROM metric')->fetchColumn();
+        $o = $db->query('SELECT MIN(ts) FROM rollup')->fetchColumn();
+        $r['oldest'] = $o === null || $o === false ? null : (int) $o;
+        $r['alerts'] = (int) $db->query("SELECT COUNT(*) FROM sqlite_master WHERE name = 'alert'")->fetchColumn()
+            ? (int) $db->query('SELECT COUNT(*) FROM alert')->fetchColumn() : 0;
+    } catch (Throwable $e) {
+        $r['error'] = $e->getMessage();
+    }
+    return $r;
+}
+
+/** Xóa số liệu không còn được ghi (vd. site đã xóa) rồi nén file. */
+function storeCompact(): array
+{
+    $before = storeStats()['bytes'];
+    $db = store();
+    $cut = time() - cfg('keep_rollup_days') * 86400;
+    $db->prepare('DELETE FROM sample WHERE ts < ?')->execute([time() - cfg('keep_raw_hours') * 3600]);
+    $db->prepare('DELETE FROM rollup WHERE ts < ?')->execute([$cut]);
+    $gone = $db->exec('DELETE FROM metric WHERE id NOT IN (SELECT mid FROM sample) AND id NOT IN (SELECT mid FROM rollup)');
+    $db->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    $db->exec('VACUUM');
+    return ['before' => $before, 'after' => storeStats()['bytes'], 'metrics_removed' => (int) $gone];
 }
