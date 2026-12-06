@@ -90,6 +90,7 @@ if ($act !== '') {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <title>Dev Portal</title>
+<link rel="stylesheet" href="assets/vendor/uPlot.min.css">
 <link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
 </head>
 <body>
@@ -114,6 +115,18 @@ if ($act !== '') {
 </header>
 
 <main id="tab-overview" class="tab">
+  <div class="banner" id="collector-note" hidden></div>
+  <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"><div class="muted">đang tải…</div></div></section>
+  <section class="card wide">
+    <div class="chart-head"><h2>Lịch sử</h2><div class="segs" id="ranges" role="group" aria-label="Khoảng thời gian"></div></div>
+    <div class="charts">
+      <figure class="chart" id="ch-cpu"><figcaption>CPU (%)</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-mem"><figcaption>RAM của WSL</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-svc"><figcaption>RAM theo dịch vụ</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-disk"><figcaption>Ổ đĩa: dữ liệu trong WSL và ext4.vhdx</figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="ch-mysql"><figcaption>MySQL: truy vấn mỗi giây</figcaption><div class="plot"></div></figure>
+    </div>
+  </section>
   <section class="card" id="c-system"><h2>Hệ thống</h2><div class="muted">đang tải…</div></section>
   <section class="card" id="c-ports"><h2>Cổng đang nghe</h2><div class="muted">đang tải…</div></section>
   <section class="card" id="c-mysql"><h2>MySQL</h2><div class="muted">đang tải…</div></section>

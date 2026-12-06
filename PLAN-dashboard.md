@@ -62,6 +62,7 @@ devportal/
 
 - **Collector chạy nền thay vì để trình duyệt hỏi**: lịch sử được ghi cả khi không mở portal. Chạy bằng `systemd --user` dưới user thường, nên không cần thêm quyền root. Mỗi lần chạy tốn chưa tới 1 giây CPU mỗi phút.
 - **Lưu bằng SQLite** ở `~/.devportal/metrics.sqlite`, không dùng MySQL. Lý do: dashboard vẫn chạy khi MySQL chết, mà đó lại chính là lúc cần xem nhất.
+  - Khoảng xem: 1h và 6h đọc mẫu thô (bước 1 phút); 24h đọc bảng gộp (bước 5 phút); 7d bước 15 phút; 30d bước 1 giờ.
   - Bảng `samples(ts, metric, value)` lưu dữ liệu thô mỗi phút trong 48 giờ.
   - Bảng `rollup_5m` giữ 30 ngày.
   - Ước tính dưới 20MB.

@@ -1,42 +1,8 @@
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => [...document.querySelectorAll(s)];
-const TOKEN = document.querySelector('meta[name=token]').content;
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmtBytes = (b) => {
-  if (b == null) return '–';
-  const u = ['B','KB','MB','GB','TB']; let i = 0;
-  while (b >= 1024 && i < 4) { b /= 1024; i++; }
-  return (i > 1 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
-};
-const fmtDur = (s) => {
-  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-  return d ? `${d} ngày ${h} giờ` : h ? `${h} giờ ${m} phút` : `${m} phút`;
-};
-const num = (n) => Number(n ?? 0).toLocaleString('vi-VN');
-const pct = (a, b) => (b ? Math.min(100, Math.round(a / b * 100)) : 0);
-const level = (p) => (p >= 90 ? 'bad' : p >= 75 ? 'warn' : '');
+import { $, $$, TOKEN, esc, fmtBytes, fmtDur, num, pct, level, get, post } from './core.js';
+import { renderDashboard, initDashboard } from './dashboard.js';
 
 let live = null, stat = null;
 const ctl = () => !!(stat && stat.ctl);
-
-/* ---------- gọi API ---------- */
-async function get(part, qs = '') {
-  const r = await fetch('?part=' + part + qs, { cache: 'no-store' });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
-}
-async function post(act, body = {}) {
-  try {
-    const r = await fetch('?act=' + act, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Portal-Token': TOKEN },
-      body: JSON.stringify(body),
-    });
-    return await r.json();
-  } catch (e) {
-    return { ok: false, error: 'Lỗi kết nối: ' + e.message };
-  }
-}
 
 /* ---------- hộp thoại kết quả / theo dõi job ---------- */
 const con = $('#con');
@@ -278,7 +244,7 @@ function renderStatic() {
 async function refreshLive() {
   try {
     live = await get('live');
-    renderSystem(); renderPorts(); renderServices(); renderMysql(); renderRedis();
+    renderSystem(); renderPorts(); renderServices(); renderMysql(); renderRedis(); renderDashboard(live);
     $('#stamp').textContent = 'cập nhật ' + new Date(live.time * 1000).toLocaleTimeString('vi-VN');
   } catch (e) { $('#stamp').textContent = 'lỗi: ' + e.message; }
 }
@@ -286,7 +252,9 @@ async function refreshStatic() {
   try { stat = await get('static'); renderStatic(); if (live) renderServices(); } catch (e) { /* bỏ qua */ }
 }
 let timer = null;
-function schedule() { clearInterval(timer); if ($('#auto').checked) timer = setInterval(refreshLive, 5000); }
+function schedule() { clearInterval(timer); if ($('#auto').checked && !document.hidden) timer = setInterval(refreshLive, 5000); }
+// tab trình duyệt bị ẩn: dừng hỏi máy chủ, hiện lại thì làm mới ngay
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLive(); schedule(); });
 
 /* ---------- Sự kiện ---------- */
 document.addEventListener('click', async (e) => {
@@ -406,6 +374,7 @@ $('#reload').addEventListener('click', () => { refreshLive(); refreshStatic(); }
 $('#auto').addEventListener('change', schedule);
 
 showTab((location.hash || '#overview').slice(1) || 'overview');
+initDashboard();
 refreshLive().then(refreshStatic);
 schedule();
 setInterval(refreshStatic, 60000);

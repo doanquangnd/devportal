@@ -39,3 +39,8 @@ Chưa chạy thử trên máy thật: devctl, sudo, systemd-run, sinh map nginx.
 Mật khẩu MySQL dev/dev nằm trong hằng số đầu index.php.
 Sau install.sh, khối map cũ trong dev-sites.conf bị gỡ; nếu nginx báo trùng biến $php_sock, kiểm tra các file conf.d.
 Ý tưởng có thể bổ sung: theo dõi queue worker, dung lượng ext4.vhdx, Cockpit cho terminal/log hệ thống, setup.sh dựng lại toàn bộ môi trường trong repo dotfiles.
+Dashboard giám sát (giai đoạn 0–2, 2026-12-06)
+Cấu trúc: index.php (router + HTML), lib/{bootstrap,probes,actions,store}.php, assets/{app.css, js/core.js, js/app.js, js/dashboard.js, vendor/uPlot}, collector.php, systemd/devportal-collector.{service,timer}, tests/smoke.sh. Kế hoạch: PLAN-dashboard.md.
+Collector: chạy mỗi phút (systemd timer, User=doanquangnd), ghi ~/.devportal/metrics.sqlite (thô 48h, gộp 5 phút 30 ngày). Chạy thử: php collector.php -v. Cài timer: sudo bash install.sh (chạy lại được nhiều lần).
+API lịch sử: ?part=history&m=cpu.pct,svc.mem.*&range=1h|6h|24h|7d|30d.
+Kiểm tra sau khi sửa code: bash tests/smoke.sh.

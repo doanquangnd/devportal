@@ -62,6 +62,12 @@ for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|sr
   [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
 done
 
+for a in assets/js/core.js assets/js/dashboard.js assets/vendor/uPlot.esm.js; do
+  [ -f "$a" ] || continue
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
+  [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
+done
+
 echo "▶ Bảo vệ thao tác ghi"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
 [ "$code" = 403 ] && ok "POST thiếu token → 403" || bad "POST thiếu token → $code"
