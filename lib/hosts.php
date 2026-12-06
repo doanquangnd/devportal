@@ -9,7 +9,7 @@ if (!defined('DEVPORTAL')) { http_response_code(404); exit; }
 const HOSTS_FILE = '/mnt/c/Windows/System32/drivers/etc/hosts';
 const HOSTS_IP   = '127.0.0.1';
 const RE_HOST    = '/^(?=.{1,190}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/';
-const PS_EXE     = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+const PS_EXE     = POWERSHELL;
 
 /** Tên miền trong file hosts: domain => ip (bỏ dòng chú thích). */
 function hostsParse(string $text): array
@@ -104,10 +104,8 @@ function hostsElevate(array $domains): array
     // -EncodedCommand nhận UTF-16LE base64: không có ký tự đặc biệt nào đi qua shell
     $inner = base64_encode(mb_convert_encoding(hostsPsScript($domains), 'UTF-16LE', 'UTF-8'));
     $outer = "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','$inner'";
-    $cmd = 'cd /mnt/c 2>/dev/null; timeout 60 ' . escapeshellarg(PS_EXE) . ' -NoProfile -NonInteractive -Command ' . escapeshellarg($outer) . ' 2>&1';
-    $out = [];
-    exec($cmd, $out, $code);
-    $msg = trim(implode("\n", $out));
+    // Start-Process -Verb RunAs: Windows hiện hộp thoại UAC; bấm "Không" thì Start-Process báo lỗi
+    [$code, $msg] = powershell($outer, 60);
     if ($code !== 0) {
         return ['ok' => false, 'out' => $msg ?: 'đã hủy hộp thoại UAC hoặc lỗi powershell'];
     }

@@ -293,7 +293,7 @@ function handleAct(string $act, array $in): never
         case 'toast-test':
             toastNotify('Dev Portal', 'Thông báo thử: cảnh báo sẽ hiện như thế này.')
                 ? out(['ok' => true, 'out' => 'Đã gửi. Nếu không thấy, kiểm tra Settings → System → Notifications của Windows (mục Windows PowerShell).'])
-                : fail('Không tìm thấy powershell.exe (interop WSL bị tắt?)');
+                : fail('Không chạy được powershell.exe (interop của WSL tắt, hoặc systemd --user chưa chạy).');
 
         /* ----- Cấu hình nginx (ghi qua devctl: kiểm tra, sao lưu, nginx -t, hoàn tác) ----- */
         case 'hosts-add':

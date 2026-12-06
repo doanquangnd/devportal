@@ -539,7 +539,7 @@ function winMem(): ?array
     }
     $cmd = '$p=Get-Process vmmemWSL,vmmem -EA SilentlyContinue|Measure-Object WorkingSet64 -Sum;'
         . '$o=Get-CimInstance Win32_OperatingSystem;"$([int64]$p.Sum) $($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory)"';
-    $out = sh(escapeshellarg($ps) . ' -NoProfile -NonInteractive -Command ' . escapeshellarg($cmd), 20);
+    [, $out] = powershell($cmd, 20);
     if (!preg_match('/(\d+) (\d+) (\d+)/', $out, $m)) {
         return null;
     }

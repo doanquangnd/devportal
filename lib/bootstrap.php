@@ -277,3 +277,41 @@ function jobStatus(string $id): array
     $done = (bool) preg_match('/\[exit:(\d+)\]\s*$/', $txt, $m);
     return ['ok' => true, 'log' => $txt, 'done' => $done, 'code' => $done ? (int) $m[1] : null];
 }
+
+/* ---------- Chạy chương trình Windows (.exe) qua interop của WSL ----------
+ * Interop cần socket AF_VSOCK, nhưng php8.3-fpm.service có RestrictAddressFamilies=AF_INET AF_INET6
+ * AF_NETLINK AF_UNIX → gọi thẳng từ PHP-FPM lỗi "UtilBindVsockAnyPort: socket failed 97".
+ * Vì vậy chạy .exe trong một unit tạm của systemd --user (không bị giới hạn), nói chuyện qua
+ * unix socket của user bus. $wait=false: không chờ (explorer, toast). Trả về [mã thoát, output]. */
+function winExec(array $argv, int $timeout = 30, bool $wait = true): array
+{
+    global $HOME;
+    $uid = posix_getuid();
+    $env = 'env HOME=' . escapeshellarg($HOME) . ' XDG_RUNTIME_DIR=/run/user/' . $uid
+        . ' DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/' . $uid . '/bus LC_ALL=C.UTF-8 ';
+    $args = ['--user', '--quiet', '--collect', '--working-directory=/mnt/c',
+             '--property=RuntimeMaxSec=' . max(5, $timeout)];
+    if ($wait) {
+        array_push($args, '--wait', '--pipe');
+    }
+    // systemd mở rộng $VAR / ${VAR} trong lệnh (đối số bắt đầu bằng $ bị thay bằng biến rỗng): "$$" = dấu $ thật
+    $argv = array_map(static fn ($a) => str_replace('$', '$$', (string) $a), $argv);
+    $cmd = $env . 'timeout ' . ($timeout + 5) . ' systemd-run ' . implode(' ', array_map('escapeshellarg', $args))
+        . ' -- ' . implode(' ', array_map('escapeshellarg', $argv)) . ' 2>&1 </dev/null';
+    $out = [];
+    exec($cmd, $out, $code);
+    // bỏ dòng cảnh báo của WSL/PowerShell không liên quan tới kết quả
+    $out = array_filter($out, static fn ($l) => !preg_match('/^<\d>WSL \(|UNC paths are not supported|CMD.EXE was started/i', $l));
+    return [$code, trim(implode("\n", $out))];
+}
+
+const POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+
+/** Chạy một đoạn PowerShell, trả về [mã thoát, output]. */
+function powershell(string $script, int $timeout = 30, bool $wait = true): array
+{
+    if (!is_file(POWERSHELL)) {
+        return [127, 'không tìm thấy powershell.exe (interop của WSL tắt?)'];
+    }
+    return winExec([POWERSHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $script], $timeout, $wait);
+}

@@ -235,9 +235,9 @@ function toastNotify(string $title, string $body): bool
         . '$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);'
         . '$n=$x.GetElementsByTagName(\'text\');$n.Item(0).AppendChild($x.CreateTextNode($t))|Out-Null;$n.Item(1).AppendChild($x.CreateTextNode($m))|Out-Null;'
         . '[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(\'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe\').Show([Windows.UI.Notifications.ToastNotification]::new($x))';
-    $cmd = 'timeout 20 ' . escapeshellarg($ps) . ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ' . escapeshellarg($script);
-    shell_exec('setsid nohup ' . $cmd . ' >/dev/null 2>&1 </dev/null &');
-    return true;
+    // chạy nền qua systemd --user (php-fpm không được dùng AF_VSOCK, xem winExec)
+    [$code] = powershell($script, 20, false);
+    return $code === 0;
 }
 
 /** Collector gọi sau mỗi lượt đo. */

@@ -120,7 +120,7 @@ function openExplorer(string $path): array
         return ['ok' => false, 'out' => 'wslpath không chạy được (interop của WSL tắt?)'];
     }
     // explorer.exe luôn trả mã 1, không chờ
-    shell_exec('cd /mnt/c && setsid nohup /mnt/c/Windows/explorer.exe ' . escapeshellarg($win) . ' >/dev/null 2>&1 </dev/null &');
+    winExec(['/mnt/c/Windows/explorer.exe', $win], 30, false);
     return ['ok' => true, 'out' => "Đã mở $win"];
 }
 
@@ -186,7 +186,7 @@ function certWindowsTrust(string $ca): ?bool
         return null;
     }
     $ps = "@(Get-ChildItem Cert:\\CurrentUser\\Root,Cert:\\LocalMachine\\Root | Where-Object Thumbprint -eq '" . strtoupper($fp) . "').Count";
-    $out = trim(sh(escapeshellarg(PS_EXE) . ' -NoProfile -NonInteractive -Command ' . escapeshellarg($ps), 20));
+    [, $out] = powershell($ps, 20);
     return preg_match('/(\d+)\s*$/', $out, $m) ? (int) $m[1] > 0 : null; // bỏ cảnh báo UNC của powershell
 }
 
