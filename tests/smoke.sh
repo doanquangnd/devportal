@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Kiểm tra nhanh Dev Portal sau khi sửa code (chỉ đọc, không thay đổi hệ thống).
+# Chạy: bash tests/smoke.sh   (BASE mặc định https://portal.test)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+BASE=${BASE:-https://portal.test}
+pass=0 fail=0
+ok()  { echo "  ✔ $1"; pass=$((pass + 1)); }
+bad() { echo "  ✘ $1"; fail=$((fail + 1)); }
+
+echo "▶ Cú pháp PHP"
+while IFS= read -r f; do
+  if php -l "$f" >/dev/null 2>&1; then ok "$f"; else bad "$f: $(php -l "$f" 2>&1 | head -1)"; fi
+done < <(find . -name '*.php' -not -path './.git/*' | sort)
+
+echo "▶ Cú pháp JS (ES module)"
+if command -v node >/dev/null; then
+  while IFS= read -r f; do
+    tmp=$(mktemp --suffix=.mjs); cp "$f" "$tmp"
+    if node --check "$tmp" 2>/dev/null; then ok "$f"; else bad "$f"; fi
+    rm -f "$tmp"
+  done < <(find assets/js -name '*.js' | sort)
+else
+  echo "  (bỏ qua: không có node)"
+fi
+
+echo "▶ Không truy cập trực tiếp được lib/ và collector"
+for p in lib/bootstrap.php lib/probes.php lib/actions.php lib/store.php collector.php; do
+  [ -f "$p" ] || continue
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$p")
+  [ "$code" = 404 ] || [ "$code" = 403 ] && ok "$p → $code" || bad "$p → $code (cần 403/404)"
+done
+
+# json <part+query> <biểu thức PHP trên $j phải đúng>
+json() {
+  local q=$1 expr=$2 body
+  body=$(curl -sk --max-time 30 "$BASE/?part=$q")
+  if printf '%s' "$body" | php -r '$j = json_decode(stream_get_contents(STDIN), true); exit(is_array($j) && ('"$expr"') ? 0 : 1);'; then
+    ok "?part=$q"
+  else
+    bad "?part=$q → $(printf '%s' "$body" | head -c 200)"
+  fi
+}
+
+echo "▶ API đọc"
+json live     'isset($j["system"]["mem_total"], $j["services"], $j["ports"], $j["mysql"], $j["redis"])'
+json static   'isset($j["php"]["versions"], $j["sites"]["items"], $j["tools"], $j["logs"])'
+json 'job&id=bad' '$j["ok"] === false'
+json 'log&src=nginx-error&n=10' 'array_key_exists("ok", $j)'
+json 'nope'   '$j["ok"] === false'
+if [ -f lib/store.php ]; then
+  json 'history&m=cpu.pct,mem.used&range=1h' '$j["ok"] === true && is_array($j["ts"]) && isset($j["series"]["cpu.pct"])'
+  json 'history&m=svc.mem.*&range=24h'       '$j["ok"] === true && is_array($j["series"])'
+  json 'history&m=cpu.pct&range=bad'         '$j["ok"] === false'
+fi
+
+echo "▶ Trang HTML và tài nguyên tĩnh"
+html=$(curl -sk "$BASE/")
+grep -q 'name="token"' <<<"$html" && ok "index có token" || bad "index thiếu token"
+for a in $(grep -oE '(href|src)="assets/[^"?]+' <<<"$html" | sed -E 's/^(href|src)="//'); do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/$a")
+  [ "$code" = 200 ] && ok "$a" || bad "$a → $code"
+done
+
+echo "▶ Bảo vệ thao tác ghi"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
+[ "$code" = 403 ] && ok "POST thiếu token → 403" || bad "POST thiếu token → $code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/?act=nginx-test")
+[ "$code" = 405 ] && ok "GET ?act → 405" || bad "GET ?act → $code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "$BASE/")
+[ "$code" != 200 ] && ok "Host lạ bị chặn ($code)" || bad "Host lạ → 200"
+
+echo
+echo "Kết quả: $pass đạt, $fail lỗi"
+[ "$fail" -eq 0 ]

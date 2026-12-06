@@ -1,0 +1,205 @@
+<?php
+declare(strict_types=1);
+
+/* Dev Portal: cấu hình, môi trường chạy lệnh, hàm tiện ích, devctl, tác vụ nền.
+ * Dùng chung cho index.php (web) và collector.php (CLI). */
+if (!defined('DEVPORTAL')) { http_response_code(404); exit; }
+
+/* ---------- CẤU HÌNH (sửa ở đây) ---------- */
+const MYSQL_HOST = '127.0.0.1';
+const MYSQL_PORT = 3306;
+const MYSQL_USER = 'dev';
+const MYSQL_PASS = 'dev';
+const REDIS_HOST = '127.0.0.1';
+const REDIS_PORT = 6379;
+const SITES_DIR  = '';      // để trống = ~/workspace/projects/laravel (nên khớp /etc/devportal.conf)
+const SITE_TLD   = 'test';
+const PORTAL_HOSTS = ['portal.test', 'localhost', '127.0.0.1'];
+const WATCH_PORTS = [80 => 'nginx HTTP', 443 => 'nginx HTTPS', 3306 => 'MySQL', 6379 => 'Redis'];
+const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
+const PHP_INI_KEYS = ['memory_limit', 'upload_max_filesize', 'post_max_size', 'max_execution_time', 'max_input_vars', 'display_errors', 'date.timezone'];
+/* tên gói PHP => tên module hiển thị trong `php -m` */
+const PHP_EXT = [
+    'apcu' => 'apcu', 'bcmath' => 'bcmath', 'bz2' => 'bz2', 'curl' => 'curl', 'gd' => 'gd', 'gmp' => 'gmp',
+    'imagick' => 'imagick', 'intl' => 'intl', 'ldap' => 'ldap', 'mbstring' => 'mbstring', 'memcached' => 'memcached',
+    'mongodb' => 'mongodb', 'mysql' => 'pdo_mysql', 'opcache' => 'zend opcache', 'pgsql' => 'pgsql', 'readline' => 'readline',
+    'redis' => 'redis', 'soap' => 'soap', 'sqlite3' => 'sqlite3', 'xdebug' => 'xdebug', 'xml' => 'xml', 'zip' => 'zip',
+];
+const RE_SITE_NEW = '/^[a-z0-9][a-z0-9-]{0,40}$/';
+const RE_SITE_ANY = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/';
+const RE_VER      = '/^[78]\.[0-9]$/';
+const RE_DB       = '/^[A-Za-z0-9_]{1,64}$/';
+const DEVCTL      = '/usr/local/bin/devctl';
+
+/* ---------- Môi trường chạy lệnh ---------- */
+$HOME = (string) (getenv('HOME') ?: '');
+if ($HOME === '' && function_exists('posix_getpwuid')) {
+    $pw = posix_getpwuid(posix_geteuid());
+    $HOME = $pw['dir'] ?? '';
+}
+if ($HOME === '') {
+    $HOME = '/home/' . get_current_user();
+}
+$PATH = implode(':', [
+    "$HOME/.local/share/fnm/aliases/default/bin",
+    "$HOME/.local/share/fnm",
+    "$HOME/.local/share/pnpm",
+    "$HOME/.local/bin",
+    "$HOME/bin",
+    '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin',
+]);
+
+/* ---------- Hàm tiện ích ---------- */
+function out(array $d, int $code = 200): never
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
+function fail(string $msg, int $code = 200): never
+{
+    out(['ok' => false, 'error' => $msg], $code);
+}
+
+function sh(string $cmd, int $timeout = 4): string
+{
+    global $HOME, $PATH;
+    $full = 'env HOME=' . escapeshellarg($HOME) . ' PATH=' . escapeshellarg($PATH)
+        . ' LC_ALL=C timeout ' . $timeout . ' ' . $cmd . ' 2>&1';
+    return trim((string) shell_exec($full));
+}
+
+function binpath(string $bin): ?string
+{
+    global $PATH;
+    foreach (explode(':', $PATH) as $dir) {
+        $p = $dir . '/' . $bin;
+        if (is_file($p) && is_executable($p)) {
+            return $p;
+        }
+    }
+    return null;
+}
+
+function toolver(string $bin, string $args = '--version'): ?string
+{
+    $p = binpath($bin);
+    if ($p === null) {
+        return null;
+    }
+    $out = sh(escapeshellarg($p) . ' ' . $args);
+    return preg_match('/\d+(?:\.\d+)+/', $out, $m) ? $m[0] : null;
+}
+
+function kv(string $text, string $sep = '='): array
+{
+    $r = [];
+    foreach (explode("\n", $text) as $line) {
+        $pos = strpos($line, $sep);
+        if ($pos !== false) {
+            $r[trim(substr($line, 0, $pos))] = trim(substr($line, $pos + strlen($sep)));
+        }
+    }
+    return $r;
+}
+
+function sitesBase(): string
+{
+    global $HOME;
+    return SITES_DIR !== '' ? SITES_DIR : $HOME . '/workspace/projects/laravel';
+}
+
+function portalToken(): string
+{
+    global $HOME;
+    $dir = "$HOME/.devportal";
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700, true);
+    }
+    $f = "$dir/token";
+    if (!is_file($f)) {
+        file_put_contents($f, bin2hex(random_bytes(24)));
+        @chmod($f, 0600);
+    }
+    return trim((string) file_get_contents($f));
+}
+
+/* ---------- Gọi devctl (quyền root, danh sách lệnh cố định) ---------- */
+function ctlReady(): bool
+{
+    static $ok = null;
+    if ($ok === null) {
+        exec('/usr/bin/sudo -n -l ' . escapeshellarg(DEVCTL) . ' >/dev/null 2>&1', $o, $code);
+        $ok = $code === 0 && is_file(DEVCTL);
+    }
+    return $ok;
+}
+
+function devctl(array $args, int $timeout = 120): array
+{
+    if (!ctlReady()) {
+        return ['ok' => false, 'code' => 127, 'out' => 'Chưa cài devctl/sudoers. Chạy: sudo bash install.sh'];
+    }
+    $cmd = 'timeout ' . $timeout . ' /usr/bin/sudo -n ' . escapeshellarg(DEVCTL) . ' '
+        . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1';
+    $lines = [];
+    $code = 0;
+    exec($cmd, $lines, $code);
+    return ['ok' => $code === 0, 'code' => $code, 'out' => trim(implode("\n", $lines))];
+}
+
+/* ---------- Tác vụ nền (có log để theo dõi) ---------- */
+function userJobsDir(): string
+{
+    global $HOME;
+    $d = "$HOME/.devportal/jobs";
+    if (!is_dir($d)) {
+        @mkdir($d, 0700, true);
+    }
+    return $d;
+}
+
+function startUserJob(string $title, string $script): string
+{
+    global $HOME, $PATH;
+    $id = 'u-' . bin2hex(random_bytes(6));
+    $log = userJobsDir() . "/$id.log";
+    file_put_contents($log, "▶ $title\n");
+    $inner = "( set -e\n" . $script . "\n)\nrc=\$?\necho \"[exit:\$rc]\"";
+    $cmd = 'env HOME=' . escapeshellarg($HOME) . ' PATH=' . escapeshellarg($PATH)
+        . ' setsid nohup bash -c ' . escapeshellarg($inner)
+        . ' >> ' . escapeshellarg($log) . ' 2>&1 < /dev/null &';
+    shell_exec($cmd);
+    return $id;
+}
+
+/** Chạy lệnh devctl ở chế độ nền (root). Trả về [jobId|null, thông báo lỗi]. */
+function startRootJob(array $args): array
+{
+    $id = 'r-' . bin2hex(random_bytes(6));
+    $r = devctl(array_merge(['bg', $id], $args), 30);
+    return $r['ok'] ? [$id, ''] : [null, $r['out'] ?: 'không chạy được devctl'];
+}
+
+function jobStatus(string $id): array
+{
+    if (!preg_match('/^[ur]-[a-f0-9]{12}$/', $id)) {
+        return ['ok' => false, 'error' => 'job id không hợp lệ'];
+    }
+    $path = $id[0] === 'u' ? userJobsDir() . "/$id.log" : "/var/lib/devportal/jobs/$id.log";
+    if (!is_file($path)) {
+        return ['ok' => true, 'log' => '(đang khởi động…)', 'done' => false, 'code' => null];
+    }
+    $size = (int) filesize($path);
+    $fh = fopen($path, 'rb');
+    if ($size > 40000) {
+        fseek($fh, -40000, SEEK_END);
+    }
+    $txt = (string) stream_get_contents($fh);
+    fclose($fh);
+    $done = (bool) preg_match('/\[exit:(\d+)\]\s*$/', $txt, $m);
+    return ['ok' => true, 'log' => $txt, 'done' => $done, 'code' => $done ? (int) $m[1] : null];
+}
