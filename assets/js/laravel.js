@@ -21,7 +21,7 @@ function renderHead() {
   box.innerHTML = `<div class="chart-head"><h2>Ứng dụng Laravel</h2>
       <select id="lv-app">${apps.map((a) => `<option value="${esc(a.id)}"${cur && a.id === cur.id ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
     ${cur ? `<div class="kv">
-      <div>Thư mục</div><div class="mono">${esc(cur.path)}</div>
+      <div>Thư mục</div><div><span class="mono">${esc(cur.path)}</span> <span class="openlinks"><button type="button" class="sm linkbtn" data-terminal="${esc(cur.path)}" title="Mở Windows Terminal (WSL) tại thư mục này">Terminal</button><button type="button" class="sm linkbtn" data-explorer="${esc(cur.path)}" title="Mở trong File Explorer của Windows">Explorer</button></span></div>
       <div>Domain</div><div>${cur.domains.map((d) => `<a href="https://${esc(d)}" target="_blank" rel="noopener">${esc(d)}</a>`).join(' ') || '<span class="muted">chưa có</span>'}</div>
       <div>PHP</div><div>${esc(cur.php ? 'PHP ' + cur.php + ' (theo site)' : 'PHP mặc định')}</div></div>` : ''}`;
 }

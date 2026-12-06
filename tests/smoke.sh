@@ -108,7 +108,7 @@ v 0 'server { return 200 "a;b # access_log /x"; }'   'chuỗi có ; và # không
 echo "▶ Bảo vệ thao tác ghi"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/?act=nginx-test")
 [ "$code" = 403 ] && ok "POST thiếu token → 403" || bad "POST thiếu token → $code"
-for a in proc port-kill du-clean cache-clean hosts-add artisan env-save db-restore cert-regen open-explorer slow-set; do
+for a in proc port-kill du-clean cache-clean hosts-add artisan env-save db-restore cert-regen open-explorer open-terminal slow-set; do
   code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$BASE/?act=$a")
   [ "$code" = 403 ] && ok "POST $a thiếu token → 403" || bad "POST $a thiếu token → $code"
 done

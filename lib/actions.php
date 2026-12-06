@@ -396,6 +396,9 @@ function handleAct(string $act, array $in): never
         case 'open-explorer':
             out(openExplorer($str('path')));
 
+        case 'open-terminal':
+            out(openTerminal($str('path')));
+
         case 'cert-regen':
             $st = certStatus();
             if (!$st['mkcert']) {

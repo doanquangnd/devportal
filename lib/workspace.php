@@ -124,6 +124,42 @@ function openExplorer(string $path): array
     return ['ok' => true, 'out' => "Đã mở $win"];
 }
 
+/** wt.exe (Windows Terminal, alias trong %LOCALAPPDATA%\Microsoft\WindowsApps) nếu có. */
+function windowsTerminal(): ?string
+{
+    $c = glob('/mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps/wt.exe') ?: [];
+    if (count($c) > 1) {   // nhiều tài khoản Windows: lấy của người đang dùng
+        [, $la] = powershell('Write-Output $env:LOCALAPPDATA', 15);
+        $mine = trim((string) shell_exec('wslpath -u ' . escapeshellarg(trim((string) strrchr("\n" . $la, "\n"))) . ' 2>/dev/null'));
+        $c = array_values(array_filter($c, static fn ($f) => $mine !== '' && str_starts_with($f, $mine . '/'))) ?: $c;
+    }
+    return $c[0] ?? null;
+}
+
+/** Mở terminal (Windows Terminal, nếu không có thì cửa sổ wsl.exe) đứng sẵn ở thư mục dự án, trong WSL. */
+function openTerminal(string $path): array
+{
+    if (openablePath($path) === null) {
+        return ['ok' => false, 'out' => 'đường dẫn không hợp lệ'];
+    }
+    // wt dùng ';' để tách lệnh, cmd hiểu &|^…: chỉ nhận đường dẫn ký tự thường
+    if (!preg_match('#^/[A-Za-z0-9 _./@+-]+$#', $path)) {
+        return ['ok' => false, 'out' => 'đường dẫn có ký tự đặc biệt, hãy mở terminal bằng tay: ' . $path];
+    }
+    $distro = wslDistro();
+    if ($distro === null || !preg_match('/^[A-Za-z0-9._-]+$/', $distro)) {
+        return ['ok' => false, 'out' => 'không xác định được tên distro WSL'];
+    }
+    $wsl = ['wsl.exe', '-d', $distro, '--cd', $path];
+    if ($wt = windowsTerminal()) {
+        // -w 0: mở tab mới trong cửa sổ Windows Terminal gần nhất (chưa có thì tạo cửa sổ)
+        winExec(array_merge([$wt, '-w', '0', 'new-tab', '--title', basename($path)], $wsl), 20, false);
+        return ['ok' => true, 'out' => 'Đã mở Windows Terminal: ' . $path];
+    }
+    winExec(array_merge(['/mnt/c/Windows/System32/cmd.exe', '/c', 'start', '""'], $wsl), 20, false);
+    return ['ok' => true, 'out' => 'Đã mở cửa sổ WSL (không thấy Windows Terminal): ' . $path];
+}
+
 /* ---------- Chứng chỉ mkcert ---------- */
 
 /** Domain $d có nằm trong danh sách SAN không (wildcard chỉ phủ đúng một nhãn). */

@@ -42,7 +42,8 @@ function openLinks(path) {
   const scheme = git.editor === 'cursor' ? 'cursor' : 'vscode';
   const url = `${scheme}://vscode-remote/wsl+${encodeURIComponent(git.distro)}${encodeURI(path)}`;
   return `<span class="openlinks"><a href="${esc(url)}" title="Mở thư mục trong ${scheme === 'cursor' ? 'Cursor' : 'VS Code'} (WSL)">${scheme === 'cursor' ? 'Cursor' : 'VS Code'}</a>
-    <button type="button" class="sm linkbtn" data-explorer="${esc(path)}" title="Mở trong File Explorer của Windows">Explorer</button></span>`;
+    <button type="button" class="sm linkbtn" data-explorer="${esc(path)}" title="Mở trong File Explorer của Windows">Explorer</button>
+    <button type="button" class="sm linkbtn" data-terminal="${esc(path)}" title="Mở Windows Terminal (WSL) tại thư mục này">Terminal</button></span>`;
 }
 
 /** Thẻ chứng chỉ HTTPS (mkcert): domain chưa được phủ, hạn dùng, Windows có tin CA không. */
@@ -245,6 +246,8 @@ export function initProjects() {
     });
     const ex = e.target.closest('[data-explorer]');
     if (ex) post('open-explorer', { path: ex.dataset.explorer }).then(toastResult);
+    const tm = e.target.closest('[data-terminal]');
+    if (tm) post('open-terminal', { path: tm.dataset.terminal }).then(toastResult);
     if (e.target.id === 'cert-regen') {
       const extra = certs.uncovered;
       if (confirm('Tạo lại chứng chỉ bằng mkcert (cùng CA, giữ bản cũ .bak) rồi reload nginx?' + (extra.length ? '\nThêm: ' + extra.join(', ') : ''))) {
