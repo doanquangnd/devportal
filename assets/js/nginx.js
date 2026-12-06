@@ -222,7 +222,7 @@ function newDialog() {
   d.innerHTML = `<form method="dialog" class="newform">
     <div class="head"><b>Tạo file cấu hình nginx</b></div>
     <label class="fld"><span>Mẫu</span><select name="tpl">${tpl}</select></label>
-    <label class="fld"><span>Domain</span><input type="text" name="domain" placeholder="ten-site.test" required pattern="[a-z0-9][a-z0-9.-]{0,62}"></label>
+    <label class="fld"><span>Domain</span><input type="text" name="domain" placeholder="ten-site.test" required pattern="[a-z0-9][a-z0-9.\\-]{0,62}"></label>
     <label class="fld wide"><span>Thư mục root (PHP / web tĩnh)</span><input type="text" name="root" placeholder="${esc(window.DP_HOME)}/workspace/projects/…/public"></label>
     <label class="fld"><span>Cổng dev server (reverse proxy)</span><input type="number" name="port" value="5173" min="1" max="65535"></label>
     <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary">Tạo (chưa lưu)</button></div>
