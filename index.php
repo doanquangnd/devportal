@@ -176,6 +176,10 @@ if ($act !== '') {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>window.DP_HOME = <?= json_encode($HOME, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;</script>
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/img/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/img/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/img/favicon-16x16.png">
+<link rel="manifest" href="/site.webmanifest">
 <title>Dev Portal</title>
 <script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
 <link rel="stylesheet" href="assets/vendor/uPlot.min.css">
