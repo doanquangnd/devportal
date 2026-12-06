@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# devctl - trợ giúp đặc quyền cho Dev Portal.
+# Chạy qua: sudo /usr/local/bin/devctl <lệnh> ...
+# Chỉ nhận các lệnh trong danh sách trắng, mọi tham số đều được kiểm tra chặt.
+# File này PHẢI thuộc root và không ai khác ghi được (install.sh đã lo việc đó).
+set -uo pipefail
+
+CONF=/etc/devportal.conf
+JOBDIR=/var/lib/devportal/jobs
+MAPFILE=/etc/devportal/php-map.entries
+NGINX_MAP=/etc/nginx/conf.d/00-devportal-map.conf
+SELF=/usr/local/bin/devctl
+
+die() {
+  echo "devctl: $*" >&2
+  [ "${DEVCTL_BG:-}" = 1 ] && echo "[exit:2]"
+  exit 2
+}
+
+[ -r "$CONF" ] || die "thiếu $CONF (chạy install.sh)"
+# shellcheck disable=SC1090
+. "$CONF"
+: "${DEV_USER:?}" "${DEV_HOME:?}" "${SITES_DIR:?}"
+
+# ---------------------------------------------------------------------------
+# Lớp ngoài: kiểm tra người gọi rồi chạy lại chính nó trong một unit systemd
+# sạch. Lý do: php-fpm có thể bị hạn chế (ProtectSystem, cgroup) và việc khởi
+# động lại php-fpm sẽ giết mọi tiến trình con của nó, kể cả chính lệnh này.
+# ---------------------------------------------------------------------------
+if [ "${DEVCTL_INNER:-}" != "1" ]; then
+  [ "$(id -u)" -eq 0 ] || die "phải chạy qua sudo"
+  [ "${SUDO_USER:-}" = "$DEV_USER" ] || die "người dùng không được phép"
+  [ $# -ge 1 ] || die "thiếu lệnh"
+
+  if [ "$1" = bg ]; then
+    [ $# -ge 3 ] || die "dùng: bg <job-id> <lệnh> ..."
+    id=$2
+    shift 2
+    [[ $id =~ ^r-[a-f0-9]{12}$ ]] || die "job id không hợp lệ"
+    case "$1" in
+      service | php-install | php-ini | php-ext | apt-update | apt-upgrade) ;;
+      *) die "lệnh không chạy nền được: $1" ;;
+    esac
+    install -d -m 755 "$JOBDIR"
+    log="$JOBDIR/$id.log"
+    [ ! -e "$log" ] || die "job đã tồn tại"
+    : >"$log"
+    chmod 644 "$log"
+    exec systemd-run --quiet --collect --unit="devportal-$id" \
+      --property="StandardOutput=append:$log" \
+      --property="StandardError=append:$log" \
+      --setenv=DEVCTL_INNER=1 --setenv=DEVCTL_BG=1 --setenv=SUDO_USER="$DEV_USER" \
+      "$SELF" "$@"
+  fi
+
+  exec systemd-run --quiet --wait --collect --pipe \
+    --setenv=DEVCTL_INNER=1 --setenv=SUDO_USER="$DEV_USER" \
+    "$SELF" "$@"
+fi
+
+# ---------------------------------------------------------------------------
+# Từ đây là lớp trong (đã ở trong unit systemd sạch, chạy bằng root)
+# ---------------------------------------------------------------------------
+export DEBIAN_FRONTEND=noninteractive
+
+valid_ver()  { [[ ${1:-} =~ ^[78]\.[0-9]$ ]]; }
+valid_site() { [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && [[ $1 != *..* ]]; }
+
+ensure_entries() {
+  install -d -m 755 /etc/devportal
+  [ -f "$MAPFILE" ] || echo "default 8.3" >"$MAPFILE"
+  chmod 644 "$MAPFILE"
+}
+
+# Tạo lại map $site $php_sock cho nginx từ file entries, kiểm tra rồi reload.
+gen_map() {
+  ensure_entries
+  local def tmp bak=""
+  def=$(awk '$1=="default"{print $2; exit}' "$MAPFILE")
+  valid_ver "$def" || die "giá trị default trong $MAPFILE không hợp lệ"
+  tmp=$(mktemp)
+  {
+    echo "# Tạo tự động bởi devctl. Đừng sửa tay: hãy dùng Dev Portal."
+    echo 'map $site $php_sock {'
+    echo "    default unix:/run/php/php${def}-fpm.sock;"
+    awk '$1=="site" { printf "    \"%s\" unix:/run/php/php%s-fpm.sock;\n", $2, $3 }' "$MAPFILE"
+    echo '}'
+  } >"$tmp"
+  if [ -f "$NGINX_MAP" ]; then
+    bak=$(mktemp)
+    cp -p "$NGINX_MAP" "$bak"
+  fi
+  install -m 644 "$tmp" "$NGINX_MAP"
+  rm -f "$tmp"
+  if ! nginx -t >/dev/null 2>&1; then
+    echo "nginx -t báo lỗi, hoàn tác:"
+    nginx -t 2>&1 | tail -n 6
+    if [ -n "$bak" ]; then install -m 644 "$bak" "$NGINX_MAP"; else rm -f "$NGINX_MAP"; fi
+    rm -f "$bak"
+    return 1
+  fi
+  rm -f "$bak"
+  systemctl reload nginx
+}
+
+cmd_service() {
+  local act=${1:-} unit=${2:-} rc
+  [[ $act =~ ^(start|stop|restart|reload|enable|disable)$ ]] || die "hành động không hợp lệ"
+  [[ $unit =~ ^(nginx|mysql|redis-server|php[78]\.[0-9]-fpm)$ ]] || die "dịch vụ không hợp lệ"
+  echo "▶ systemctl $act $unit"
+  systemctl "$act" "$unit"
+  rc=$?
+  systemctl --no-pager --lines=0 status "$unit" 2>&1 | head -n 6
+  return $rc
+}
+
+cmd_nginx_test() {
+  nginx -t 2>&1
+}
+
+cmd_log() {
+  local name=${1:-} n=${2:-100} file=""
+  if ! [[ $n =~ ^[0-9]{1,3}$ ]] || [ "$n" -lt 1 ] || [ "$n" -gt 500 ]; then n=100; fi
+  case "$name" in
+    nginx-error)  file=/var/log/nginx/error.log ;;
+    nginx-access) file=/var/log/nginx/access.log ;;
+    mysql-error)  file=/var/log/mysql/error.log ;;
+    redis)        file=/var/log/redis/redis-server.log ;;
+    php[78].[0-9]-fpm) file="/var/log/${name}.log" ;;
+    *) die "nguồn log không hợp lệ" ;;
+  esac
+  if [ -r "$file" ]; then
+    tail -n "$n" -- "$file"
+  elif [ "$name" = mysql-error ]; then
+    journalctl -u mysql -n "$n" --no-pager
+  else
+    echo "(chưa có file log: $file)"
+  fi
+}
+
+cmd_php_install() {
+  local v=${1:-} pool
+  valid_ver "$v" || die "phiên bản PHP không hợp lệ"
+  if ! grep -rqsE 'ondrej' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+    echo "▶ thêm PPA ondrej/php"
+    apt-get install -y software-properties-common || return 1
+    add-apt-repository -y ppa:ondrej/php || return 1
+  fi
+  echo "▶ apt-get update"
+  apt-get update || return 1
+  echo "▶ cài PHP $v"
+  apt-get install -y "php$v-fpm" "php$v-cli" "php$v-common" "php$v-mysql" "php$v-mbstring" \
+    "php$v-xml" "php$v-curl" "php$v-zip" "php$v-gd" "php$v-intl" "php$v-bcmath" \
+    "php$v-sqlite3" "php$v-redis" || return 1
+  pool="/etc/php/$v/fpm/pool.d/www.conf"
+  echo "▶ đặt pool chạy bằng user $DEV_USER"
+  sed -i -E "s/^;?user = .*/user = $DEV_USER/; s/^;?group = .*/group = $DEV_USER/; s/^;?listen\.owner = .*/listen.owner = $DEV_USER/; s/^;?listen\.group = .*/listen.group = $DEV_USER/" "$pool"
+  systemctl enable "php$v-fpm"
+  systemctl restart "php$v-fpm"
+  echo "✔ đã cài PHP $v"
+}
+
+cmd_php_default() {
+  local v=${1:-} t
+  valid_ver "$v" || die "phiên bản PHP không hợp lệ"
+  [ -x "/usr/bin/php$v" ] || die "PHP $v chưa được cài"
+  for t in php phar phar.phar php-config phpize phpdbg; do
+    if [ -e "/usr/bin/$t$v" ]; then update-alternatives --set "$t" "/usr/bin/$t$v" >/dev/null 2>&1; fi
+  done
+  ensure_entries
+  awk -v v="$v" '$1=="default" { print "default " v; next } { print }' "$MAPFILE" >"$MAPFILE.new"
+  grep -q '^default ' "$MAPFILE.new" || echo "default $v" >>"$MAPFILE.new"
+  install -m 644 "$MAPFILE.new" "$MAPFILE"
+  rm -f "$MAPFILE.new"
+  gen_map || return 1
+  echo "✔ PHP mặc định (CLI và site) = $v"
+}
+
+cmd_php_ini() {
+  local v=${1:-} key=${2:-} val=${3:-} sapi f
+  valid_ver "$v" || die "phiên bản PHP không hợp lệ"
+  case "$key" in
+    memory_limit | upload_max_filesize | post_max_size | max_execution_time | max_input_vars | display_errors | date.timezone) ;;
+    *) die "khóa php.ini không được phép: $key" ;;
+  esac
+  [[ $val =~ ^[A-Za-z0-9._/-]{1,32}$ ]] || die "giá trị không hợp lệ"
+  for sapi in fpm cli; do
+    f="/etc/php/$v/$sapi/php.ini"
+    [ -f "$f" ] || continue
+    if grep -qE "^$key[[:space:]]*=" "$f"; then
+      sed -i -E "s|^$key[[:space:]]*=.*|$key = $val|" "$f"
+    else
+      echo "$key = $val" >>"$f"
+    fi
+    echo "✔ $f: $key = $val"
+  done
+  systemctl restart "php$v-fpm" 2>&1 || true
+}
+
+cmd_php_ext() {
+  local v=${1:-} act=${2:-} ext=${3:-}
+  valid_ver "$v" || die "phiên bản PHP không hợp lệ"
+  [[ $act =~ ^(install|remove)$ ]] || die "hành động không hợp lệ"
+  [[ $ext =~ ^(apcu|bcmath|bz2|curl|gd|gmp|imagick|intl|ldap|mbstring|memcached|mongodb|mysql|opcache|pgsql|readline|redis|soap|sqlite3|xdebug|xml|zip)$ ]] || die "extension không được phép"
+  local pkg="php$v-$ext"
+  if [ "$act" = install ]; then
+    apt-get install -y "$pkg" || return 1
+  else
+    apt-get remove -y "$pkg" || return 1
+  fi
+  systemctl restart "php$v-fpm" 2>&1 || true
+  echo "✔ $act $pkg xong"
+}
+
+cmd_php_map() {
+  local sub=${1:-} a=${2:-} b=${3:-}
+  ensure_entries
+  case "$sub" in
+    set)
+      valid_site "$a" && valid_ver "$b" || die "tham số không hợp lệ"
+      [ -x "/usr/sbin/php-fpm$b" ] || die "PHP-FPM $b chưa được cài"
+      awk -v s="$a" '!($1=="site" && $2==s)' "$MAPFILE" >"$MAPFILE.new"
+      echo "site $a $b" >>"$MAPFILE.new"
+      ;;
+    unset)
+      valid_site "$a" || die "tên site không hợp lệ"
+      awk -v s="$a" '!($1=="site" && $2==s)' "$MAPFILE" >"$MAPFILE.new"
+      ;;
+    default)
+      valid_ver "$a" || die "phiên bản không hợp lệ"
+      awk -v v="$a" '$1=="default" { print "default " v; next } { print }' "$MAPFILE" >"$MAPFILE.new"
+      ;;
+    *) die "dùng: php-map set <site> <ver> | unset <site> | default <ver>" ;;
+  esac
+  install -m 644 "$MAPFILE.new" "$MAPFILE"
+  rm -f "$MAPFILE.new"
+  gen_map || return 1
+  echo "✔ đã cập nhật map PHP cho nginx"
+}
+
+cmd_chown_site() {
+  local site=${1:-} dir real base
+  valid_site "$site" || die "tên site không hợp lệ"
+  dir="$SITES_DIR/$site"
+  [ -d "$dir" ] || die "không có thư mục $dir"
+  real=$(realpath -- "$dir")
+  base=$(realpath -- "$SITES_DIR")
+  case "$real" in
+    "$base"/*) ;;
+    *) die "đường dẫn nằm ngoài thư mục site" ;;
+  esac
+  chown -R -h "$DEV_USER:$DEV_USER" -- "$real"
+  echo "✔ đã chown -R $DEV_USER $real"
+}
+
+cmd_apt_update()  { apt-get update; }
+cmd_apt_upgrade() { apt-get -y -o Dpkg::Options::=--force-confold upgrade; }
+
+cmd=${1:-}
+[ $# -ge 1 ] && shift
+case "$cmd" in
+  service)      cmd_service "$@" ;;
+  nginx-test)   cmd_nginx_test ;;
+  log)          cmd_log "$@" ;;
+  php-install)  cmd_php_install "$@" ;;
+  php-default)  cmd_php_default "$@" ;;
+  php-ini)      cmd_php_ini "$@" ;;
+  php-ext)      cmd_php_ext "$@" ;;
+  php-map)      cmd_php_map "$@" ;;
+  chown-site)   cmd_chown_site "$@" ;;
+  apt-update)   cmd_apt_update ;;
+  apt-upgrade)  cmd_apt_upgrade ;;
+  *) die "lệnh không hợp lệ: ${cmd:-<trống>}" ;;
+esac
+rc=$?
+[ "${DEVCTL_BG:-}" = 1 ] && echo "[exit:$rc]"
+exit $rc
