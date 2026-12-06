@@ -61,6 +61,24 @@ function hostsPsScript(array $domains): string
         . 'ipconfig /flushdns | Out-Null';
 }
 
+/** File .cmd (chạy quyền Administrator) thêm domain vào hosts, tự kiểm tra lại sau khi ghi. */
+function hostsCmdScript(array $domains): string
+{
+    $l = ['@echo off', 'chcp 65001 >nul', 'set "H=%SystemRoot%\System32\drivers\etc\hosts"', 'echo Dev Portal: them ' . count($domains) . ' domain vao %H%',
+          '>>"%H%" echo(', '>>"%H%" echo # Dev Portal ' . date('Y-m-d')];
+    foreach ($domains as $d) {
+        $l[] = '>>"%H%" echo ' . HOSTS_IP . ' ' . $d;
+    }
+    $l[] = 'set FAIL=0';
+    foreach ($domains as $d) {
+        $l[] = 'findstr /x /l /c:"' . HOSTS_IP . ' ' . $d . '" "%H%" >nul || set FAIL=1';
+    }
+    $l[] = 'ipconfig /flushdns >nul';
+    $l[] = 'if %FAIL%==1 (echo. & echo LOI: khong ghi duoc file hosts. Antivirus ^(Kaspersky...^) co the dang bao ve file nay. & echo Cho phep trong antivirus roi thu lai. & pause & exit /b 1)';
+    $l[] = 'echo Xong. & timeout /t 3 >nul';
+    return implode("\r\n", $l) . "\r\n";
+}
+
 function hostsCheck(): array
 {
     $readable = is_readable(HOSTS_FILE);
@@ -107,13 +125,25 @@ function hostsElevate(array $domains): array
     if (!is_file(PS_EXE)) {
         return ['ok' => false, 'out' => 'không tìm thấy powershell.exe (interop của WSL tắt?)'];
     }
-    // -EncodedCommand nhận UTF-16LE base64: không có ký tự đặc biệt nào đi qua shell
-    $inner = base64_encode(mb_convert_encoding(hostsPsScript($domains), 'UTF-16LE', 'UTF-8'));
-    $outer = "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','$inner'";
-    // Start-Process -Verb RunAs: Windows hiện hộp thoại UAC; bấm "Không" thì Start-Process báo lỗi
-    [$code, $msg] = powershell($outer, 60);
-    if ($code !== 0) {
-        return ['ok' => false, 'out' => $msg ?: 'đã hủy hộp thoại UAC hoặc lỗi powershell'];
+    // Không dùng -EncodedCommand/-WindowStyle Hidden: antivirus (Kaspersky…) chặn mẫu lệnh đó.
+    // Ghi một file .cmd dễ đọc vào %TEMP% của Windows rồi chỉ xin quyền chạy nó.
+    [$code, $temp] = powershell('Write-Output $env:TEMP', 20);
+    $temp = trim((string) strrchr("\n" . $temp, "\n"));
+    $dir = $code === 0 && preg_match('/^[A-Za-z]:\\\\/', $temp) ? trim((string) shell_exec('wslpath -u ' . escapeshellarg($temp) . ' 2>/dev/null')) : '';
+    if ($dir === '' || !is_dir($dir) || !is_writable($dir)) {
+        return ['ok' => false, 'out' => 'Không tìm được thư mục TEMP của Windows: ' . ($temp ?: 'powershell lỗi')];
     }
-    return ['ok' => true, 'out' => 'Đã gửi yêu cầu. Bấm "Có" trong hộp thoại UAC của Windows rồi tải lại.'];
+    $file = $dir . '/devportal-hosts.cmd';
+    if (file_put_contents($file, hostsCmdScript($domains)) === false) {
+        return ['ok' => false, 'out' => "Không ghi được $file"];
+    }
+    $win = rtrim($temp, '\\') . '\devportal-hosts.cmd';
+    // Start-Process -Verb RunAs: Windows hiện hộp thoại UAC; bấm "Không" thì Start-Process báo lỗi
+    [$code, $msg] = powershell("Start-Process -FilePath '" . str_replace("'", "''", $win) . "' -Verb RunAs", 60);
+    if ($code !== 0) {
+        $hint = stripos($msg, 'cancel') !== false ? 'Đã hủy hộp thoại UAC.'
+            : 'Lỗi khi xin quyền Administrator (antivirus chặn?). Có thể chạy tay: chuột phải ' . $win . ' → Run as administrator.';
+        return ['ok' => false, 'out' => $hint . ($msg !== '' ? "\n" . $msg : '')];
+    }
+    return ['ok' => true, 'out' => 'Đã gửi yêu cầu. Bấm "Có" trong hộp thoại UAC của Windows; cửa sổ cmd sẽ báo kết quả.'];
 }
