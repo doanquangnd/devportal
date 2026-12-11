@@ -164,6 +164,76 @@ check('alert-config lưu, token bị che khi đọc', $r['ok'] && $a['ok'] && $a
 check('file cấu hình cảnh báo quyền 600', (fileperms("$tmp/vstate/alert.json") & 0777) === 0600);
 check('alert-config chặn ngưỡng ngoài khoảng', !vpsctl($s, ['alert-config'], 20, '{"disk_pct":5}')['ok']);
 
+echo "▶ Backup / restore\n";
+putenv("VPSCTL_BACKUP_ROOT=$tmp/bak");
+$env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv VPSCTL_BACKUP_ROOT=$tmp/bak";
+$bs = ['name' => 'bk', 'domain' => 'bk.example.com', 'repo' => 'git@github.com:o/bk.git', 'static' => 'dist', 'shared' => ['conf/.env'],
+    'databases' => [['engine' => 'mysql', 'name' => 'bk_db', 'user' => 'bk_user']]];
+$r = vpsctl($s, ['app-save'], 20, json_encode($bs));
+check('app-save có databases', $r['ok'] && ($r['spec']['databases'][0]['name'] ?? '') === 'bk_db', json_encode($r));
+foreach ([['engine' => 'mysql', 'name' => 'mysql', 'user' => 'x'], ['engine' => 'oracle', 'name' => 'a_b', 'user' => 'x'], ['engine' => 'mysql', 'name' => 'a`b', 'user' => 'x']] as $bad) {
+    $r = vpsctl($s, ['app-save'], 20, json_encode(['databases' => [$bad]] + $bs));
+    check('chặn database: ' . json_encode($bad), !$r['ok']);
+}
+$bs['databases'] = [];
+vpsctl($s, ['app-save'], 20, json_encode($bs));   // test thật: không có MySQL ở máy test
+@mkdir("$tmp/srv/bk/shared/conf", 0755, true);
+file_put_contents("$tmp/srv/bk/shared/conf/.env", "SECRET=1\n");
+$o = (string) shell_exec("$env python3 $agent _run 20261211-120000-bbbb app-backup bk 2>&1");
+$bl = glob("$tmp/bak/bk/bk-*.tar") ?: [];
+check('app-backup thật: tạo .tar + .sha256 quyền 600', count($bl) === 1 && is_file($bl[0] . '.sha256') && (fileperms($bl[0]) & 0777) === 0600, $o);
+$bf = $bl ? basename($bl[0]) : 'x';
+exec('tar -tf ' . escapeshellarg($bl[0] ?? '/x') . ' 2>&1', $tl);
+check('tar có manifest + shared.tar.gz', in_array('manifest.json', $tl, true) && in_array('shared.tar.gz', $tl, true), implode(',', $tl));
+$r = vpsctl($s, ['backups']);
+$rb = $r['apps']['bk']['backups'][0] ?? [];
+check('backups liệt kê bản vừa tạo + sha256', $r['ok'] && ($rb['file'] ?? '') === $bf && $rb['sha256'] === hash_file('sha256', $bl[0]), json_encode($r));
+$e = vpsctlToFile($s, ['backup-get', 'bk', $bf], "$tmp/got.tar");
+check('backup-get qua ssh: nguyên byte', $e === null && hash_file('sha256', "$tmp/got.tar") === $rb['sha256'], (string) $e);
+$e = vpsctlToFile($s, ['backup-get', 'bk', '../x.tar'], "$tmp/got2.tar");
+check('backup-get chặn tên lạ → lỗi JSON', $e !== null && str_contains($e, 'backup-get'), (string) $e);
+$e = vpsctlToFile($s, ['backup-get', 'demo', $bf], "$tmp/got2.tar");
+check('backup-get chặn file của app khác', $e !== null);
+
+$x = backupSync($s, $r);
+$lb = localBackups('lab-2gb');
+check('backupSync kéo về + ghi .sha256 + .last-sync', $x['got'] === [$bf] && !$x['errors'] && ($lb['bk'][$bf]['sha256'] ?? '') === $rb['sha256']
+    && is_file("$tmp/backups/lab-2gb/.last-sync"), json_encode($x));
+check('backupSync lần 2 không kéo lại', backupSync($s, $r)['got'] === []);
+$r2 = $r;
+$r2['apps']['bk']['backups'][0]['file'] = 'bk-20200101-000000.tar';
+$r2['apps']['bk']['backups'][0]['sha256'] = str_repeat('0', 64);
+$x = backupSync($s, $r2);
+check('backupSync: file thiếu trên VPS → báo lỗi, không để .part', $x['errors'] && !glob("$tmp/backups/lab-2gb/bk/*.part"), json_encode($x));
+for ($i = 0; $i < 33; $i++) {
+    touch(sprintf("$tmp/backups/lab-2gb/bk/bk-20250101-%06d.tar", $i));
+}
+backupSync($s, $r);
+check('dọn máy: giữ 30 bản thường', count(glob("$tmp/backups/lab-2gb/bk/*.tar")) === LOCAL_KEEP && is_file("$tmp/backups/lab-2gb/bk/$bf"));
+
+$tarData = (string) file_get_contents($bl[0]);
+$r = vpsctl($s, ['backup-put', 'bk', 'bk-20250202-000000.tar', str_repeat('a', 64)], 20, $tarData);
+check('backup-put chặn SHA sai, không để .part', !$r['ok'] && !glob("$tmp/bak/bk/*.part"), json_encode($r));
+$r = vpsctl($s, ['backup-put', 'bk', 'bk-20250202-000000.tar', hash('sha256', $tarData)], 20, $tarData);
+check('backup-put nhận file đúng', $r['ok'] && is_file("$tmp/bak/bk/bk-20250202-000000.tar.sha256"), json_encode($r));
+$r = vpsctl($s, ['backup-put', 'bk', 'bk-20250202-000000.tar', hash('sha256', $tarData)], 20, $tarData);
+check('backup-put không ghi đè', !$r['ok']);
+$r = vpsctl($s, ['backup-put', 'bk', 'bk-20250203-000000.tar', hash('sha256', 'xx')], 20, 'xx');
+check('backup-put chặn file không phải backup', !$r['ok'] && !glob("$tmp/bak/bk/*.part"), json_encode($r));
+
+for ($i = 0; $i < 8; $i++) {
+    shell_exec("$env python3 $agent _run 20261211-120000-bbbb app-backup bk 2>&1");
+    sleep(1);
+}
+check('VPS giữ 7 bản thường', count(array_filter(glob("$tmp/bak/bk/*.tar") ?: [], static fn ($f) => !str_ends_with($f, '-pre.tar'))) === 7);
+$dry = (string) shell_exec("$env VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-bbbb app-restore bk $bf shared 2>&1");
+check('dry-run restore: backup trước rồi mới ghi đè', str_contains($dry, '-pre.tar') && str_contains($dry, 'restore shared'), $dry);
+$r = vpsctl($s, ['job-start', 'app-restore', 'bk', 'demo-20250101-000000.tar', 'all']);
+check('restore chặn file của app khác', !$r['ok'], json_encode($r));
+$dry = (string) shell_exec("$env VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-bbbb app-delete bk keep-db 2>&1");
+check('dry-run xóa app: giữ backup', str_contains($dry, "rm -rf $tmp/srv/bk") && !str_contains($dry, "rm -rf $tmp/bak") && str_contains($dry, 'vẫn giữ'), $dry);
+putenv('VPSCTL_BACKUP_ROOT');
+
 echo "▶ Job local (build)\n";
 @mkdir("$tmp/jobs", 0700);
 file_put_contents("$tmp/jobs/l-0123456789ab.log", "▶ build\nxin chào\n::artifact /x/y.tar.gz\n[exit:0]\n");

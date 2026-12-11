@@ -83,3 +83,116 @@ function ljobStatus(string $id, int $off): array
     return ['ok' => true, 'job' => $id, 'state' => $state, 'code' => $code, 'text' => $chunk,
             'offset' => $off + strlen($chunk), 'artifact' => $art];
 }
+
+/* ---------- Backup: tải file thô từ VPS, đồng bộ về ~/.vpsportal/backups/<server>/<app>/ ---------- */
+
+const RE_BAKFILE = '/^([a-z][a-z0-9-]{1,30})-(\d{8}-\d{6})(-pre)?\.tar$/';
+const LOCAL_KEEP = 30;       // bản thường giữ ở máy mỗi app
+const LOCAL_KEEP_PRE = 5;    // bản "trước restore"
+
+function localBakDir(string $srv, string $app): string
+{
+    return dataDir('backups') . "/$srv/$app";
+}
+
+/** Gọi vpsctl, ghi stdout (dữ liệu thô) thẳng vào file. Trả null nếu ổn, chuỗi lỗi nếu không. */
+function vpsctlToFile(array $srv, array $args, string $file, int $timeout = 600): ?string
+{
+    if (($e = sshMaster($srv)) !== null) {
+        return $e;
+    }
+    $ef = tempnam(dataDir(), 'err');
+    $p = proc_open(array_merge([sshBin()], sshOpts($srv), ['-o', 'ControlMaster=no', sshDest($srv), '--', remoteCommand($args)]),
+        [0 => ['file', '/dev/null', 'r'], 1 => ['file', $file, 'w'], 2 => ['file', $ef, 'w']], $pipes, null, procEnv());
+    if (!is_resource($p)) {
+        @unlink($ef);
+        return 'không chạy được ssh';
+    }
+    $end = mono() + $timeout;
+    $code = null;
+    while (mono() < $end) {
+        $st = proc_get_status($p);
+        if (!$st['running']) {
+            $code = $st['exitcode'];
+            break;
+        }
+        usleep(50000);
+    }
+    if ($code === null) {
+        proc_terminate($p, 9);
+        $code = 124;
+    }
+    proc_close($p);
+    $err = (string) @file_get_contents($ef);
+    @unlink($ef);
+    $head = (string) @file_get_contents($file, false, null, 0, 600);
+    if (str_starts_with($head, '{"ok":false')) {   // vpsctl báo lỗi bằng JSON
+        $j = json_decode(trim((string) file_get_contents($file)), true);
+        return is_array($j) ? (string) ($j['error'] ?? 'lỗi') : 'lỗi';
+    }
+    return $code === 0 ? null : (sshError($err, $code) ?: "lỗi $code");
+}
+
+/** Danh sách file backup ở máy: [app => [file => [size, sha256 ok?]]]. */
+function localBackups(string $srv): array
+{
+    $res = [];
+    foreach (glob(dataDir('backups') . "/$srv/*/*.tar") ?: [] as $f) {
+        $b = basename($f);
+        if (preg_match(RE_BAKFILE, $b, $m) && basename(dirname($f)) === $m[1]) {
+            $sha = is_file("$f.sha256") ? strtok((string) file_get_contents("$f.sha256"), ' ') : null;
+            $res[$m[1]][$b] = ['size' => filesize($f), 'sha256' => $sha, 'time' => filemtime($f)];
+        }
+    }
+    return $res;
+}
+
+/** Kéo các bản backup còn thiếu về máy (kiểm tra SHA256), dọn bản cũ ở máy. */
+function backupSync(array $srv, array $remote): array
+{
+    $got = [];
+    $errors = [];
+    foreach ($remote['apps'] ?? [] as $app => $info) {
+        if (!preg_match('/^[a-z][a-z0-9-]{1,30}$/', (string) $app)) {
+            continue;
+        }
+        $dir = localBakDir($srv['id'], $app);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0700, true);
+        }
+        foreach ($info['backups'] ?? [] as $b) {
+            $f = (string) $b['file'];
+            if (!preg_match(RE_BAKFILE, $f, $m) || $m[1] !== $app || is_file("$dir/$f") || !preg_match('/^[0-9a-f]{64}$/', (string) $b['sha256'])) {
+                continue;
+            }
+            $part = "$dir/$f.part";
+            $e = vpsctlToFile($srv, ['backup-get', $app, $f], $part);
+            if ($e === null && hash_file('sha256', $part) !== $b['sha256']) {
+                $e = 'SHA256 không khớp';
+            }
+            if ($e !== null) {
+                @unlink($part);
+                $errors[] = "$f: $e";
+                continue;
+            }
+            chmod($part, 0600);
+            rename($part, "$dir/$f");
+            file_put_contents("$dir/$f.sha256", $b['sha256'] . "  $f\n");
+            touch("$dir/$f", (int) $b['time']);
+            $got[] = $f;
+        }
+        // giữ LOCAL_KEEP bản thường + LOCAL_KEEP_PRE bản trước-restore (mới nhất theo tên)
+        $files = array_map('basename', glob("$dir/*.tar") ?: []);
+        rsort($files);
+        foreach ([false => LOCAL_KEEP, true => LOCAL_KEEP_PRE] as $pre => $keep) {
+            $grp = array_values(array_filter($files, static fn ($x) => str_ends_with($x, '-pre.tar') === (bool) $pre));
+            foreach (array_slice($grp, $keep) as $old) {
+                @unlink("$dir/$old");
+                @unlink("$dir/$old.sha256");
+            }
+        }
+    }
+    @mkdir(dataDir('backups') . "/{$srv['id']}", 0700, true);
+    @file_put_contents(dataDir('backups') . "/{$srv['id']}/.last-sync", (string) time());
+    return ['got' => $got, 'errors' => $errors];
+}

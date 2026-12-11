@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.6.3"
+VERSION = "0.7.1"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -1432,6 +1432,7 @@ def app_validate(d, old=None):
         s["adopt"] = aa
     else:
         s["adopt"] = None
+    s["databases"] = db_validate(d.get("databases") or [])
     # cặp cổng: giữ nguyên khi sửa; app mới lấy cặp trống tiếp theo
     if old and old.get("ports"):
         s["ports"] = old["ports"]
@@ -2809,6 +2810,487 @@ JOB_KINDS.update({
 })
 
 
+# ================================================================ DATABASE + BACKUP (giai đoạn 4)
+#
+# spec.databases = [{"engine": "mysql"|"pgsql", "name": "...", "user": "..."}]
+# Backup: /var/backups/vpsportal/<app>/<app>-<YYYYmmdd-HHMMSS>[-pre].tar (+ .sha256), quyền root 0600
+#   manifest.json · db/<engine>-<tên>.sql.gz (mysql) | db/pgsql-<tên>.dump (pg_dump -Fc) · shared.tar.gz
+# Lịch: vpsctl-backup.timer 03:30 hằng ngày → job backup-all (job lỗi → cảnh báo Telegram có sẵn).
+
+BAK_ROOT = os.environ.get("VPSCTL_BACKUP_ROOT", "/var/backups/vpsportal")
+BAK_KEEP = 7
+BAK_KEEP_PRE = 3
+BAK_TZ = "Asia/Ho_Chi_Minh"   # giờ chạy lịch backup theo giờ người dùng, không theo giờ VPS (UTC)
+RE_DBNAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+RE_BAKFILE = re.compile(r"^([a-z][a-z0-9-]{1,30})-(\d{8}-\d{6})(-pre)?\.tar$")
+MYSQL_CNF = "/etc/mysql/debian.cnf"
+
+
+def db_validate(lst):
+    _v(isinstance(lst, list) and len(lst) <= 5, "databases: danh sách (tối đa 5)")
+    res = []
+    for d in lst:
+        _v(isinstance(d, dict), "databases: mỗi mục là object")
+        x = {"engine": d.get("engine") or "mysql", "name": d.get("name") or "", "user": d.get("user") or d.get("name") or ""}
+        _v(x["engine"] in ("mysql", "pgsql"), "databases.engine: mysql | pgsql")
+        _v(RE_DBNAME.match(x["name"]) and x["name"] not in ("mysql", "sys", "postgres", "template0", "template1"), "databases.name: chữ thường, số, _")
+        _v(RE_DBNAME.match(x["user"]) and x["user"] not in ("root", "postgres", "debian_sys_maint"), "databases.user")
+        res.append(x)
+    return res
+
+
+def mysql_base():
+    return ["mysql", "--defaults-file=" + MYSQL_CNF] if os.path.exists(MYSQL_CNF) else ["mysql", "-uroot"]
+
+
+def mysql_q(sql, check=True, db=None):
+    code, out = run(mysql_base() + ["-N", "-B"] + ([db] if db else []) + ["-e", sql], timeout=60, merge=True)
+    if check and code != 0:
+        raise Fail("MySQL: " + out.strip()[-400:])
+    return code, out
+
+
+def pg_q(sql, db="postgres"):
+    return run(["runuser", "-u", "postgres", "--", "psql", "-At", "-d", db, "-c", sql], timeout=60, merge=True)
+
+
+def db_exists(d):
+    if DRY:
+        return True
+    if d["engine"] == "mysql":
+        code, out = mysql_q("SELECT schema_name FROM information_schema.schemata WHERE schema_name='%s'" % d["name"], check=False)
+    else:
+        code, out = pg_q("SELECT 1 FROM pg_database WHERE datname='%s'" % d["name"])
+    return code == 0 and out.strip() != ""
+
+
+def bak_dir(app):
+    return os.path.join(BAK_ROOT, app)
+
+
+def bak_list(app):
+    res = []
+    for f in sorted(glob.glob(bak_dir(app) + "/*.tar"), reverse=True):
+        m = RE_BAKFILE.match(os.path.basename(f))
+        if not m or m.group(1) != app:
+            continue
+        st = os.stat(f)
+        res.append({"file": os.path.basename(f), "size": st.st_size, "time": int(st.st_mtime), "pre": bool(m.group(3)),
+                    "sha256": (read(f + ".sha256").split() or [None])[0]})
+    return res
+
+
+def job_app_db_create(name):
+    s = app_spec(name)
+    if not s.get("databases"):
+        raise Fail("app chưa khai báo databases")
+    envlines = []
+    for d in s["databases"]:
+        say("▶ %s: %s (user %s)" % (d["engine"], d["name"], d["user"]))
+        if d["engine"] == "pgsql" and not shutil.which("psql") and not DRY:
+            raise Fail("chưa cài PostgreSQL")
+        if db_exists(d):
+            say("  database đã có: giữ nguyên, không đổi mật khẩu user")
+            continue
+        import secrets
+        pw = secrets.token_urlsafe(24)
+        if d["engine"] == "mysql":
+            sql = ("CREATE DATABASE IF NOT EXISTS `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; "
+                   "CREATE USER IF NOT EXISTS '{u}'@'localhost' IDENTIFIED BY '{p}'; "
+                   "CREATE USER IF NOT EXISTS '{u}'@'127.0.0.1' IDENTIFIED BY '{p}'; "
+                   "GRANT ALL PRIVILEGES ON `{n}`.* TO '{u}'@'localhost'; GRANT ALL PRIVILEGES ON `{n}`.* TO '{u}'@'127.0.0.1';").format(
+                n=d["name"], u=d["user"], p=pw)
+            say("$ mysql: CREATE DATABASE %s; CREATE USER %s@localhost/127.0.0.1; GRANT ALL" % (d["name"], d["user"]))
+            if not DRY:
+                mysql_q(sql)
+            envlines += ["DB_CONNECTION=mysql", "DB_HOST=127.0.0.1", "DB_PORT=3306", "DB_DATABASE=" + d["name"],
+                         "DB_USERNAME=" + d["user"], "DB_PASSWORD=" + pw,
+                         "DATABASE_URL=mysql://%s:%s@127.0.0.1:3306/%s" % (d["user"], pw, d["name"])]
+        else:
+            say("$ psql: CREATE ROLE %s LOGIN; CREATE DATABASE %s OWNER %s" % (d["user"], d["name"], d["user"]))
+            if not DRY:
+                code, out = pg_q("SELECT 1 FROM pg_roles WHERE rolname='%s'" % d["user"])
+                if not out.strip():
+                    c2, o2 = pg_q("CREATE ROLE %s LOGIN PASSWORD '%s'" % (d["user"], pw))
+                    if c2 != 0:
+                        raise Fail(o2.strip())
+                c2, o2 = pg_q("CREATE DATABASE %s OWNER %s" % (d["name"], d["user"]))
+                if c2 != 0:
+                    raise Fail(o2.strip())
+            envlines += ["DB_CONNECTION=pgsql", "DB_HOST=127.0.0.1", "DB_PORT=5432", "DB_DATABASE=" + d["name"],
+                         "DB_USERNAME=" + d["user"], "DB_PASSWORD=" + pw,
+                         "DATABASE_URL=postgresql://%s:%s@127.0.0.1:5432/%s" % (d["user"], pw, d["name"])]
+    if envlines:
+        f = app_dir(name, "shared", ".vpsportal-db.env")
+        say("▸ ghi thông tin kết nối vào %s (0600, user %s). Chép các biến cần thiết vào .env của app." % (f, s["user"]))
+        if not DRY:
+            with open(f, "a") as fh:
+                fh.write("# VPS Portal %s\n" % time.strftime("%Y-%m-%d %H:%M") + "\n".join(envlines) + "\n")
+            os.chmod(f, 0o600)
+            run(["chown", "%s:%s" % (s["user"], s["user"]), f])
+
+
+def make_backup(name, pre=False):
+    """Tạo một bản backup của app. Trả đường dẫn file."""
+    import tarfile, tempfile, io
+    s = app_spec(name)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    out = os.path.join(bak_dir(name), "%s-%s%s.tar" % (name, ts, "-pre" if pre else ""))
+    st = app_state(name)
+    say("▶ Backup %s → %s" % (name, out))
+    if DRY:
+        for d in s.get("databases") or []:
+            say("$ dump %s %s" % (d["engine"], d["name"]))
+        say("$ tar shared/")
+        return out
+    os.makedirs(bak_dir(name), mode=0o700, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="vpsctl-bak-", dir=bak_dir(name))
+    try:
+        man = {"app": name, "time": int(time.time()), "host": socket.gethostname(), "vpsctl": VERSION,
+               "release": st.get("active"), "sha": None, "databases": [], "shared": []}
+        if st.get("active"):
+            man["sha"] = json.loads(read(app_dir(name, "releases", st["active"], ".vpsportal-release.json"), "{}") or "{}").get("sha")
+        os.makedirs(tmp + "/db")
+        for d in s.get("databases") or []:
+            if not db_exists(d):
+                say("  ⚠ không có database %s: bỏ qua" % d["name"])
+                continue
+            if d["engine"] == "mysql":
+                f = "db/mysql-%s.sql.gz" % d["name"]
+                opts = ["--single-transaction", "--quick", "--routines", "--triggers", "--events", "--no-tablespaces",
+                        "--default-character-set=utf8mb4", "--hex-blob"]
+                if "set-gtid-purged" in run(["mysqldump", "--help"], timeout=10)[1]:
+                    opts.append("--set-gtid-purged=OFF")
+                argv = ["mysqldump"] + (["--defaults-file=" + MYSQL_CNF] if os.path.exists(MYSQL_CNF) else ["-uroot"]) + opts + [d["name"]]
+            else:
+                f = "db/pgsql-%s.dump" % d["name"]
+                argv = ["runuser", "-u", "postgres", "--", "pg_dump", "-Fc", d["name"]]
+            say("$ %s %s" % (argv[0] if argv[0] != "runuser" else "pg_dump", d["name"]))
+            with open(os.path.join(tmp, f), "wb") as fh:
+                if d["engine"] == "mysql":
+                    p1 = subprocess.Popen(["nice", "-n", "10"] + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    p2 = subprocess.Popen(["gzip", "-6"], stdin=p1.stdout, stdout=fh)
+                    p1.stdout.close()
+                    err = p1.stderr.read().decode("utf-8", "replace")
+                    r1, r2 = p1.wait(), p2.wait()
+                else:
+                    p1 = subprocess.Popen(["nice", "-n", "10"] + argv, stdout=fh, stderr=subprocess.PIPE)
+                    err = p1.stderr.read().decode("utf-8", "replace")
+                    r1, r2 = p1.wait(), 0
+            if r1 != 0 or r2 != 0:
+                raise Fail("dump %s lỗi: %s" % (d["name"], err.strip()[-400:]))
+            man["databases"].append({"engine": d["engine"], "name": d["name"], "file": f, "size": os.path.getsize(os.path.join(tmp, f))})
+            say("  %s: %s" % (f, fmt_b(os.path.getsize(os.path.join(tmp, f)))))
+        sh_dir = app_dir(name, "shared")
+        if os.path.isdir(sh_dir):
+            with tarfile.open(tmp + "/shared.tar.gz", "w:gz") as tf:
+                for root, dirs, files in os.walk(sh_dir):
+                    for fn in files:
+                        p = os.path.join(root, fn)
+                        if os.path.islink(p) or not os.path.isfile(p):
+                            continue
+                        rel = os.path.relpath(p, sh_dir)
+                        tf.add(p, arcname=rel, recursive=False)
+                        man["shared"].append(rel)
+            say("  shared.tar.gz: %d file, %s" % (len(man["shared"]), fmt_b(os.path.getsize(tmp + "/shared.tar.gz"))))
+        with open(tmp + "/manifest.json", "w") as fh:
+            json.dump(man, fh, ensure_ascii=False, indent=1)
+        part = out + ".part"
+        with tarfile.open(part, "w") as tf:
+            for fn in ["manifest.json"] + [x["file"] for x in man["databases"]] + (["shared.tar.gz"] if man["shared"] else []):
+                tf.add(os.path.join(tmp, fn), arcname=fn, recursive=False)
+        os.chmod(part, 0o600)
+        os.replace(part, out)
+        h = sha256(out)
+        with open(out + ".sha256", "w") as fh:
+            fh.write("%s  %s\n" % (h, os.path.basename(out)))
+        say("✔ %s (%s) SHA256 %s" % (os.path.basename(out), fmt_b(os.path.getsize(out)), h[:16]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # giữ BAK_KEEP bản thường + BAK_KEEP_PRE bản trước-restore
+    lst = bak_list(name)
+    for grp, keep in ((False, BAK_KEEP), (True, BAK_KEEP_PRE)):
+        for b in [x for x in lst if x["pre"] == grp][keep:]:
+            say("▸ xóa bản cũ " + b["file"])
+            for suf in ("", ".sha256"):
+                p = os.path.join(bak_dir(name), b["file"] + suf)
+                if os.path.exists(p):
+                    os.unlink(p)
+    return out
+
+
+def job_app_backup(name):
+    make_backup(name)
+
+
+def job_backup_all():
+    specs = all_specs()
+    if not specs:
+        say("Chưa có app nào.")
+        return
+    bad = []
+    for s in specs:
+        try:
+            make_backup(s["name"])
+        except Fail as e:
+            say("✘ %s: %s" % (s["name"], e))
+            bad.append(s["name"])
+    if bad:
+        raise Fail("backup lỗi: " + ", ".join(bad))
+
+
+def _restore_args(p):
+    if len(p) != 3 or not RE_BAKFILE.match(p[1]) or p[2] not in ("all", "db", "shared"):
+        raise Fail("tham số: <app> <file backup> <all|db|shared>")
+    app_spec(p[0])
+    if RE_BAKFILE.match(p[1]).group(1) != p[0]:
+        raise Fail("file backup không thuộc app " + p[0])
+    return p
+
+
+def job_app_restore(name, fname, what):
+    import tarfile, tempfile
+    s = app_spec(name)
+    path = os.path.join(bak_dir(name), fname)
+    if not os.path.isfile(path) and not DRY:
+        raise Fail("không có " + path)
+    say("▶ 1. Kiểm tra file backup")
+    if not DRY:
+        want = (read(path + ".sha256").split() or [None])[0]
+        if want and sha256(path) != want:
+            raise Fail("SHA256 không khớp: file hỏng, dừng")
+        say("  SHA256 " + ("khớp" if want else "(không có file .sha256)"))
+    tmp = tempfile.mkdtemp(prefix="vpsctl-restore-") if not DRY else "/tmp/dry"
+    stopped = None
+    try:
+        man = {"databases": [{"engine": d["engine"], "name": d["name"], "file": "db/x"} for d in s.get("databases") or []], "shared": ["x"]}
+        if not DRY:
+            with tarfile.open(path, "r") as tf:
+                names = tf.getnames()
+                for m in tf.getmembers():
+                    if not m.isfile() or m.name.startswith("/") or ".." in m.name.split("/"):
+                        raise Fail("file backup có mục lạ: " + m.name)
+                tf.extractall(tmp)
+            man = json.loads(read(tmp + "/manifest.json", "{}") or "{}")
+            if man.get("app") != name:
+                raise Fail("manifest thuộc app %s" % man.get("app"))
+            say("  backup lúc %s, release %s, %d database, %d file shared" % (
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(man["time"])), man.get("release"), len(man["databases"]), len(man["shared"])))
+        say("▶ 2. Backup trạng thái hiện tại trước khi ghi đè")
+        make_backup(name, pre=True)
+        st = app_state(name)
+        if s.get("python") and st.get("active"):
+            stopped = app_unit(name, st["active"])
+            say("▶ 3. Tạm dừng app (API trả 502 trong lúc restore)")
+            sh(["systemctl", "stop", stopped])
+        if what in ("all", "db"):
+            for d in man["databases"]:
+                say("▶ restore %s %s (xóa DB hiện tại rồi nạp bản backup)" % (d["engine"], d["name"]))
+                if DRY:
+                    continue
+                src = os.path.join(tmp, d["file"])
+                if d["engine"] == "mysql":
+                    # xóa rồi tạo lại: DB trở về đúng lúc backup (không sót bảng tạo sau đó). Quyền user theo tên DB vẫn giữ.
+                    mysql_q("DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" % (d["name"], d["name"]))
+                    p1 = subprocess.Popen(["gunzip", "-c", src], stdout=subprocess.PIPE)
+                    p2 = subprocess.run(mysql_base() + [d["name"]], stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    p1.stdout.close()
+                    if p1.wait() != 0 or p2.returncode != 0:
+                        raise Fail("restore %s lỗi: %s" % (d["name"], p2.stdout.decode("utf-8", "replace")[-400:]))
+                else:
+                    os.chmod(tmp, 0o755)
+                    os.chmod(src, 0o644)
+                    c, o = run(["runuser", "-u", "postgres", "--", "pg_restore", "--clean", "--if-exists", "--no-owner",
+                                "--role", d.get("user") or d["name"], "-d", d["name"], src], timeout=1800, merge=True)
+                    if c != 0:
+                        raise Fail("pg_restore lỗi: " + o.strip()[-400:])
+                say("  ✔ xong")
+        if what in ("all", "shared") and man.get("shared"):
+            say("▶ restore shared/ (%d file)" % len(man["shared"]))
+            if not DRY:
+                sd = tmp + "/shared"
+                os.makedirs(sd)
+                with tarfile.open(tmp + "/shared.tar.gz", "r:gz") as tf:
+                    for m in tf.getmembers():
+                        if not m.isfile() or m.name.startswith("/") or ".." in m.name.split("/"):
+                            raise Fail("shared.tar.gz có mục lạ: " + m.name)
+                    tf.extractall(sd)
+                for rel in man["shared"]:
+                    dst = app_dir(name, "shared", rel)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(os.path.join(sd, rel), dst)
+                chown_tree(app_dir(name, "shared"), s["user"])
+    finally:
+        if stopped:
+            say("▶ Chạy lại app")
+            sh(["systemctl", "start", stopped], check=False)
+            if not DRY:
+                code = wait_health(app_state(name)["port"], s["health"])
+                say("  health → %s" % code)
+        if not DRY:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_backups(args):
+    res = {}
+    for s in all_specs():
+        dbs = []
+        for d in s.get("databases") or []:
+            dbs.append(dict(d, exists=db_exists(d)))
+        res[s["name"]] = {"databases": dbs, "backups": bak_list(s["name"])}
+    t = unit_prop("vpsctl-backup.timer", "ActiveState", "NextElapseUSecRealtime", "LastTriggerUSec")
+    return {"apps": res, "schedule": t.get("ActiveState"), "next": t.get("NextElapseUSecRealtime"), "root": BAK_ROOT}
+
+
+def cmd_backup_get(args):
+    """backup-get <app> <file>: ghi nguyên file backup ra stdout (không phải JSON)."""
+    if len(args) != 2 or not RE_BAKFILE.match(args[1]) or RE_BAKFILE.match(args[1]).group(1) != args[0]:
+        raise Fail("dùng: backup-get <app> <file>")
+    app_spec(args[0])
+    p = os.path.join(bak_dir(args[0]), args[1])
+    if not os.path.isfile(p):
+        raise Fail("không có " + args[1])
+    with open(p, "rb") as f:
+        shutil.copyfileobj(f, sys.stdout.buffer, 1 << 20)
+    sys.stdout.buffer.flush()
+    raise SystemExit(0)
+
+
+def cmd_backup_put(args):
+    """backup-put <app> <file> <sha256>: nhận file backup qua stdin (khôi phục sang VPS mới)."""
+    import tarfile
+    if len(args) != 3 or not RE_BAKFILE.match(args[1]) or RE_BAKFILE.match(args[1]).group(1) != args[0] or not re.match(r"^[0-9a-f]{64}$", args[2]):
+        raise Fail("dùng: backup-put <app> <file> <sha256>")
+    app_spec(args[0])
+    os.makedirs(bak_dir(args[0]), mode=0o700, exist_ok=True)
+    p = os.path.join(bak_dir(args[0]), args[1])
+    if os.path.exists(p):
+        raise Fail("đã có " + args[1] + " trên VPS")
+    part = p + ".part"
+    with open(part, "wb") as f:
+        shutil.copyfileobj(sys.stdin.buffer, f, 1 << 20)
+    os.chmod(part, 0o600)
+    if sha256(part) != args[2]:
+        os.unlink(part)
+        raise Fail("SHA256 không khớp: tải lên lỗi")
+    try:
+        with tarfile.open(part, "r") as tf:
+            man = json.load(tf.extractfile("manifest.json"))
+    except (tarfile.TarError, KeyError, ValueError) as e:
+        os.unlink(part)
+        raise Fail("không phải file backup của VPS Portal: %s" % e)
+    if man.get("app") != args[0]:
+        os.unlink(part)
+        raise Fail("manifest thuộc app " + str(man.get("app")))
+    os.replace(part, p)
+    with open(p + ".sha256", "w") as f:
+        f.write("%s  %s\n" % (args[2], args[1]))
+    return {"out": "Đã nhận " + args[1]}
+
+
+BACKUP_UNIT = """[Unit]
+Description=VPS Portal: backup hằng ngày (database + shared của mọi app)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpsctl job-start backup-all
+StandardOutput=null
+"""
+BACKUP_TIMER = """[Unit]
+Description=VPS Portal: backup hằng ngày 03:30 (%s)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 %s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def job_backup_schedule(onoff):
+    if onoff == "on":
+        write_file("/etc/systemd/system/vpsctl-backup.service", BACKUP_UNIT, 0o644)
+        write_file("/etc/systemd/system/vpsctl-backup.timer", BACKUP_TIMER % (BAK_TZ, BAK_TZ), 0o644)
+        sh(["systemctl", "daemon-reload"])
+        sh(["systemctl", "enable", "--now", "vpsctl-backup.timer"])
+        sh(["systemctl", "restart", "vpsctl-backup.timer"])   # đã bật từ trước: tính lại giờ chạy
+        say("✔ Backup chạy 03:30 hằng ngày (%s), giữ %d bản/app ở %s" % (BAK_TZ, BAK_KEEP, BAK_ROOT))
+    else:
+        sh(["systemctl", "disable", "--now", "vpsctl-backup.timer"], check=False)
+        say("Đã tắt lịch backup. Các bản cũ vẫn giữ.")
+
+
+def _app_delete_args(p):
+    if len(p) != 2 or p[1] not in ("keep-db", "drop-db"):
+        raise Fail("tham số: <app> <keep-db|drop-db>")
+    app_spec(p[0])
+    return p
+
+
+def job_app_delete(name, dbmode):
+    """Gỡ app: dừng tiến trình, gỡ vhost + unit, xóa /srv/apps/<app>. Bản backup giữ nguyên."""
+    s = app_spec(name)
+    st = app_state(name)
+    if (s.get("adopt") or {}).get("unit") and not st.get("adopted"):
+        raise Fail("app đang ở giữa quá trình chuyển: không gỡ")
+    say("▶ 1. Dừng tiến trình")
+    for u in run(["systemctl", "list-units", "--plain", "--no-legend", "--all", "app-%s@*" % name])[1].split():
+        if u.startswith("app-%s@" % name) and u.endswith(".service"):
+            sh(["systemctl", "disable", "--now", u], check=False)
+    say("▶ 2. Gỡ vhost")
+    for f in (NGX_EN + "/vpsportal-%s.conf" % name, NGX_AV + "/vpsportal-%s.conf" % name):
+        if os.path.lexists(f):
+            backup_move(f, BACKUP_DIR + "/app-%s-deleted-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
+    if not DRY:
+        code, out = run(["nginx", "-t"], timeout=20, merge=True)
+        if code != 0:
+            raise Fail("nginx -t lỗi sau khi gỡ vhost:\n" + out.strip())
+    sh(["systemctl", "reload", "nginx"])
+    f = "/etc/systemd/system/app-%s@.service" % name
+    if os.path.exists(f):
+        say("▸ xóa " + f)
+        if not DRY:
+            os.unlink(f)
+    sh(["systemctl", "daemon-reload"])
+    if dbmode == "drop-db":
+        for d in s.get("databases") or []:
+            say("▶ xóa database %s (%s)" % (d["name"], d["engine"]))
+            if DRY or not db_exists(d):
+                continue
+            if d["engine"] == "mysql":
+                mysql_q("DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'localhost'; DROP USER IF EXISTS '%s'@'127.0.0.1';" % (d["name"], d["user"], d["user"]))
+            else:
+                pg_q("DROP DATABASE IF EXISTS %s" % d["name"])
+                pg_q("DROP ROLE IF EXISTS %s" % d["user"])
+    else:
+        say("ℹ database giữ nguyên: " + (", ".join(d["name"] for d in s.get("databases") or []) or "không có"))
+    say("▶ 3. Xóa thư mục + khai báo")
+    root = app_dir(name)
+    if os.path.isdir(root) and not os.path.islink(root):
+        say("▸ rm -rf " + root)
+        if not DRY:
+            shutil.rmtree(root)
+    for f in (APPS_DIR + "/%s.json" % name, APPS_DIR + "/%s.state.json" % name, KEYS_DIR + "/" + name, KEYS_DIR + "/%s.pub" % name):
+        if os.path.exists(f):
+            say("▸ xóa " + f)
+            if not DRY:
+                os.unlink(f)
+    if s["user"] == ("app-" + name)[:32] and run(["id", "-u", s["user"]])[0] == 0:
+        sh(["userdel", s["user"]], check=False)
+    say("ℹ bản backup vẫn giữ ở " + bak_dir(name))
+
+
+JOB_KINDS.update({
+    "app-db-create": (_app_only, "App {0}: tạo database", False),
+    "app-backup": (_app_only, "App {0}: backup", False),
+    "app-restore": (_restore_args, "App {0}: restore {1} ({2})", False),
+    "backup-all": (_none, "Backup mọi app", False),
+    "backup-schedule": (_one_of(("on", "off"), "on|off"), "Lịch backup: {0}", False),
+    "app-delete": (_app_delete_args, "App {0}: gỡ ({1})", False),
+})
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -2818,6 +3300,8 @@ JOB_FUNCS = {
     "app-init": job_app_init, "app-prepare": job_app_prepare, "app-activate": job_app_activate,
     "app-ssl": job_app_ssl, "app-adopt-cleanup": job_app_adopt_cleanup,
     "monitor-install": job_monitor_install, "monitor-remove": job_monitor_remove,
+    "app-db-create": job_app_db_create, "app-backup": job_app_backup, "app-restore": job_app_restore,
+    "backup-all": job_backup_all, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
 }
 
 
@@ -2991,6 +3475,9 @@ COMMANDS = {
     "job-start": (cmd_job_start, "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"),
     "job-status": (cmd_job_status, "job-status <id> [offset]"),
     "jobs": (cmd_jobs, "20 job gần nhất"),
+    "backups": (cmd_backups, "database + bản backup của mọi app"),
+    "backup-get": (cmd_backup_get, "backup-get <app> <file>: tải file backup (stdout thô)"),
+    "backup-put": (cmd_backup_put, "backup-put <app> <file> <sha256>: nhận file backup qua stdin"),
     "collect": (cmd_collect, "(timer) thu số liệu một phút + cảnh báo"),
     "metrics": (cmd_metrics, "metrics <1h|6h|24h|7d>: chuỗi số liệu"),
     "alerts": (cmd_alerts, "cấu hình + nhật ký cảnh báo"),

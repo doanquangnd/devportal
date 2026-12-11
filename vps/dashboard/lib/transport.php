@@ -88,7 +88,7 @@ function procEnv(): array
 {
     $env = ['HOME' => $GLOBALS['HOME'], 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C.UTF-8'];
     if (PHP_SAPI === 'cli' && getenv('VPSPORTAL_SSH')) {
-        foreach (['FAKE_SSH_MODE', 'FAKE_SSH_LOG', 'VPSCTL_STATE', 'VPSCTL_APPS_ROOT'] as $k) {
+        foreach (['FAKE_SSH_MODE', 'FAKE_SSH_LOG', 'VPSCTL_STATE', 'VPSCTL_APPS_ROOT', 'VPSCTL_BACKUP_ROOT'] as $k) {
             if (($v = getenv($k)) !== false) {
                 $env[$k] = $v;
             }

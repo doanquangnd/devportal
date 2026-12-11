@@ -3,6 +3,7 @@ import { $, $$, esc, fmtBytes, fmtDur, get, level, pct, post, toast, toastResult
 import { initManage, onStatus, resetServer, serviceActions } from './manage.js';
 import { initApps } from './apps.js';
 import { initMonitor, resetMonitor } from './monitor.js';
+import { initBackup, syncBackups } from './backup.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -66,6 +67,7 @@ async function loadStatus() {
   st = r;
   renderServer();
   onStatus();
+  if (r.ok) syncBackups(true);   // kéo bản backup mới về máy (một lần mỗi server mỗi lần mở trang)
   $('#stamp').textContent = r.ok ? `cập nhật ${new Date().toLocaleTimeString('vi-VN')} · ${r._ms} ms` : 'mất kết nối';
 }
 
@@ -261,6 +263,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && cu
 initManage({ cur: () => cur, status: () => (st?.ok ? st : st?.cached || null), reload: () => loadStatus() });
 initApps({ cur: () => cur });
 initMonitor({ cur: () => cur });
+initBackup({ cur: () => cur });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }

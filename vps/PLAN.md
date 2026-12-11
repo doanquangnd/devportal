@@ -262,3 +262,15 @@ Còn lại:
 - Test: 68 kiểm tra (thêm metrics, alert-config). Đã chụp màn hình sáng/tối bằng Chromium headless kiểm tra bố cục.
 
 Còn lại: điền bot token + chat ID Telegram trong tab Giám sát rồi bật gửi.
+
+### Giai đoạn 4 — database + backup/restore (2026-12-11, vpsctl 0.7.1)
+- SSL đã có từ giai đoạn 2 (certbot từng domain); giai đoạn này làm DB + backup.
+- **Database theo app**: khai báo `databases: [{engine: mysql|pgsql, name, user}]`. Job `app-db-create` tạo DB + user (`@localhost` và `@127.0.0.1`, mật khẩu ngẫu nhiên), ghi thông tin kết nối vào `shared/.vpsportal-db.env` (0600). DB đã có thì giữ nguyên. Chặn tên trùng DB hệ thống.
+- **Backup** (`app-backup`, `backup-all`): một file `/var/backups/vpsportal/<app>/<app>-<ts>.tar` gồm `manifest.json`, dump DB (`mysqldump --single-transaction` gzip / `pg_dump -Fc`), `shared.tar.gz`; kèm `.sha256`. Giữ 7 bản thường + 3 bản "trước restore". Lịch: `vpsctl-backup.timer` 03:30 giờ Việt Nam (`OnCalendar ... Asia/Ho_Chi_Minh`), job lỗi → cảnh báo Telegram có sẵn.
+- **Restore** (`app-restore <app> <file> all|db|shared`): kiểm SHA256 + mục trong tar → backup trạng thái hiện tại (`-pre`) → dừng tiến trình Python → MySQL: xóa DB rồi nạp lại (không sót bảng tạo sau) → chép lại file shared → chạy lại app + health.
+- **Kéo về máy**: dashboard tự kéo bản mới về `~/.vpsportal/backups/<server>/<app>/` khi mở trang (kiểm SHA256, giữ 30 bản); nút "Kéo về máy". `backup-put` đưa một bản ở máy lên VPS (khôi phục sang VPS mới).
+- **Xóa app** (`app-delete keep-db|drop-db`): gỡ unit, vhost, thư mục, user; bản backup luôn giữ lại.
+- Thử trên VPS: backup mailchecker (dump đủ 12 bảng, site 200 suốt); app tạm `baktest` + DB `vpsportal_baktest`: đưa lên bản backup dựng sẵn có dữ liệu, restore, backup lại để đối chiếu dữ liệu đúng, restore về bản gốc (bảng thừa bị xóa), rồi xóa app kèm DB.
+- Test: 90 kiểm tra (thêm backup thật ở máy, backup-get/put qua ssh giả, đồng bộ về máy, dọn bản cũ).
+
+Còn lại: thư mục `/var/backups/vpsportal/baktest` (bản backup của app thử, ~70 KB) vẫn còn trên VPS — xóa tay khi tiện. Dọn unit cũ `mail-checker-api` và thư mục mailchecker cũ.

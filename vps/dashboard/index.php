@@ -140,6 +140,12 @@ if ($part !== '') {
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['alerts'], 20));
 
+        case 'backups':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $r = vpsctl($s, ['backups'], 30);
+            $last = @file_get_contents(dataDir('backups') . "/{$s['id']}/.last-sync");
+            out($r + ['local' => localBackups($s['id']), 'local_dir' => dataDir('backups') . '/' . $s['id'], 'last_sync' => $last ? (int) $last : null]);
+
         case 'ljob':
             $j = (string) ($_GET['job'] ?? '');
             if (!preg_match(RE_LJOB, $j)) {
@@ -307,6 +313,33 @@ if ($act !== '') {
             $r = vpsctl($s, ['alert-test'], 30);
             out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
 
+        case 'backup-sync':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $r = vpsctl($s, ['backups'], 30);
+            if (!$r['ok']) {
+                out(['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+            }
+            @set_time_limit(900);
+            $x = backupSync($s, $r);
+            out(['ok' => !$x['errors'], 'got' => $x['got'],
+                 'out' => ($x['got'] ? 'Đã kéo ' . count($x['got']) . ' bản backup về máy' : 'Máy đã có đủ bản backup')
+                    . ($x['errors'] ? "\nLỗi: " . implode('; ', $x['errors']) : '')]);
+
+        case 'backup-push':
+            // đưa một bản backup ở máy lên VPS (để restore, vd. sang VPS mới)
+            $s = needServer((string) ($in['id'] ?? ''));
+            $app = needApp((string) ($in['app'] ?? ''));
+            $f = (string) ($in['file'] ?? '');
+            if (!preg_match(RE_BAKFILE, $f, $m) || $m[1] !== $app) {
+                fail('tên file backup không hợp lệ');
+            }
+            $path = localBakDir($s['id'], $app) . "/$f";
+            if (!is_file($path) || filesize($path) > 512 << 20) {
+                fail('không có file ở máy (hoặc lớn hơn 512MB)');
+            }
+            $r = vpsctl($s, ['backup-put', $app, $f, hash_file('sha256', $path)], 600, (string) file_get_contents($path));
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
         case 'hostkey-forget':
             $s = needServer((string) ($in['id'] ?? ''));
             sshClose($s);
@@ -360,6 +393,7 @@ if ($act !== '') {
     <button type="button" class="seg on" data-sub="overview">Tổng quan</button>
     <button type="button" class="seg" data-sub="apps">App</button>
     <button type="button" class="seg" data-sub="monitor">Giám sát</button>
+    <button type="button" class="seg" data-sub="backup">Backup</button>
     <button type="button" class="seg" data-sub="install">Cài đặt</button>
     <button type="button" class="seg" data-sub="inventory">Kiểm kê</button>
     <button type="button" class="seg" data-sub="jobs">Job</button>
@@ -378,6 +412,9 @@ if ($act !== '') {
     <section class="card wide" id="m-now"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="m-charts"></section>
     <section class="card wide" id="m-alerts"><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="backup" hidden>
+    <section class="card wide" id="c-backup"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="install" hidden>
     <section class="card" id="c-i-php"></section>
