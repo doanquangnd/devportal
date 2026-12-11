@@ -249,3 +249,16 @@ Còn lại:
 - Thêm deploy key vào GitHub (repo → Settings → Deploy keys) để deploy lấy code từ GitHub thay vì bản cũ trên máy.
 - Sau vài ngày ổn định: "Dọn unit cũ", rồi xóa thư mục cũ (cần xác nhận).
 - Giai đoạn 3: monitoring (số liệu theo slice, health check định kỳ, cảnh báo Telegram).
+
+### Giai đoạn 3 — giám sát + cảnh báo (2026-12-11, vpsctl 0.6.3)
+- Deploy key mailchecker đã thêm: release lấy code từ GitHub. App đã chuyển xong thì không lấy thêm từ thư mục cũ nữa.
+- **Thu số liệu**: `vpsctl-collect.timer` (giây 05 mỗi phút) chạy `vpsctl collect` (oneshot, Nice=10, IO idle, ~85 ms trên VPS):
+  - server: CPU/steal, load, RAM/cache/swap, ổ /, mạng; dịch vụ + slice app + unit app trong MỘT lần `systemctl show` (RAM, CPU từ CPUUsageNSec, trạng thái, số lần restart);
+  - log nginx của app (đọc phần mới theo inode + offset, chịu được logrotate): request, 4xx, 5xx, thời gian xử lý TB/max (log_format `vpsportal` có `rt=$request_time`, file `conf.d/vpsportal-logformat.conf`); bỏ request của chính health check (UA `vpsportal-health`);
+  - health check qua nginx (`--resolve` 127.0.0.1, https nếu có cert).
+  - Lưu `metrics/<ngày UTC>.jsonl` (một dòng/phút), giữ 8 ngày. `metrics <1h|6h|24h|7d>` gộp theo bước 1/2/5/30 phút.
+- **Cảnh báo** (chạy ngay trên VPS, không cần dashboard): RAM trống thấp (5 phút), swap cao (10 phút), ổ đầy, CPU cao (15 phút), app không phản hồi (n phút), tiến trình app dừng, dịch vụ đang bật mà dừng/failed (unit oneshot chỉ tính failed), chứng chỉ sắp hết hạn (đo mỗi giờ), job lỗi (báo một lần). Báo khi bắt đầu, nhắc lại sau n giờ, báo khi hồi phục. Telegram gửi lỗi thì giữ hàng đợi gửi lại phút sau. Cấu hình `alert.json` (0600, token che khi đọc), nhật ký `metrics/alerts.jsonl`.
+- **Dashboard**: tab Giám sát — bảng tình trạng app (health, phản hồi, request/phút, 4xx, 5xx, xử lý TB, RAM, CPU, tiến trình), 8 biểu đồ uPlot (mỗi biểu đồ một đơn vị, màu theo thực thể cố định, nút "Bảng" xem số liệu dạng bảng), cảnh báo đang lỗi + gần đây + form cấu hình + gửi thử.
+- Test: 68 kiểm tra (thêm metrics, alert-config). Đã chụp màn hình sáng/tối bằng Chromium headless kiểm tra bố cục.
+
+Còn lại: điền bot token + chat ID Telegram trong tab Giám sát rồi bật gửi.

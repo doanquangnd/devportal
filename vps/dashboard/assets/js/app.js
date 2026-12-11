@@ -2,6 +2,7 @@
 import { $, $$, esc, fmtBytes, fmtDur, get, level, pct, post, toast, toastResult } from './core.js';
 import { initManage, onStatus, resetServer, serviceActions } from './manage.js';
 import { initApps } from './apps.js';
+import { initMonitor, resetMonitor } from './monitor.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -32,7 +33,7 @@ function show(view, id) {
   document.title = $('#page-title').textContent + ' · VPS Portal';
   history.replaceState(null, '', view === 'server' ? '#srv=' + id : '#add');
   setSidebar(false);
-  if (view === 'server') { st = null; netPrev = null; resetServer(); renderServer(); loadStatus(); } else renderSetup();
+  if (view === 'server') { st = null; netPrev = null; resetServer(); resetMonitor(); renderServer(); loadStatus(); } else renderSetup();
 }
 $('#nav').addEventListener('click', (e) => {
   const a = e.target.closest('a');
@@ -259,6 +260,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && cu
 
 initManage({ cur: () => cur, status: () => (st?.ok ? st : st?.cached || null), reload: () => loadStatus() });
 initApps({ cur: () => cur });
+initMonitor({ cur: () => cur });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }

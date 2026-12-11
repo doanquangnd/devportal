@@ -152,6 +152,18 @@ check('dry-run kích hoạt: unit có ${PORT} + slice, vhost có upstream + root
 $dry = (string) shell_exec("$env python3 $agent _run 20261211-120000-abcd app-prepare demo main 2>&1");
 check('dry-run chuẩn bị: git archive + uv bằng user app', str_contains($dry, '::release ') && str_contains($dry, 'runuser -u app-demo') && str_contains($dry, '-r requirements.txt'), $dry);
 
+echo "▶ Giám sát\n";
+$env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv";
+shell_exec("$env python3 $agent collect; $env python3 $agent collect");
+$r = vpsctl($s, ['metrics', '1h']);
+check('metrics 1h: 61 mốc, có RAM + mẫu mới nhất', $r['ok'] && count($r['ts']) === 61 && isset($r['series']['mem.used']) && isset($r['last']['mem_total']), json_encode(array_keys($r)));
+check('metrics chặn khoảng lạ', !vpsctl($s, ['metrics', '1y'])['ok']);
+$r = vpsctl($s, ['alert-config'], 20, json_encode(['telegram_token' => '123456:' . str_repeat('A', 35), 'chat_id' => '123456789', 'disk_pct' => 85]));
+$a = vpsctl($s, ['alerts']);
+check('alert-config lưu, token bị che khi đọc', $r['ok'] && $a['ok'] && $a['config']['disk_pct'] === 85 && !str_contains(json_encode($a), str_repeat('A', 35)), json_encode($a['config'] ?? $r));
+check('file cấu hình cảnh báo quyền 600', (fileperms("$tmp/vstate/alert.json") & 0777) === 0600);
+check('alert-config chặn ngưỡng ngoài khoảng', !vpsctl($s, ['alert-config'], 20, '{"disk_pct":5}')['ok']);
+
 echo "▶ Job local (build)\n";
 @mkdir("$tmp/jobs", 0700);
 file_put_contents("$tmp/jobs/l-0123456789ab.log", "▶ build\nxin chào\n::artifact /x/y.tar.gz\n[exit:0]\n");

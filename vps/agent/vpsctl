@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.5.4"
+VERSION = "0.6.3"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -1538,7 +1538,7 @@ def render_vhost(s, rel, port):
     if ssl:
         body += ["    add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"]
     body += ["", "    client_max_body_size %s;" % s["max_body"],
-             "    access_log /var/log/nginx/app-%s.access.log;" % n,
+             "    access_log /var/log/nginx/app-%s.access.log%s;" % (n, " vpsportal" if os.path.exists(NGX_LOGFMT) else ""),
              "    error_log /var/log/nginx/app-%s.error.log warn;" % n, ""]
     if s["static"]:
         body += ["    root %s/%s;" % (rroot, s["static"]), "    index index.html;", ""]
@@ -1902,7 +1902,7 @@ def git_fetch(s):
         if not ok:
             say("⚠ không fetch được từ %s (deploy key chưa được thêm vào repo?)" % s["repo"])
     src = (s.get("adopt") or {}).get("from")
-    if src and os.path.isdir(os.path.join(src, ".git")):
+    if src and os.path.isdir(os.path.join(src, ".git")) and not (ok and app_state(name).get("adopted")):
         say("▸ lấy thêm commit từ bản cũ trên máy: " + src)
         # repo cũ thuộc user khác: git (upload-pack) chỉ nhận safe.directory từ cấu hình global → file global tạm
         gcfg = STATE_DIR + "/gitconfig-safe"
@@ -2274,6 +2274,541 @@ JOB_KINDS.update({
 })
 
 
+# ================================================================ GIÁM SÁT (giai đoạn 3)
+#
+# vpsctl-collect.timer chạy `vpsctl collect` mỗi phút (oneshot, Nice=10):
+#   - số liệu server (CPU, RAM, swap, đĩa, mạng, load), dịch vụ + slice của app (một lần systemctl show)
+#   - log nginx của từng app (đọc phần mới theo offset): request, 4xx, 5xx, thời gian phản hồi
+#   - health check từng app qua nginx (https + --resolve 127.0.0.1)
+#   → một dòng JSON / phút trong metrics/<ngày UTC>.jsonl, giữ 8 ngày (~1–2 MB/ngày)
+#   - luật cảnh báo, gửi Telegram ngay từ VPS (không cần dashboard đang mở)
+
+MON_DIR = STATE_DIR + "/metrics"
+MON_STATE = STATE_DIR + "/collect.state.json"
+ALERT_CFG = STATE_DIR + "/alert.json"
+ALERT_LOG = MON_DIR + "/alerts.jsonl"
+NGX_LOGFMT = "/etc/nginx/conf.d/vpsportal-logformat.conf"
+MON_KEEP_DAYS = 8
+ALERT_DEFAULTS = {
+    "enabled": False, "telegram_token": "", "chat_id": "",
+    "ram_avail_pct": 10,      # RAM còn trống < x% liên tục 5 phút
+    "swap_pct": 80,           # swap dùng > x% liên tục 10 phút
+    "disk_pct": 90,           # ổ / dùng > x%
+    "cpu_pct": 95,            # CPU > x% liên tục 15 phút
+    "down_minutes": 3,        # app không phản hồi (000/5xx) liên tục n phút
+    "ssl_days": 14,           # chứng chỉ còn < n ngày
+    "remind_hours": 6,        # nhắc lại khi lỗi kéo dài
+}
+RE_ACCESS = re.compile(r'" (\d{3}) \d+ "[^"]*" "[^"]*"(?: rt=([\d.]+))?')
+
+
+def alert_cfg():
+    c = dict(ALERT_DEFAULTS)
+    try:
+        c.update(json.loads(read(ALERT_CFG, "{}") or "{}"))
+    except ValueError:
+        pass
+    return c
+
+
+def all_specs():
+    res = []
+    for f in sorted(glob.glob(APPS_DIR + "/*.json")):
+        if not f.endswith(".state.json"):
+            try:
+                res.append(json.loads(read(f)))
+            except ValueError:
+                pass
+    return res
+
+
+def _num(v):
+    return int(v) if v and v.isdigit() and int(v) < (1 << 62) else None
+
+
+def access_delta(path, pos):
+    """Đọc phần log mới từ vị trí đã lưu. Trả (thống kê, vị trí mới)."""
+    st = {"req": 0, "s4": 0, "s5": 0, "rt_sum": 0.0, "rt_n": 0, "rt_max": 0.0}
+    try:
+        s = os.stat(path)
+    except OSError:
+        return st, None
+    ino, off = (pos or [None, 0])
+    if ino != s.st_ino or off > s.st_size:   # log mới (logrotate) → đọc từ đầu
+        off = 0 if ino is not None else s.st_size   # lần đầu: bỏ qua log cũ
+    if s.st_size - off > 50 << 20:          # quá nhiều (mất mấy giờ không chạy): chỉ đọc 50MB cuối
+        off = s.st_size - (50 << 20)
+    with open(path, "rb") as f:
+        f.seek(off)
+        data = f.read(s.st_size - off)
+    end = data.rfind(b"\n") + 1               # chỉ lấy dòng trọn vẹn
+    for line in data[:end].decode("utf-8", "replace").splitlines():
+        m = RE_ACCESS.search(line)
+        if not m or '"vpsportal-health"' in line:   # bỏ request health check của chính bộ thu
+            continue
+        st["req"] += 1
+        c = m.group(1)
+        if c[0] == "5":
+            st["s5"] += 1
+        elif c[0] == "4":
+            st["s4"] += 1
+        if m.group(2):
+            rt = float(m.group(2))
+            st["rt_sum"] += rt
+            st["rt_n"] += 1
+            st["rt_max"] = max(st["rt_max"], rt)
+    return st, [s.st_ino, off + end]
+
+
+def health(spec):
+    """Mã HTTP + thời gian (ms) của đường dẫn health, đi qua nginx như người dùng thật."""
+    scheme = "https" if has_cert(spec["domain"]) else "http"
+    path = spec["health"] if spec.get("python") else "/"
+    port = "443" if scheme == "https" else "80"
+    code, out = run(["curl", "-sk", "-A", "vpsportal-health", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--max-time", "10",
+                     "--resolve", "%s:%s:127.0.0.1" % (spec["domain"], port), "%s://%s%s" % (scheme, spec["domain"], path)], timeout=15)
+    p = out.split()
+    if len(p) != 2:
+        return 0, None
+    return int(p[0]), round(float(p[1]) * 1000)
+
+
+def cert_days(domain):
+    f = "/etc/letsencrypt/live/%s/fullchain.pem" % domain
+    if not os.path.exists(f):
+        return None
+    code, out = run(["openssl", "x509", "-in", f, "-noout", "-enddate"], timeout=5)
+    m = re.search(r"notAfter=(.+)", out)
+    if not m:
+        return None
+    try:
+        import calendar
+        exp = calendar.timegm(time.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z"))
+    except ValueError:
+        return None
+    return int((exp - time.time()) // 86400)
+
+
+def collect_sample(prev):
+    now = time.time()
+    t = int(now // 60 * 60)
+    tot, idle, iow, steal = cpu_times()
+    ncpu = os.cpu_count() or 1
+    m = meminfo()
+    root = next((d for d in disks() if d["mount"] == "/"), None)
+    net = net_bytes()
+    raw = {"time": now, "cpu": [tot, idle, steal], "net": [net["rx"], net["tx"]], "ns": {}}
+    s = {"t": t, "load": round(os.getloadavg()[0], 2), "mem_used": m["used"], "mem_cache": m["cached"],
+         "mem_total": m["total"], "mem_avail": m["available"], "swap": m["swap_used"], "swap_total": m["swap_total"],
+         "disk": root["used"] if root else None, "disk_total": root["total"] if root else None}
+    dt = now - prev.get("time", 0) if prev.get("time") else 0
+    if prev.get("cpu") and 0 < dt < 600:
+        dtot = max(1, tot - prev["cpu"][0])
+        s["cpu"] = round(100.0 * (1 - (idle - prev["cpu"][1]) / dtot), 1)
+        s["steal"] = round(100.0 * (steal - prev["cpu"][2]) / dtot, 1)
+        s["rx"] = max(0, round((net["rx"] - prev["net"][0]) / dt))
+        s["tx"] = max(0, round((net["tx"] - prev["net"][1]) / dt))
+    # dịch vụ + slice app: một lần systemctl show
+    specs = all_specs()
+    units = unit_names()
+    slices = ["app-%s.slice" % a["name"] for a in specs]
+    app_units = {}
+    for a in specs:
+        rel = app_state(a["name"]).get("active")
+        if a.get("python") and rel:
+            app_units[a["name"]] = app_unit(a["name"], rel)
+    code, out = run(["systemctl", "show", "--no-pager", "-p", "Id,Type,ActiveState,UnitFileState,NRestarts,MemoryCurrent,CPUUsageNSec"]
+                    + units + slices + list(app_units.values()), timeout=20)
+    props = {}
+    for block in out.strip().split("\n\n"):
+        p = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if p.get("Id"):
+            props[p["Id"]] = p
+
+    def cpu_pct(unit):
+        ns = _num(props.get(unit, {}).get("CPUUsageNSec"))
+        if ns is None:
+            return None
+        raw["ns"][unit] = ns
+        old = (prev.get("ns") or {}).get(unit)
+        if old is None or not (0 < dt < 600) or ns < old:
+            return None
+        return round(100.0 * (ns - old) / 1e9 / dt / ncpu, 2)
+
+    s["svc"] = {}
+    for u in units:
+        p = props.get(u, {})
+        s["svc"][u] = {"mem": _num(p.get("MemoryCurrent")), "cpu": cpu_pct(u), "state": p.get("ActiveState"), "type": p.get("Type"),
+                       "enabled": p.get("UnitFileState"), "restarts": _num(p.get("NRestarts"))}
+    s["app"] = {}
+    pos = prev.get("logpos") or {}
+    raw["logpos"] = {}
+    for a in specs:
+        n = a["name"]
+        sl = "app-%s.slice" % n
+        x = {"mem": _num(props.get(sl, {}).get("MemoryCurrent")), "cpu": cpu_pct(sl)}
+        if n in app_units:
+            p = props.get(app_units[n], {})
+            x["state"] = p.get("ActiveState")
+            x["enabled"] = p.get("UnitFileState")
+            x["restarts"] = _num(p.get("NRestarts"))
+        if app_state(n).get("active"):
+            lg, newpos = access_delta("/var/log/nginx/app-%s.access.log" % n, pos.get(n))
+            if newpos:
+                raw["logpos"][n] = newpos
+                if pos.get(n):   # lần đầu chưa có mốc: không tính
+                    x.update({"req": lg["req"], "s4": lg["s4"], "s5": lg["s5"],
+                              "rt": round(lg["rt_sum"] / lg["rt_n"] * 1000) if lg["rt_n"] else None,
+                              "rtmax": round(lg["rt_max"] * 1000) if lg["rt_n"] else None})
+            x["hc"], x["hms"] = health(a)
+        s["app"][n] = x
+    return s, raw
+
+
+# ----- cảnh báo
+
+def tg_send(cfg, text):
+    import urllib.request, urllib.parse
+    if not cfg.get("telegram_token") or not cfg.get("chat_id"):
+        return False, "chưa cấu hình Telegram"
+    data = urllib.parse.urlencode({"chat_id": cfg["chat_id"], "text": text[:4000], "disable_web_page_preview": "true"}).encode()
+    try:
+        with urllib.request.urlopen("https://api.telegram.org/bot%s/sendMessage" % cfg["telegram_token"], data=data, timeout=10) as r:
+            ok = json.loads(r.read().decode()).get("ok") is True
+            return ok, "" if ok else "Telegram trả lỗi"
+    except Exception as e:   # mạng lỗi / token sai: không làm hỏng lần thu số liệu
+        msg = str(e)
+        if cfg["telegram_token"] in msg:
+            msg = msg.replace(cfg["telegram_token"], "***")
+        return False, msg[:200]
+
+
+def alert_conditions(s, cfg, st):
+    """Danh sách (khóa, đang lỗi?, số phút cần liên tục, thông điệp)."""
+    res = []
+    host = socket.gethostname()
+    if s.get("mem_total"):
+        p = 100.0 * s["mem_avail"] / s["mem_total"]
+        res.append(("ram", p < cfg["ram_avail_pct"], 5, "RAM còn trống %.0f%% (%s)" % (p, fmt_b(s["mem_avail"]))))
+    if s.get("swap_total"):
+        p = 100.0 * s["swap"] / s["swap_total"]
+        res.append(("swap", p > cfg["swap_pct"], 10, "Swap đã dùng %.0f%%" % p))
+    if s.get("disk_total"):
+        p = 100.0 * s["disk"] / s["disk_total"]
+        res.append(("disk", p > cfg["disk_pct"], 1, "Ổ / đã dùng %.0f%% (còn %s)" % (p, fmt_b(s["disk_total"] - s["disk"]))))
+    if s.get("cpu") is not None:
+        res.append(("cpu", s["cpu"] > cfg["cpu_pct"], 15, "CPU %.0f%% liên tục 15 phút" % s["cpu"]))
+    for u, x in s.get("svc", {}).items():
+        # unit oneshot (ufw…) chạy xong là inactive: chỉ coi là lỗi khi failed
+        bad = x.get("state") == "failed" or (x.get("enabled") == "enabled" and x.get("state") == "inactive" and x.get("type") != "oneshot")
+        res.append(("svc:" + u, bad, 2, "Dịch vụ %s: %s" % (u, x.get("state"))))
+    for n, x in s.get("app", {}).items():
+        if "hc" in x:
+            down = x["hc"] == 0 or x["hc"] >= 500
+            res.append(("app:" + n, down, cfg["down_minutes"], "App %s không phản hồi (HTTP %s)" % (n, x["hc"] or "timeout")))
+        if x.get("enabled") == "enabled":
+            res.append(("proc:" + n, x.get("state") != "active", 2, "Tiến trình app %s: %s" % (n, x.get("state"))))
+    # chứng chỉ: mỗi giờ đo một lần (giữ kết quả trong state)
+    if s["t"] - st.get("ssl_checked", 0) >= 3600:
+        st["ssl_checked"] = s["t"]
+        st["ssl"] = {a["domain"]: cert_days(a["domain"]) for a in all_specs()}
+    for d, days in (st.get("ssl") or {}).items():
+        if days is not None:
+            res.append(("ssl:" + d, days < cfg["ssl_days"], 1, "Chứng chỉ %s còn %d ngày" % (d, days)))
+    # job lỗi (cài đặt, deploy…): báo một lần cho mỗi job
+    seen = set(st.get("jobs_seen") or [])
+    new_seen = []
+    for ex in sorted(glob.glob(JOBS_DIR + "/*.exit"))[-40:]:
+        jid = os.path.basename(ex)[:-5]
+        new_seen.append(jid)
+        if jid not in seen and st.get("jobs_seen") is not None and read(ex).strip() not in ("0", ""):
+            title = json.loads(read(JOBS_DIR + "/" + jid + ".json", "{}") or "{}").get("title", jid)
+            res.append(("job:" + jid, True, 1, "Job lỗi: %s (%s)" % (title, jid)))
+    st["jobs_seen"] = new_seen
+    return res, host
+
+
+def fmt_b(n):
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or u == "TB":
+            return ("%.0f %s" if u in ("B", "KB") else "%.1f %s") % (n, u)
+        n /= 1024.0
+
+
+def run_alerts(s, st):
+    cfg = alert_cfg()
+    conds, host = alert_conditions(s, cfg, st)
+    act = st.setdefault("alerts", {})
+    msgs = []
+    now = s["t"]
+    present = set()
+    for key, bad, need, text in conds:
+        present.add(key)
+        a = act.get(key) or {"n": 0}
+        if bad:
+            a["n"] = a.get("n", 0) + 1
+            a["text"] = text
+            if a["n"] >= need and not a.get("on"):
+                a.update({"on": True, "since": now, "sent": now})
+                msgs.append(("fire", key, text))
+            elif a.get("on") and now - a.get("sent", now) >= cfg["remind_hours"] * 3600 and not key.startswith("job:"):
+                a["sent"] = now
+                msgs.append(("remind", key, text + " (từ %s)" % time.strftime("%H:%M %d/%m", time.localtime(a["since"]))))
+            act[key] = a
+        elif a.get("on"):
+            msgs.append(("ok", key, "Đã ổn trở lại (%d phút) — trước đó: %s" % (max(1, (now - a.get("since", now)) // 60), a.get("text") or key)))
+            act.pop(key, None)
+        else:
+            act.pop(key, None)
+    for key in [k for k in act if k not in present]:   # thực thể đã biến mất (app xóa, job cũ)
+        act.pop(key)
+    if not msgs:
+        return
+    os.makedirs(MON_DIR, mode=0o700, exist_ok=True)
+    with open(ALERT_LOG, "a") as f:
+        for kind, key, text in msgs:
+            f.write(json.dumps({"t": now, "kind": kind, "key": key, "text": text}, ensure_ascii=False) + "\n")
+    pend = (st.get("pending") or []) + ["%s %s: %s" % ({"fire": "🔴", "remind": "🟠", "ok": "🟢"}[k], host, t) for k, _, t in msgs]
+    if cfg.get("enabled"):
+        ok, err = tg_send(cfg, "\n".join(pend[-20:]))
+        st["pending"] = [] if ok else pend[-20:]   # gửi lỗi: gửi lại ở phút sau
+        st["tg_error"] = None if ok else err
+    else:
+        st["pending"] = []
+
+
+def cmd_collect(args):
+    t0 = time.monotonic()
+    os.makedirs(MON_DIR, mode=0o700, exist_ok=True)
+    try:
+        st = json.loads(read(MON_STATE, "{}") or "{}")
+    except ValueError:
+        st = {}
+    s, raw = collect_sample(st.get("raw") or {})
+    day = time.strftime("%Y-%m-%d", time.gmtime(s["t"]))
+    with open(MON_DIR + "/" + day + ".jsonl", "a") as f:
+        f.write(json.dumps(s, separators=(",", ":")) + "\n")
+    st["raw"] = raw
+    try:
+        run_alerts(s, st)
+    except Exception as e:   # luật cảnh báo lỗi không được làm mất số liệu
+        st["alert_error"] = repr(e)[:300]
+    st["last"] = s["t"]
+    st["dur_ms"] = round((time.monotonic() - t0) * 1000)
+    tmp = MON_STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, MON_STATE)
+    cut = time.strftime("%Y-%m-%d", time.gmtime(time.time() - MON_KEEP_DAYS * 86400))
+    for f in glob.glob(MON_DIR + "/????-??-??.jsonl"):
+        if os.path.basename(f)[:10] < cut:
+            os.unlink(f)
+    if os.path.exists(ALERT_LOG) and os.path.getsize(ALERT_LOG) > 1 << 20:   # giữ ~1MB nhật ký cảnh báo
+        lines = read(ALERT_LOG).splitlines()[-2000:]
+        with open(ALERT_LOG, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    return {"t": s["t"]}
+
+
+RANGES = {"1h": (3600, 60), "6h": (6 * 3600, 120), "24h": (86400, 300), "7d": (7 * 86400, 1800)}
+
+
+def cmd_metrics(args):
+    """metrics <1h|6h|24h|7d>: chuỗi số liệu đã gộp theo bước thời gian (trung bình; app.up lấy nhỏ nhất)."""
+    rng = args[0] if args else "1h"
+    if rng not in RANGES:
+        raise Fail("khoảng: " + ", ".join(RANGES))
+    span, step = RANGES[rng]
+    now = int(time.time())
+    start = (now - span) // step * step
+    nb = (now - start) // step + 1
+    ts = [start + i * step for i in range(nb)]
+    acc = {}   # tên → [tổng, số mẫu] theo bucket (hoặc min)
+
+    def put(name, i, v, mode="avg"):
+        if v is None:
+            return
+        a = acc.setdefault(name, [None] * nb)
+        c = a[i]
+        if c is None:
+            a[i] = [v, 1]
+        elif mode == "min":
+            c[0] = min(c[0], v)
+        else:
+            c[0] += v
+            c[1] += 1
+
+    days = sorted({time.strftime("%Y-%m-%d", time.gmtime(t)) for t in (start, now)} |
+                  {time.strftime("%Y-%m-%d", time.gmtime(t)) for t in range(start, now, 86400)})
+    last = None
+    for d in days:
+        p = MON_DIR + "/" + d + ".jsonl"
+        if not os.path.exists(p):
+            continue
+        with open(p) as f:
+            for line in f:
+                try:
+                    s = json.loads(line)
+                except ValueError:
+                    continue
+                if s["t"] < start:
+                    continue
+                last = s
+                i = (s["t"] - start) // step
+                if i >= nb:
+                    continue
+                for k, name in (("cpu", "cpu.pct"), ("steal", "cpu.steal"), ("load", "load"), ("mem_used", "mem.used"),
+                                ("mem_cache", "mem.cache"), ("swap", "swap.used"), ("disk", "disk.used"), ("rx", "net.rx"), ("tx", "net.tx")):
+                    put(name, i, s.get(k))
+                for u, x in (s.get("svc") or {}).items():
+                    put("svc.mem." + u[:-8], i, x.get("mem"))
+                for n, x in (s.get("app") or {}).items():
+                    for k in ("mem", "cpu", "req", "s5", "s4", "rt", "hms"):
+                        put("app.%s.%s" % (k, n), i, x.get(k))
+                    if "hc" in x:
+                        put("app.up." + n, i, 1 if 0 < x["hc"] < 500 else 0, "min")
+    series = {}
+    for name, a in acc.items():
+        series[name] = [None if c is None else round(c[0] / c[1], 2) for c in a]
+    return {"range": rng, "step": step, "ts": ts, "series": series, "last": last,
+            "collector": unit_prop("vpsctl-collect.timer", "ActiveState").get("ActiveState"),
+            "collect_ms": (json.loads(read(MON_STATE, "{}") or "{}")).get("dur_ms")}
+
+
+def cmd_alerts(args):
+    """alerts: cấu hình (token che), cảnh báo đang bật, 50 sự kiện gần nhất."""
+    cfg = alert_cfg()
+    tok = cfg.get("telegram_token") or ""
+    cfg["telegram_token"] = (tok[:4] + "…" + tok[-4:]) if len(tok) > 12 else ("đã đặt" if tok else "")
+    st = json.loads(read(MON_STATE, "{}") or "{}")
+    log = [json.loads(l) for l in read(ALERT_LOG).splitlines()[-50:] if l.strip()]
+    active = [{"key": k, "text": v.get("text"), "since": v.get("since")} for k, v in (st.get("alerts") or {}).items() if v.get("on")]
+    return {"config": cfg, "active": active, "log": log[::-1], "tg_error": st.get("tg_error"),
+            "last_collect": st.get("last"), "alert_error": st.get("alert_error")}
+
+
+def cmd_alert_config(args):
+    """alert-config: JSON qua stdin. telegram_token rỗng = giữ token cũ."""
+    try:
+        d = json.loads(sys.stdin.read(20000) or "{}")
+    except ValueError as e:
+        raise Fail("JSON lỗi: %s" % e)
+    cfg = alert_cfg()
+    if not isinstance(d, dict):
+        raise Fail("phải là object")
+    if d.get("telegram_token"):
+        if not re.match(r"^\d{5,15}:[A-Za-z0-9_-]{30,60}$", d["telegram_token"]):
+            raise Fail("token Telegram không đúng dạng (123456:ABC…)")
+        cfg["telegram_token"] = d["telegram_token"]
+    if "chat_id" in d:
+        if d["chat_id"] and not re.match(r"^-?\d{3,20}$|^@[A-Za-z0-9_]{5,32}$", str(d["chat_id"])):
+            raise Fail("chat_id không hợp lệ")
+        cfg["chat_id"] = str(d["chat_id"])
+    if "enabled" in d:
+        cfg["enabled"] = bool(d["enabled"])
+    lim = {"ram_avail_pct": (1, 50), "swap_pct": (10, 100), "disk_pct": (50, 99), "cpu_pct": (50, 100),
+           "down_minutes": (1, 60), "ssl_days": (1, 60), "remind_hours": (1, 72)}
+    for k, (lo, hi) in lim.items():
+        if k in d:
+            try:
+                v = int(d[k])
+            except (TypeError, ValueError):
+                raise Fail(k + " phải là số")
+            if not lo <= v <= hi:
+                raise Fail("%s: %d–%d" % (k, lo, hi))
+            cfg[k] = v
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = ALERT_CFG + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, ALERT_CFG)
+    return {"out": "Đã lưu cấu hình cảnh báo"}
+
+
+def cmd_alert_test(args):
+    ok, err = tg_send(alert_cfg(), "✅ %s: thử cảnh báo từ VPS Portal" % socket.gethostname())
+    if not ok:
+        raise Fail("gửi không được: " + err)
+    return {"out": "Đã gửi tin thử tới Telegram"}
+
+
+COLLECT_UNIT = """[Unit]
+Description=VPS Portal: thu số liệu mỗi phút
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpsctl collect
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=null
+TimeoutStartSec=50
+"""
+COLLECT_TIMER = """[Unit]
+Description=VPS Portal: thu số liệu mỗi phút
+
+[Timer]
+OnCalendar=*-*-* *:*:05
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+"""
+LOGFMT = """# VPS Portal: định dạng log của app (combined + thời gian xử lý), dùng trong vhost vpsportal-*.conf
+log_format vpsportal '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time urt=$upstream_response_time';
+"""
+
+
+def job_monitor_install():
+    say("▶ 1. Định dạng log nginx có thời gian xử lý")
+    write_file(NGX_LOGFMT, LOGFMT, 0o644)
+    if not DRY:
+        code, out = run(["nginx", "-t"], timeout=20, merge=True)
+        if code != 0:
+            os.unlink(NGX_LOGFMT)
+            raise Fail("nginx -t lỗi, đã gỡ file:\n" + out.strip())
+    say("▶ 2. Cập nhật vhost các app (dùng định dạng log mới)")
+    for s in all_specs():
+        st = app_state(s["name"])
+        if st.get("active"):
+            vf = NGX_AV + "/vpsportal-" + s["name"] + ".conf"
+            old = read(vf, None) if os.path.exists(vf) else None
+            write_file(vf, render_vhost(s, st["active"], st.get("port")), 0o644)
+            if not DRY:
+                code, out = run(["nginx", "-t"], timeout=20, merge=True)
+                if code != 0:
+                    if old is not None:
+                        with open(vf, "w") as f:
+                            f.write(old)
+                    raise Fail("nginx -t lỗi với vhost %s, đã trả lại:\n%s" % (s["name"], out.strip()))
+    sh(["systemctl", "reload", "nginx"])
+    say("▶ 3. Timer thu số liệu mỗi phút")
+    write_file("/etc/systemd/system/vpsctl-collect.service", COLLECT_UNIT, 0o644)
+    write_file("/etc/systemd/system/vpsctl-collect.timer", COLLECT_TIMER, 0o644)
+    sh(["systemctl", "daemon-reload"])
+    sh(["systemctl", "enable", "--now", "vpsctl-collect.timer"])
+    sh(["systemctl", "start", "vpsctl-collect.service"])
+    say("✔ Đã bật. Số liệu ở %s, giữ %d ngày." % (MON_DIR, MON_KEEP_DAYS))
+
+
+def job_monitor_remove():
+    sh(["systemctl", "disable", "--now", "vpsctl-collect.timer"], check=False)
+    for f in ("/etc/systemd/system/vpsctl-collect.timer", "/etc/systemd/system/vpsctl-collect.service"):
+        if os.path.exists(f):
+            say("▸ xóa " + f)
+            if not DRY:
+                os.unlink(f)
+    sh(["systemctl", "daemon-reload"])
+    say("Số liệu cũ vẫn giữ ở " + MON_DIR)
+
+
+JOB_KINDS.update({
+    "monitor-install": (_none, "Giám sát: bật thu số liệu mỗi phút", False),
+    "monitor-remove": (_none, "Giám sát: tắt thu số liệu", False),
+})
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -2282,6 +2817,7 @@ JOB_FUNCS = {
     "swappiness": job_swappiness, "apt-update": job_apt_update,
     "app-init": job_app_init, "app-prepare": job_app_prepare, "app-activate": job_app_activate,
     "app-ssl": job_app_ssl, "app-adopt-cleanup": job_app_adopt_cleanup,
+    "monitor-install": job_monitor_install, "monitor-remove": job_monitor_remove,
 }
 
 
@@ -2455,6 +2991,11 @@ COMMANDS = {
     "job-start": (cmd_job_start, "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"),
     "job-status": (cmd_job_status, "job-status <id> [offset]"),
     "jobs": (cmd_jobs, "20 job gần nhất"),
+    "collect": (cmd_collect, "(timer) thu số liệu một phút + cảnh báo"),
+    "metrics": (cmd_metrics, "metrics <1h|6h|24h|7d>: chuỗi số liệu"),
+    "alerts": (cmd_alerts, "cấu hình + nhật ký cảnh báo"),
+    "alert-config": (cmd_alert_config, "alert-config (JSON qua stdin)"),
+    "alert-test": (cmd_alert_test, "gửi tin thử Telegram"),
     "apps": (cmd_apps, "danh sách app + trạng thái"),
     "app-get": (cmd_app_get, "app-get <app>: khai báo, release, deploy key"),
     "app-save": (cmd_app_save, "app-save (JSON qua stdin): lưu khai báo app"),

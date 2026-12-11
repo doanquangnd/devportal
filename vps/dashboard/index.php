@@ -130,6 +130,16 @@ if ($part !== '') {
             }
             out(vpsctl($s, ['app-scan', $u], 60));
 
+        case 'metrics':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $rg = (string) ($_GET['range'] ?? '1h');
+            in_array($rg, ['1h', '6h', '24h', '7d'], true) || fail('khoảng không hợp lệ');
+            out(vpsctl($s, ['metrics', $rg], 60));
+
+        case 'alerts':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['alerts'], 20));
+
         case 'ljob':
             $j = (string) ($_GET['job'] ?? '');
             if (!preg_match(RE_LJOB, $j)) {
@@ -284,6 +294,19 @@ if ($act !== '') {
             out($r['ok'] ? ['ok' => true, 'out' => 'Đã tải lên ' . $r['files'] . ' file (' . round($r['bytes'] / 1048576, 1) . ' MB)']
                 : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
 
+        case 'alert-config':
+            $s = needServer((string) ($in['id'] ?? ''));
+            if (!is_array($in['config'] ?? null)) {
+                fail('thiếu cấu hình');
+            }
+            $r = vpsctl($s, ['alert-config'], 20, json_encode($in['config'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
+        case 'alert-test':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $r = vpsctl($s, ['alert-test'], 30);
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
         case 'hostkey-forget':
             $s = needServer((string) ($in['id'] ?? ''));
             sshClose($s);
@@ -303,6 +326,7 @@ if ($act !== '') {
 <title>VPS Portal</title>
 <script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
 <link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
+<link rel="stylesheet" href="assets/vendor/uPlot.min.css">
 <link rel="stylesheet" href="assets/vps.css?v=<?= (int) @filemtime(__DIR__ . '/assets/vps.css') ?>">
 </head>
 <body>
@@ -335,6 +359,7 @@ if ($act !== '') {
   <div class="segs subtabs wide" id="subtabs" role="tablist">
     <button type="button" class="seg on" data-sub="overview">Tổng quan</button>
     <button type="button" class="seg" data-sub="apps">App</button>
+    <button type="button" class="seg" data-sub="monitor">Giám sát</button>
     <button type="button" class="seg" data-sub="install">Cài đặt</button>
     <button type="button" class="seg" data-sub="inventory">Kiểm kê</button>
     <button type="button" class="seg" data-sub="jobs">Job</button>
@@ -348,6 +373,11 @@ if ($act !== '') {
   </div>
   <div class="contents" data-pane="apps" hidden>
     <section class="card wide" id="c-apps"><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="monitor" hidden>
+    <section class="card wide" id="m-now"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="m-charts"></section>
+    <section class="card wide" id="m-alerts"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="install" hidden>
     <section class="card" id="c-i-php"></section>
