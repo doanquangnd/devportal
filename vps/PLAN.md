@@ -274,3 +274,16 @@ Còn lại: điền bot token + chat ID Telegram trong tab Giám sát rồi bậ
 - Test: 90 kiểm tra (thêm backup thật ở máy, backup-get/put qua ssh giả, đồng bộ về máy, dọn bản cũ).
 
 Còn lại: thư mục `/var/backups/vpsportal/baktest` (bản backup của app thử, ~70 KB) vẫn còn trên VPS — xóa tay khi tiện. Dọn unit cũ `mail-checker-api` và thư mục mailchecker cũ.
+
+### Giai đoạn 5 — push-to-deploy bằng GitHub Actions (2026-12-11, vpsctl 0.8.1)
+- Chốt: chỉ làm push-to-deploy (worker, Laravel/Node, dashboard trên hosting để sau). Cách: GitHub Actions build + SSH; lỗi → giữ bản cũ + Telegram.
+- **Key CI theo app**: dashboard sinh key ed25519 ở máy, gửi public key lên (`ci-key <app> on`), private key đi thẳng vào GitHub secret bằng `gh` rồi bị xóa (không lưu ở máy hay VPS). Trên VPS key nằm trong `authorized_keys` của `panel` với
+  `restrict,command="sudo -n /usr/local/bin/vpsctl ci <app> \"$SSH_ORIGINAL_COMMAND\""` → chỉ chạy được `buildenv` (tar.gz file env công khai) và `deploy <sha 40>` cho đúng app đó. Ghi lại `authorized_keys` luôn giữ key dashboard (thiếu thì từ chối, tránh khóa ngoài).
+- **`ci <app> deploy <sha>`**: nhận tar.gz bản build qua stdin → job `app-ci-deploy` (fetch, commit phải nằm trên nhánh deploy, chuẩn bị release, gắn bản build, kích hoạt blue/green + health) → in log job ra Actions tới khi xong; rớt kết nối thì job vẫn chạy. Khóa job theo app (không chạy chồng với deploy từ dashboard).
+- **Workflow** sinh từ khai báo + repo (lockfile, .nvmrc): checkout → ssh config từ secrets `VPS_HOST/VPS_PORT/VPS_SSH_KEY/VPS_KNOWN_HOSTS` (kiểm host key, không tin mù) → setup-node + corepack → `ssh vps buildenv | tar -x` → install + build → `tar | ssh vps deploy $GITHUB_SHA`. Concurrency theo app.
+- **Cảnh báo job lỗi** kèm 4 dòng log cuối (bỏ dòng lệnh).
+- **Dashboard**: App → Chi tiết → Push-to-deploy: bật (gh / chép tay), đổi key, tắt, xem workflow, lần deploy cuối. Xóa app thì gỡ luôn key CI.
+- Thử thật: mailchecker — key + 4 secrets bằng gh, push workflow (commit `716a1ae`) → Actions 1m20s, VPS chuyển 8100 → 8101, site 200 suốt. Thử nhánh lỗi (commit không có trên main) → dừng trước khi đụng site, Telegram gửi được.
+- Test: 114 kiểm tra (thêm ci-key, chèn lệnh qua SSH_ORIGINAL_COMMAND mô phỏng sshd, buildenv, workflow YAML hợp lệ, ciEnable).
+
+Còn lại: actions/checkout@v4 + setup-node@v4 chạy trên Node 20 (GitHub đang ép lên Node 24, chỉ là cảnh báo) — đổi sang v5 khi tiện.

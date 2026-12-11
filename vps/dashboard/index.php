@@ -11,6 +11,7 @@ define('VPSPORTAL', 1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/transport.php';
 require __DIR__ . '/lib/build.php';
+require __DIR__ . '/lib/ci.php';
 
 if (PHP_SAPI !== 'cli') {
     if (!in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)) {
@@ -112,7 +113,13 @@ if ($part !== '') {
 
         case 'app':
             $s = needServer((string) ($_GET['id'] ?? ''));
-            out(vpsctl($s, ['app-get', needApp((string) ($_GET['app'] ?? ''))], 30));
+            $r = vpsctl($s, ['app-get', needApp((string) ($_GET['app'] ?? ''))], 30);
+            if ($r['ok'] && !empty($r['ci']['enabled'])) {   // workflow để xem lại / chép (không chứa bí mật)
+                $r['ci']['workflow'] = ciWorkflow($r['spec'], $r['ci']['scan'] ?? []);
+                $r['ci']['path'] = '.github/workflows/vpsportal-' . $r['spec']['name'] . '.yml';
+                $r['ci']['repo'] = ciRepoSlug($r['spec']['repo'] ?? null);
+            }
+            out($r);
 
         case 'app-logs':
             $s = needServer((string) ($_GET['id'] ?? ''));
@@ -307,6 +314,16 @@ if ($act !== '') {
             }
             $r = vpsctl($s, ['alert-config'], 20, json_encode($in['config'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
             out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
+        case 'ci-enable':
+            // bật push-to-deploy: key mới (thay key cũ nếu có), đặt secrets bằng gh hoặc trả về để chép tay
+            $s = needServer((string) ($in['id'] ?? ''));
+            out(ciEnable($s, needApp((string) ($in['app'] ?? '')), !empty($in['gh'])));
+
+        case 'ci-disable':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $r = vpsctl($s, ['ci-key', needApp((string) ($in['app'] ?? '')), 'off'], 30);
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? 'Đã gỡ key GitHub Actions khỏi VPS (secrets trên GitHub giờ vô dụng, xóa khi tiện)' : ($r['error'] ?? 'lỗi')]);
 
         case 'alert-test':
             $s = needServer((string) ($in['id'] ?? ''));

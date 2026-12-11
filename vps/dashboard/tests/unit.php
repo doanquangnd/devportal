@@ -13,6 +13,7 @@ define('VPSPORTAL_TEST', 1);
 require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/../lib/transport.php';
 require __DIR__ . '/../lib/build.php';
+require __DIR__ . '/../lib/ci.php';
 
 $pass = $fail = 0;
 function check(string $name, bool $ok, string $detail = ''): void
@@ -233,6 +234,71 @@ check('restore chặn file của app khác', !$r['ok'], json_encode($r));
 $dry = (string) shell_exec("$env VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-bbbb app-delete bk keep-db 2>&1");
 check('dry-run xóa app: giữ backup', str_contains($dry, "rm -rf $tmp/srv/bk") && !str_contains($dry, "rm -rf $tmp/bak") && str_contains($dry, 'vẫn giữ'), $dry);
 putenv('VPSCTL_BACKUP_ROOT');
+
+echo "▶ Push-to-deploy (GitHub Actions)\n";
+$ak = "$tmp/authorized_keys";
+putenv("VPSCTL_CI_AK=$ak");
+$env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv VPSCTL_CI_AK=$ak";
+$dashLine = 'restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDashboardKeyDashboardKeyDashboardKeyDashb dashboard';
+file_put_contents($ak, "$dashLine\n");
+exec("ssh-keygen -q -t ed25519 -N '' -C x -f $tmp/cik");
+$pub = (string) file_get_contents("$tmp/cik.pub");
+$r = vpsctl($s, ['ci-key', 'demo', 'on'], 20, $pub);
+$lines = file($ak, FILE_IGNORE_NEW_LINES);
+check('ci-key on: thêm dòng command= + restrict, giữ key dashboard', $r['ok'] && count($lines) === 2 && $lines[0] === $dashLine
+    && str_starts_with($lines[1], 'restrict,command="sudo -n /usr/local/bin/vpsctl ci demo \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 ')
+    && str_ends_with($lines[1], ' vpsportal-ci:demo') && str_starts_with($r['fingerprint'] ?? '', 'SHA256:'), json_encode($r) . ' ' . implode("\n", $lines));
+check('authorized_keys vẫn quyền 600', (fileperms($ak) & 0777) === 0600);
+$r = vpsctl($s, ['ci-key', 'demo', 'on'], 20, $pub);
+check('bật lại: thay dòng cũ, không nhân đôi', $r['ok'] && count(file($ak, FILE_IGNORE_NEW_LINES)) === 2);
+check('ci-key chặn key không phải ed25519', !vpsctl($s, ['ci-key', 'demo', 'on'], 20, "ssh-rsa AAAAB3Nza x\n")['ok']);
+check('ci-key chặn key có chèn tùy chọn', !vpsctl($s, ['ci-key', 'demo', 'on'], 20, 'command="id" ' . $pub)['ok']);
+$g = vpsctl($s, ['app-get', 'demo']);
+check('app-get có trạng thái CI', $g['ok'] && $g['ci']['enabled'] && isset($g['ci']['scan']), json_encode($g['ci'] ?? null));
+
+// mô phỏng sshd: chạy chuỗi command= bằng shell của user, lệnh gốc của client nằm trong SSH_ORIGINAL_COMMAND
+$forced = preg_match('/command="((?:[^"\\\\]|\\\\.)*)"/', file($ak, FILE_IGNORE_NEW_LINES)[1], $m) ? stripcslashes($m[1]) : '';
+$forced = str_replace('sudo -n /usr/local/bin/vpsctl', "env $env python3 $agent", $forced);
+$sshd = static function (string $orig, string $stdin = '') use ($forced, $tmp): array {
+    $p = proc_open(['bash', '-c', $forced], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $tmp, ['SSH_ORIGINAL_COMMAND' => $orig, 'PATH' => '/usr/bin:/bin']);
+    fwrite($pipes[0], $stdin);
+    fclose($pipes[0]);
+    $o = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+    return [proc_close($p), $o];
+};
+foreach (['buildenv; touch ' . "$tmp/pwn", '$(touch ' . "$tmp/pwn)", '`touch ' . "$tmp/pwn`", 'status', 'deploy main', 'deploy ' . str_repeat('a', 40) . ' x', 'app-get demo'] as $bad) {
+    [$code, $o] = $sshd($bad);
+    check('key CI chặn: ' . $bad, $code !== 0 && !file_exists("$tmp/pwn") && str_contains($o, 'không cho phép'), "$code $o");
+}
+[$code, $o] = $sshd('buildenv');
+file_put_contents("$tmp/be.tgz", $o);
+exec("tar -tzf $tmp/be.tgz 2>&1", $bo, $bc);
+check('key CI: buildenv trả tar.gz', $code === 0 && $bc === 0, "$code " . implode(',', $bo));
+[$code, $o] = $sshd('deploy ' . str_repeat('a', 40));
+check('key CI: deploy app có build mà không gửi bản build → từ chối', $code !== 0 && str_contains($o, 'tar.gz'), "$code $o");
+$dry = (string) shell_exec("$env VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-cccc app-ci-deploy demo " . str_repeat('b', 40) . ' 2>&1');
+check('dry-run app-ci-deploy: chuẩn bị → gắn bản build → kích hoạt', str_contains($dry, 'Deploy từ GitHub Actions') && str_contains($dry, '::release ')
+    && str_contains($dry, 'Gắn bản build') && str_contains($dry, '▶ Kích hoạt'), $dry);
+check('app-ci-deploy chặn sha ngắn', !vpsctl($s, ['job-start', 'app-ci-deploy', 'demo', 'abc1234'])['ok']);
+
+check('ciRepoSlug', ciRepoSlug('git@github.com:o/r.git') === 'o/r' && ciRepoSlug('https://github.com/o/r') === 'o/r' && ciRepoSlug('git@gitlab.com:o/r.git') === null);
+$wf = ciWorkflow($g['spec'], ['lock' => 'pnpm', 'nvmrc' => 'web/.nvmrc']);
+check('workflow: pnpm, .nvmrc, build trong web/, gửi web/dist', str_contains($wf, 'pnpm install --frozen-lockfile') && str_contains($wf, 'node-version-file: web/.nvmrc')
+    && str_contains($wf, 'working-directory: web') && str_contains($wf, 'tar -C web/dist -czf - . | ssh vps deploy "$GITHUB_SHA"') && !str_contains($wf, 'ssh vps buildenv'), $wf);
+exec('python3 -c ' . escapeshellarg('import sys,yaml; d=yaml.safe_load(sys.stdin); assert d["jobs"]["deploy"]["steps"]') . " <<'EOF'\n$wf\nEOF\n 2>&1", $yo, $yc);
+check('workflow là YAML hợp lệ', $yc === 0, implode("\n", $yo));
+
+file_put_contents("$tmp/known_hosts", "[103.97.1.2]:2018 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyHostKeyHostKeyHostKeyHostKeyHostKeyHo\n");
+$e = ciEnable($s, 'demo', false);
+check('ciEnable (chép tay): đủ 4 secrets + workflow, key tạm đã xóa', $e['ok'] && array_keys($e['secrets']) === CI_SECRETS
+    && str_contains($e['secrets']['VPS_SSH_KEY'], 'OPENSSH PRIVATE KEY') && $e['secrets']['VPS_HOST'] === 'panel@103.97.1.2'
+    && str_starts_with($e['secrets']['VPS_KNOWN_HOSTS'], '[103.97.1.2]:2018 ') && !glob("$tmp/ci-tmp/*"), json_encode(array_keys($e)) . ($e['error'] ?? ''));
+check('ciEnable: gh với repo không phải GitHub → báo lỗi', !ciEnable($s, 'demo', true)['ok'] || ciRepoSlug($g['spec']['repo']) !== null);
+$r = vpsctl($s, ['ci-key', 'demo', 'off']);
+check('ci-key off: chỉ còn key dashboard', $r['ok'] && !$r['ci']['enabled'] && file($ak, FILE_IGNORE_NEW_LINES) === [$dashLine]);
+file_put_contents($ak, "# chỉ có chú thích\n");
+check('ci-key từ chối khi không thấy key dashboard (tránh khóa ngoài)', !vpsctl($s, ['ci-key', 'demo', 'on'], 20, $pub)['ok'] && file_get_contents($ak) === "# chỉ có chú thích\n");
+putenv('VPSCTL_CI_AK');
 
 echo "▶ Job local (build)\n";
 @mkdir("$tmp/jobs", 0700);

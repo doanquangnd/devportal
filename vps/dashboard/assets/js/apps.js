@@ -151,6 +151,7 @@ async function detail(name) {
       <div>Vhost</div><div class="mono small">${esc(r.vhost)}</div>
       <div>Deploy key</div><div>${r.deploy_key ? `<div class="mono small" style="word-break:break-all">${esc(r.deploy_key)}</div>
         <div class="muted small">Dán vào GitHub → repo → Settings → Deploy keys (chỉ đọc).</div>` : '<span class="muted">chưa có (bấm Khởi tạo)</span>'}</div>
+      <div>Push-to-deploy</div><div>${ciCell(r)}</div>
       ${s.adopt ? `<div>Chuyển từ</div><div class="small"><span class="mono">${esc(s.adopt.from || '')}</span> · unit <span class="mono">${esc(s.adopt.unit || '')}</span>
         ${st.adopted ? tag('ok', 'đã chuyển ' + when(st.adopted)) : tag('warn', 'chưa chuyển')}</div>` : ''}
     </div>
@@ -170,11 +171,12 @@ async function detail(name) {
     <div class="actions" style="justify-content:flex-end;margin-top:10px"><button value="cancel" formnovalidate>Đóng</button></div>
   </form>`;
   d.showModal();
-  d.querySelector('.actions').parentElement.addEventListener('click', (e) => {
+  d.querySelector('form').addEventListener('click', (e) => {
     const b = e.target.closest('[data-d]');
     if (!b) return;
     const k = b.dataset.d;
     if (k === 'edit') { d.close(); editApp(name); return; }
+    if (k.startsWith('ci-')) { ciAction(name, s, r, k, d); return; }
     if (k === 'activate') {
       const x = r.releases.find((y) => y.id === b.dataset.rel);
       d.close();
@@ -191,6 +193,72 @@ async function detail(name) {
     d.close();
     deployChain(name, s, { job: k });
   });
+}
+
+/* ---------- push-to-deploy (GitHub Actions) ---------- */
+function ciCell(r) {
+  const c = r.ci || {};
+  const gh = /github\.com[:/]/.test(r.spec.repo || '');
+  if (!c.enabled) {
+    return `<span class="muted small">tắt</span>
+      <div class="actions" style="margin-top:4px">
+        ${gh ? '<button type="button" class="sm" data-d="ci-on-gh">Bật (đặt secrets bằng gh)</button>' : ''}
+        <button type="button" class="sm" data-d="ci-on">Bật (tự chép secrets)</button></div>
+      <div class="muted small">Push lên <span class="mono">${esc(r.spec.branch)}</span> → GitHub Actions build → VPS deploy. Key riêng chỉ chạy được deploy của app này.</div>`;
+  }
+  const l = c.last;
+  return `${tag('ok', 'bật')} <span class="mono small">${esc(c.fingerprint || '')}</span>
+    <div class="small">${l ? `Lần cuối: ${when(l.time)} · commit <span class="mono">${esc(l.sha.slice(0, 7))}</span> · job <span class="mono">${esc(l.job)}</span>` : '<span class="muted">chưa có lần deploy nào từ GitHub</span>'}</div>
+    <div class="actions" style="margin-top:4px">
+      <button type="button" class="sm" data-d="ci-yaml">Workflow</button>
+      ${gh ? '<button type="button" class="sm" data-d="ci-on-gh">Đổi key (gh)</button>' : '<button type="button" class="sm" data-d="ci-on">Đổi key</button>'}
+      <button type="button" class="sm" data-d="ci-off">Tắt</button></div>`;
+}
+
+function copyBtn(id) {
+  return `<button type="button" class="sm" data-copy="${id}">Chép</button>`;
+}
+
+function ciShow(name, res) {
+  const d = $('#dlg');
+  const sec = res.secrets ? Object.entries(res.secrets) : [];
+  d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(820px,94vw)">
+    <div class="head"><b>Push-to-deploy: ${esc(name)}</b></div>
+    ${res.gh ? (res.gh.ok ? `<div class="banner">${tag('ok', '✓')} Đã đặt 4 secrets cho <span class="mono">${esc(res.repo)}</span> bằng gh.</div>`
+      : `<div class="banner err">gh lỗi: ${esc(res.gh.errors.join('; '))}. Chép tay các secrets bên dưới.</div>`) : ''}
+    ${sec.length ? `<p class="small">GitHub → <span class="mono">${esc(res.repo || 'repo')}</span> → Settings → Secrets and variables → Actions → New repository secret.
+      <b>Private key chỉ hiện lần này</b>, không lưu ở máy hay VPS; mất thì bấm Đổi key.</p>
+      ${sec.map(([k, v], i) => `<div class="fld"><span class="mono">${esc(k)}</span> ${copyBtn('ci-s' + i)}
+        <textarea id="ci-s${i}" readonly rows="${Math.min(8, v.split('\n').length)}" class="mono small" style="width:100%">${esc(v)}</textarea></div>`).join('')}` : ''}
+    ${res.workflow ? `<p class="small">Thêm file <span class="mono">${esc(res.path)}</span> vào repo (nhánh deploy) rồi push. ${copyBtn('ci-wf')}</p>
+      <textarea id="ci-wf" readonly rows="18" class="mono small" style="width:100%">${esc(res.workflow)}</textarea>` : ''}
+    <div class="actions" style="justify-content:flex-end;margin-top:10px"><button value="cancel" formnovalidate>Đóng</button></div>
+  </form>`;
+  d.querySelector('form').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    navigator.clipboard.writeText($('#' + b.dataset.copy).value).then(() => toast('Đã sao chép'), () => toast('Trình duyệt chặn clipboard', 'bad'));
+  });
+  d.showModal();
+}
+
+async function ciAction(name, s, r, k, d) {
+  if (k === 'ci-yaml') { d.close(); ciShow(name, { workflow: r.ci.workflow, path: r.ci.path, repo: r.ci.repo }); return; }
+  if (k === 'ci-off') {
+    if (!confirm(`Tắt push-to-deploy của ${name}?\nGỡ key GitHub Actions khỏi VPS: workflow trên GitHub sẽ báo lỗi kết nối cho tới khi bật lại.`)) return;
+    d.close();
+    toastResult(await post('ci-disable', { id: ctx.cur(), app: name }));
+    return;
+  }
+  const gh = k === 'ci-on-gh';
+  const again = r.ci?.enabled ? '\nKey cũ bị thay: workflow dùng key cũ sẽ không vào được nữa.' : '';
+  if (!confirm(gh
+    ? `Bật push-to-deploy cho ${name}?\n- Sinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name})\n- Đặt secrets VPS_HOST, VPS_PORT, VPS_SSH_KEY, VPS_KNOWN_HOSTS cho repo bằng gh${again}`
+    : `Bật push-to-deploy cho ${name}?\nSinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name}); private key hiện một lần để chép vào GitHub.${again}`)) return;
+  d.close();
+  const res = await post('ci-enable', { id: ctx.cur(), app: name, gh });
+  if (!res.ok) { toastResult(res); return; }
+  ciShow(name, res);
 }
 
 /* ---------- chuỗi deploy ---------- */

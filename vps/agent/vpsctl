@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.7.1"
+VERSION = "0.8.1"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -1650,8 +1650,11 @@ def cmd_app_get(args):
         raise Fail("dùng: app-get <app>")
     s = app_spec(args[0])
     pub = read(KEYS_DIR + "/" + s["name"] + ".pub").strip() or None
-    return {"spec": s, "summary": app_summary(s), "state": app_state(s["name"]), "releases": app_releases(s["name"]),
-            "deploy_key": pub, "vhost": NGX_AV + "/vpsportal-" + s["name"] + ".conf"}
+    res = {"spec": s, "summary": app_summary(s), "state": app_state(s["name"]), "releases": app_releases(s["name"]),
+            "deploy_key": pub, "vhost": NGX_AV + "/vpsportal-" + s["name"] + ".conf", "ci": ci_status(s["name"])}
+    if res["ci"]["enabled"]:
+        res["ci"]["scan"] = ci_scan(s)
+    return res
 
 
 def cmd_app_save(args):
@@ -1709,6 +1712,13 @@ def cmd_app_upload(args):
     if app_state(s["name"]).get("active") == rel:
         raise Fail("không ghi đè release đang chạy")
     data = sys.stdin.buffer.read(300 << 20)
+    return install_static(s, rel, data)
+
+
+def install_static(s, rel, data):
+    """Giải nén tar.gz bản build vào releases/<rel>/<static> (kiểm tra từng mục, cần index.html)."""
+    import tarfile, io
+    rdir = app_dir(s["name"], "releases", rel)
     try:
         tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
     except tarfile.TarError as e:
@@ -2013,6 +2023,7 @@ def job_app_prepare(name, ref="-", opt="-"):
     say("::release " + rel)
     if s["static"] and meta["static"] == "pending":
         say("Bước tiếp: build frontend ở máy local rồi tải lên (dashboard tự làm), sau đó Kích hoạt.")
+    return rel
 
 
 def wait_health(port, path, secs=60):
@@ -2524,7 +2535,8 @@ def alert_conditions(s, cfg, st):
         new_seen.append(jid)
         if jid not in seen and st.get("jobs_seen") is not None and read(ex).strip() not in ("0", ""):
             title = json.loads(read(JOBS_DIR + "/" + jid + ".json", "{}") or "{}").get("title", jid)
-            res.append(("job:" + jid, True, 1, "Job lỗi: %s (%s)" % (title, jid)))
+            tail = [l for l in read(JOBS_DIR + "/" + jid + ".log").splitlines() if l.strip() and not l.startswith(("$ ", "▸ ", "    "))][-4:]
+            res.append(("job:" + jid, True, 1, "Job lỗi: %s (%s)%s" % (title, jid, ("\n" + "\n".join(x[:200] for x in tail)) if tail else "")))
     st["jobs_seen"] = new_seen
     return res, host
 
@@ -3278,6 +3290,10 @@ def job_app_delete(name, dbmode):
                 os.unlink(f)
     if s["user"] == ("app-" + name)[:32] and run(["id", "-u", s["user"]])[0] == 0:
         sh(["userdel", s["user"]], check=False)
+    if ci_status(name)["enabled"]:
+        say("▸ gỡ key GitHub Actions của app khỏi authorized_keys")
+        if not DRY:
+            ci_set_key(name, None)
     say("ℹ bản backup vẫn giữ ở " + bak_dir(name))
 
 
@@ -3291,6 +3307,234 @@ JOB_KINDS.update({
 })
 
 
+
+# ================================================================ PUSH-TO-DEPLOY (giai đoạn 5)
+#
+# GitHub Actions build frontend rồi SSH vào VPS bằng một key riêng của app. Key nằm trong
+# authorized_keys của user panel với command= cố định:
+#     restrict,command="sudo -n /usr/local/bin/vpsctl ci <app> \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 … vpsportal-ci:<app>
+# → key đó chỉ làm được hai việc cho đúng app đó:
+#     buildenv        : tar.gz các file env công khai để build (giống app-buildenv)
+#     deploy <sha40>  : stdin = tar.gz bản build; chạy job app-ci-deploy (chuẩn bị → gắn bản build → kích hoạt), in log tới khi xong
+# Lỗi (kể cả health không đạt → giữ bản cũ) → job failed → cảnh báo Telegram có sẵn, kèm vài dòng log cuối.
+
+CI_DIR = STATE_DIR + "/ci"
+RE_SHA40 = re.compile(r"^[0-9a-f]{40}$")
+RE_PUBKEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}$")
+
+
+def ci_marker(app):
+    return "vpsportal-ci:" + app
+
+
+def panel_ak():
+    """authorized_keys của user gọi vpsctl qua sudo (panel)."""
+    import pwd
+    if os.environ.get("VPSCTL_CI_AK"):   # test (sudo env_reset xóa biến này)
+        return os.environ["VPSCTL_CI_AK"], os.getuid(), os.getgid()
+    u = os.environ.get("SUDO_USER") or "panel"
+    if u == "root" or not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", u):
+        u = "panel"
+    pw = pwd.getpwnam(u)
+    return os.path.join(pw.pw_dir, ".ssh", "authorized_keys"), pw.pw_uid, pw.pw_gid
+
+
+def ci_line(app, pub):
+    return 'restrict,command="sudo -n /usr/local/bin/vpsctl ci %s \\"$SSH_ORIGINAL_COMMAND\\"" %s %s' % (app, pub, ci_marker(app))
+
+
+def ci_status(app):
+    try:
+        ak = panel_ak()[0]
+    except KeyError:
+        return {"enabled": False}
+    lines = [l for l in read(ak).splitlines() if l.endswith(" " + ci_marker(app))]
+    meta = json.loads(read(os.path.join(CI_DIR, app + ".json"), "{}") or "{}")
+    if not lines:
+        return {"enabled": False}
+    return {"enabled": True, "fingerprint": meta.get("fingerprint"), "since": meta.get("since"), "last": meta.get("last")}
+
+
+def ci_scan(s):
+    """Xem repo (nhánh deploy) có lockfile / .nvmrc nào để sinh workflow cho đúng."""
+    repo = app_dir(s["name"], "repo.git")
+    res = {"lock": None, "nvmrc": None}
+    if not s.get("build") or not os.path.isdir(repo):
+        return res
+    ref = None
+    for c in ("refs/remotes/origin/" + s["branch"], "refs/remotes/local/" + s["branch"]):
+        if run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", c])[0] == 0:
+            ref = c
+            break
+    if not ref:
+        return res
+    d = s["build"]["dir"].strip("/")
+    has = lambda f: run(["git", "-C", repo, "cat-file", "-e", "%s:%s" % (ref, (d + "/" + f) if d not in ("", ".") else f)])[0] == 0
+    for lock, f in (("pnpm", "pnpm-lock.yaml"), ("npm", "package-lock.json"), ("yarn", "yarn.lock")):
+        if has(f):
+            res["lock"] = lock
+            break
+    for f in (".nvmrc", ".node-version"):
+        if has(f):
+            res["nvmrc"] = ((d + "/") if d not in ("", ".") else "") + f
+            break
+    return res
+
+
+def cmd_ci_key(args):
+    """ci-key <app> on (public key ed25519 qua stdin) | ci-key <app> off"""
+    if len(args) != 2 or args[1] not in ("on", "off"):
+        raise Fail("dùng: ci-key <app> on|off")
+    s = app_spec(args[0])
+    app = s["name"]
+    out = {}
+    if args[1] == "on":
+        pub = " ".join(sys.stdin.read(2000).split()[:2])
+        if not RE_PUBKEY.match(pub):
+            raise Fail("cần public key ssh-ed25519")
+        fp = ci_set_key(app, pub)
+        out = {"fingerprint": fp, "scan": ci_scan(s), "user": os.environ.get("SUDO_USER") or "panel"}
+    else:
+        ci_set_key(app, None)
+    out["ci"] = ci_status(app)
+    return out
+
+
+def ci_set_key(app, pub):
+    """Thay (pub) hoặc gỡ (None) dòng key CI của app trong authorized_keys; các dòng khác giữ nguyên."""
+    ak, uid, gid = panel_ak()
+    with open(ak) as f:   # đọc lỗi thì dừng (không được ghi đè thành file rỗng: dashboard sẽ bị khóa ngoài)
+        lines = f.read().splitlines()
+    keep = [l for l in lines if l.strip() and not l.endswith(" " + ci_marker(app))]
+    if not any(not l.lstrip().startswith("#") and "command=" not in l for l in keep):
+        raise Fail("không thấy key của dashboard trong %s: dừng để tránh khóa ngoài" % ak)
+    meta = os.path.join(CI_DIR, app + ".json")
+    fp = None
+    if pub:
+        if any(pub.split()[1] in l for l in keep):
+            raise Fail("key này đã dùng cho việc khác trong authorized_keys")
+        keep.append(ci_line(app, pub))
+        import base64, hashlib
+        fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(pub.split()[1])).digest()).decode().rstrip("=")
+        os.makedirs(CI_DIR, mode=0o700, exist_ok=True)
+        with open(meta, "w") as f:
+            json.dump({"fingerprint": fp, "since": int(time.time())}, f)
+    elif os.path.exists(meta):
+        os.unlink(meta)
+    tmp = ak + ".vpsctl"
+    with open(tmp, "w") as f:
+        f.write("\n".join(keep) + "\n")
+    os.chown(tmp, uid, gid)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, ak)
+    return fp
+
+
+def _ci_out(msg, code):
+    sys.stdout.write(msg + "\n")
+    sys.stdout.flush()
+    raise SystemExit(code)
+
+
+def cmd_ci(args):
+    """ci <app> "<lệnh gốc>": chỉ được gọi qua key CI (command= trong authorized_keys). Không trả JSON."""
+    import tarfile, io
+    if len(args) != 2 or not RE_APP.match(args[0]):
+        _ci_out("✘ dùng: ci <app> <buildenv|deploy SHA>", 2)
+    try:
+        s = app_spec(args[0])
+    except Fail as e:
+        _ci_out("✘ %s" % e, 2)
+    words = args[1].split()
+    if words == ["buildenv"]:
+        try:
+            files = cmd_app_buildenv([s["name"]])["files"]
+        except Fail as e:
+            _ci_out("✘ %s" % e, 1)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for rp, txt in files.items():
+                b = txt.encode("utf-8")
+                ti = tarfile.TarInfo(rp)
+                ti.size, ti.mode, ti.mtime = len(b), 0o644, int(time.time())
+                tf.addfile(ti, io.BytesIO(b))
+        sys.stdout.buffer.write(buf.getvalue())
+        sys.stdout.flush()
+        raise SystemExit(0)
+    if len(words) != 2 or words[0] != "deploy" or not RE_SHA40.match(words[1]):
+        _ci_out("✘ lệnh không cho phép. Chỉ có: buildenv | deploy <sha 40 ký tự>", 2)
+    sha = words[1]
+    os.makedirs(CI_DIR, mode=0o700, exist_ok=True)
+    up = os.path.join(CI_DIR, s["name"] + ".upload.tar.gz")
+    data = sys.stdin.buffer.read(300 << 20)
+    if s.get("build"):
+        if len(data) < 20:
+            _ci_out("✘ app có bước build: gửi tar.gz bản build qua stdin", 1)
+        with open(up, "wb") as f:
+            f.write(data)
+        os.chmod(up, 0o600)
+    try:
+        jid = cmd_job_start(["app-ci-deploy", s["name"], sha])["job"]
+    except Fail as e:
+        _ci_out("✘ %s" % e, 1)
+    meta = json.loads(read(os.path.join(CI_DIR, s["name"] + ".json"), "{}") or "{}")
+    meta["last"] = {"job": jid, "sha": sha, "time": int(time.time())}
+    with open(os.path.join(CI_DIR, s["name"] + ".json"), "w") as f:
+        json.dump(meta, f)
+    sys.stdout.write("▶ job %s trên VPS (rớt kết nối thì job vẫn chạy tiếp)\n" % jid)
+    sys.stdout.flush()
+    log, _, ex = job_paths(jid)
+    off, t_end = 0, time.monotonic() + 3600
+    while time.monotonic() < t_end:
+        done = os.path.exists(ex) or job_state(jid)[0] == "lost"
+        with open(log, "rb") as f:
+            f.seek(off)
+            chunk = f.read()
+        if chunk:
+            off += len(chunk)
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        if done:
+            break
+        time.sleep(1)
+    st, code = job_state(jid)
+    raise SystemExit(0 if st == "done" else (code or 1))
+
+
+def _ci_deploy_args(p):
+    if len(p) != 2 or not RE_SHA40.match(p[1]):
+        raise Fail("tham số: <app> <sha 40 ký tự>")
+    app_spec(p[0])
+    return p
+
+
+def job_app_ci_deploy(name, sha):
+    s = app_spec(name)
+    up = os.path.join(CI_DIR, name + ".upload.tar.gz")
+    say("▶ Deploy từ GitHub Actions: commit %s" % sha[:10])
+    try:
+        if not DRY:
+            repo = git_fetch(s)
+            if run(["git", "-C", repo, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/" + s["branch"]])[0] != 0:
+                raise Fail("commit %s không nằm trên nhánh %s của repo: không deploy" % (sha[:10], s["branch"]))
+        opt = "copy-static" if s["static"] and not s.get("build") else "-"
+        rel = job_app_prepare(name, sha, opt)
+        if s["static"] and s.get("build"):
+            say("▶ Gắn bản build từ GitHub Actions")
+            if not DRY:
+                with open(up, "rb") as f:
+                    r = install_static(s, rel, f.read())
+                say("  %d file, %s" % (r["files"], fmt_b(r["bytes"])))
+        job_app_activate(name, rel)
+    finally:
+        if os.path.exists(up) and not DRY:
+            os.unlink(up)
+
+
+JOB_KINDS.update({
+    "app-ci-deploy": (_ci_deploy_args, "App {0}: deploy từ GitHub ({1:.7})", False),
+})
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -3301,7 +3545,7 @@ JOB_FUNCS = {
     "app-ssl": job_app_ssl, "app-adopt-cleanup": job_app_adopt_cleanup,
     "monitor-install": job_monitor_install, "monitor-remove": job_monitor_remove,
     "app-db-create": job_app_db_create, "app-backup": job_app_backup, "app-restore": job_app_restore,
-    "backup-all": job_backup_all, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
+    "backup-all": job_backup_all, "app-ci-deploy": job_app_ci_deploy, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
 }
 
 
@@ -3478,6 +3722,8 @@ COMMANDS = {
     "backups": (cmd_backups, "database + bản backup của mọi app"),
     "backup-get": (cmd_backup_get, "backup-get <app> <file>: tải file backup (stdout thô)"),
     "backup-put": (cmd_backup_put, "backup-put <app> <file> <sha256>: nhận file backup qua stdin"),
+    "ci-key": (cmd_ci_key, "ci-key <app> on|off: key GitHub Actions (public key qua stdin)"),
+    "ci": (cmd_ci, "(key CI) ci <app> \"buildenv | deploy <sha>\""),
     "collect": (cmd_collect, "(timer) thu số liệu một phút + cảnh báo"),
     "metrics": (cmd_metrics, "metrics <1h|6h|24h|7d>: chuỗi số liệu"),
     "alerts": (cmd_alerts, "cấu hình + nhật ký cảnh báo"),
