@@ -10,6 +10,7 @@ declare(strict_types=1);
 define('VPSPORTAL', 1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/transport.php';
+require __DIR__ . '/lib/build.php';
 
 if (PHP_SAPI !== 'cli') {
     if (!in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)) {
@@ -31,6 +32,18 @@ function needServer(string $id): array
         fail('không có server ' . $id);
     }
     return $s;
+}
+
+function needApp(string $a): string
+{
+    preg_match('/^[a-z][a-z0-9-]{1,30}$/', $a) || fail('tên app không hợp lệ');
+    return $a;
+}
+
+function needRel(string $r): string
+{
+    preg_match('/^\d{8}-\d{6}-[0-9a-f]{7}$/', $r) || fail('mã release không hợp lệ');
+    return $r;
 }
 
 /* ---------- API đọc (GET ?part=...) ---------- */
@@ -92,6 +105,37 @@ if ($part !== '') {
                 fail('nguồn log không hợp lệ');
             }
             out(vpsctl($s, ['logs', $kind, $name, (string) max(10, min(2000, (int) ($_GET['n'] ?? 200)))], 30));
+
+        case 'apps':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['apps'], 30));
+
+        case 'app':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['app-get', needApp((string) ($_GET['app'] ?? ''))], 30));
+
+        case 'app-logs':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $kind = (string) ($_GET['kind'] ?? '');
+            if (!in_array($kind, ['app', 'access', 'error'], true)) {
+                fail('nguồn log không hợp lệ');
+            }
+            out(vpsctl($s, ['app-logs', needApp((string) ($_GET['app'] ?? '')), $kind, (string) max(10, min(2000, (int) ($_GET['n'] ?? 300)))], 30));
+
+        case 'app-scan':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $u = (string) ($_GET['unit'] ?? '');
+            if (!preg_match(RE_ARG, $u)) {
+                fail('unit không hợp lệ');
+            }
+            out(vpsctl($s, ['app-scan', $u], 60));
+
+        case 'ljob':
+            $j = (string) ($_GET['job'] ?? '');
+            if (!preg_match(RE_LJOB, $j)) {
+                fail('mã job không hợp lệ');
+            }
+            out(ljobStatus($j, max(0, (int) ($_GET['off'] ?? 0))));
 
         default:
             fail('bad request', 400);
@@ -166,6 +210,80 @@ if ($act !== '') {
             $r = vpsctl($s, array_merge(['job-start', $kind], $params), 30);
             out($r['ok'] ? ['ok' => true, 'job' => $r['job'], 'title' => $r['title']] : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
 
+        case 'app-save':
+            $s = needServer((string) ($in['id'] ?? ''));
+            if (!is_array($in['spec'] ?? null)) {
+                fail('thiếu khai báo app');
+            }
+            $r = vpsctl($s, ['app-save'], 30, json_encode($in['spec'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            out($r['ok'] ? ['ok' => true, 'spec' => $r['spec'], 'out' => ($r['created'] ? 'Đã tạo app ' : 'Đã lưu app ') . $r['spec']['name']]
+                : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+
+        case 'app-power':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $action = (string) ($in['action'] ?? '');
+            if (!in_array($action, ['start', 'stop'], true)) {
+                fail('thao tác không hợp lệ');
+            }
+            $r = vpsctl($s, ['app-power', needApp((string) ($in['app'] ?? '')), $action], 90);
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
+        case 'app-build':
+            // build frontend ở máy này: lấy khai báo + file env công khai từ VPS, chạy bin/build-local.sh nền
+            $s = needServer((string) ($in['id'] ?? ''));
+            $app = needApp((string) ($in['app'] ?? ''));
+            $rel = needRel((string) ($in['rel'] ?? ''));
+            $g = vpsctl($s, ['app-get', $app], 30);
+            if (!$g['ok']) {
+                fail($g['error'] ?? 'lỗi');
+            }
+            $spec = $g['spec'];
+            $relInfo = null;
+            foreach ($g['releases'] as $r) {
+                if ($r['id'] === $rel) {
+                    $relInfo = $r;
+                }
+            }
+            if (!$spec['build'] || !$spec['repo'] || !$relInfo || !preg_match('/^[0-9a-f]{40}$/', (string) ($relInfo['sha'] ?? ''))) {
+                fail('app không build ở local, hoặc release không có');
+            }
+            $env = vpsctl($s, ['app-buildenv', $app], 30);
+            if (!$env['ok']) {
+                fail($env['error'] ?? 'lỗi');
+            }
+            $work = buildWork($s['id'], $app);
+            $ed = "$work/env";
+            if (is_dir($ed)) {
+                runArgv(['rm', '-rf', '--', $ed], 20);
+            }
+            foreach ($env['files'] as $rp => $txt) {
+                if (!preg_match('#^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._@/-]{1,200}$#', (string) $rp)) {
+                    fail('đường dẫn env không hợp lệ');
+                }
+                @mkdir(dirname("$ed/$rp"), 0700, true);
+                file_put_contents("$ed/$rp", (string) $txt);
+            }
+            $b = $spec['build'];
+            $r = startLocalBuild("$app @ " . substr($relInfo['sha'], 0, 10), [
+                $work, $spec['repo'], $relInfo['sha'], $b['dir'], $b['cmd'], $b['out'], artifactPath($s['id'], $app, $rel),
+            ]);
+            out($r['ok'] ? ['ok' => true, 'ljob' => $r['job'], 'title' => "Build $app ở máy local"] : ['ok' => false, 'out' => $r['error']]);
+
+        case 'app-upload':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $app = needApp((string) ($in['app'] ?? ''));
+            $rel = needRel((string) ($in['rel'] ?? ''));
+            $f = artifactPath($s['id'], $app, $rel);
+            if (!is_file($f)) {
+                fail('chưa có bản build ' . $rel . ' ở máy local');
+            }
+            $r = vpsctl($s, ['app-upload', $app, $rel], 300, (string) file_get_contents($f));
+            if ($r['ok']) {
+                @unlink($f);
+            }
+            out($r['ok'] ? ['ok' => true, 'out' => 'Đã tải lên ' . $r['files'] . ' file (' . round($r['bytes'] / 1048576, 1) . ' MB)']
+                : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+
         case 'hostkey-forget':
             $s = needServer((string) ($in['id'] ?? ''));
             sshClose($s);
@@ -216,6 +334,7 @@ if ($act !== '') {
   <section class="card wide" id="c-head"></section>
   <div class="segs subtabs wide" id="subtabs" role="tablist">
     <button type="button" class="seg on" data-sub="overview">Tổng quan</button>
+    <button type="button" class="seg" data-sub="apps">App</button>
     <button type="button" class="seg" data-sub="install">Cài đặt</button>
     <button type="button" class="seg" data-sub="inventory">Kiểm kê</button>
     <button type="button" class="seg" data-sub="jobs">Job</button>
@@ -226,6 +345,9 @@ if ($act !== '') {
     <section class="card" id="c-security"><h2>Bảo mật &amp; cấu hình</h2><div class="muted">đang tải…</div></section>
     <section class="card" id="c-versions"><h2>Phần mềm đã cài</h2><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="apps" hidden>
+    <section class="card wide" id="c-apps"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="install" hidden>
     <section class="card" id="c-i-php"></section>

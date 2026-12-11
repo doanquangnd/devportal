@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -883,6 +883,11 @@ def cmd_job_start(args):
     kind = args[0]
     check, title, apt = JOB_KINDS[kind]
     params = check(list(args[1:]))
+    if kind.startswith("app-"):
+        for j in running_jobs():
+            m = json.loads(read(job_paths(j)[1], "{}"))
+            if m.get("kind", "").startswith("app-") and (m.get("params") or [None])[0] == params[0]:
+                raise Fail("app %s đang có job chạy (%s): đợi xong" % (params[0], j))
     if apt:
         busy = [j for j in running_jobs() if JOB_KINDS.get(json.loads(read(job_paths(j)[1], "{}")).get("kind", ""), (0, 0, False))[2]]
         if busy:
@@ -1318,12 +1323,898 @@ def job_ssh_harden():
     say("ℹ Hãy mở một kết nối SSH MỚI bằng key để xác nhận trước khi đóng phiên cũ.")
 
 
+# ================================================================ APP (giai đoạn 2)
+#
+# Khai báo:   /var/lib/vpsctl/apps/<app>.json        (spec, do dashboard gửi qua stdin, vpsctl kiểm tra)
+# Trạng thái: /var/lib/vpsctl/apps/<app>.state.json  (release đang chạy, cổng, lịch sử)
+# Thư mục:    /srv/apps/<app>/{repo.git, releases/<rel>, shared/, current -> releases/<rel>, run/<rel>.env}
+# Unit:       app-<app>@<rel>.service (mẫu), Slice=app-<app>.slice → RAM/CPU theo app đọc từ cgroup
+# Deploy không gián đoạn: bản mới chạy ở cổng còn lại của cặp cổng, health OK mới đổi nginx, bản cũ dừng sau 30s.
+
+APPS_DIR = STATE_DIR + "/apps"
+KEYS_DIR = STATE_DIR + "/keys"
+APPS_ROOT = os.environ.get("VPSCTL_APPS_ROOT", "/srv/apps")
+ACME_ROOT = "/var/www/letsencrypt"
+UV_PY_DIR = "/opt/uv/python"
+NGX_AV, NGX_EN = "/etc/nginx/sites-available", "/etc/nginx/sites-enabled"
+PORT_FIRST = 8100
+# fingerprint host key ed25519 GitHub công bố (docs.github.com: githubs-ssh-key-fingerprints)
+GITHUB_ED25519 = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+
+RE_APP = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+RE_REL = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{7}$")
+RE_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+RE_DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+RE_REPO = re.compile(r"^(git@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+\.git|https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+?(\.git)?)$")
+RE_GITREF = re.compile(r"^(?!.*\.\.)(?!/)[A-Za-z0-9._/-]{1,100}$")
+RE_REL_PATH = re.compile(r"^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._@/-]{1,200}$")
+RE_LOC = re.compile(r"^(= )?/[A-Za-z0-9._/-]{0,100}$")
+RE_CMD = re.compile(r"^[A-Za-z0-9 ._/=:,@+${}-]{1,300}$")
+
+
+def _v(cond, msg):
+    if not cond:
+        raise Fail("khai báo app: " + msg)
+
+
+def app_validate(d, old=None):
+    """Kiểm tra spec từ dashboard. Chỉ giữ các khóa biết trước; giá trị qua regex."""
+    _v(isinstance(d, dict), "phải là object JSON")
+    s = {}
+    s["name"] = d.get("name", "")
+    _v(RE_APP.match(s["name"] or ""), "name: chữ thường/số/-, 2–31 ký tự, bắt đầu bằng chữ")
+    s["user"] = d.get("user") or ("app-" + s["name"])[:32]
+    _v(RE_USER.match(s["user"]) and s["user"] not in ("root", "panel", "www-data", "nobody", "mysql", "postgres", "redis"),
+       "user không hợp lệ")
+    s["domain"] = (d.get("domain") or "").lower()
+    _v(RE_DOMAIN.match(s["domain"]), "domain không hợp lệ")
+    s["aliases"] = [a.lower() for a in d.get("aliases") or []]
+    _v(len(s["aliases"]) <= 5 and all(RE_DOMAIN.match(a) for a in s["aliases"]), "aliases không hợp lệ")
+    s["repo"] = d.get("repo") or None
+    _v(s["repo"] is None or RE_REPO.match(s["repo"]), "repo: dạng git@host:owner/repo.git hoặc https://host/owner/repo")
+    s["branch"] = d.get("branch") or "main"
+    _v(RE_GITREF.match(s["branch"]), "branch không hợp lệ")
+    s["static"] = d.get("static") or None
+    _v(s["static"] is None or RE_REL_PATH.match(s["static"]), "static: đường dẫn tương đối trong repo (vd frontend/dist)")
+    s["spa"] = bool(d.get("spa", True))
+    s["proxy"] = list(d.get("proxy") or [])
+    _v(len(s["proxy"]) <= 10 and all(isinstance(x, str) and RE_LOC.match(x) for x in s["proxy"]), "proxy: danh sách location (vd /api/ hoặc = /health)")
+    s["health"] = d.get("health") or "/"
+    _v(RE_LOC.match(s["health"]) and not s["health"].startswith("="), "health: đường dẫn bắt đầu bằng /")
+    s["max_body"] = d.get("max_body") or "16m"
+    _v(re.match(r"^\d{1,4}[km]$", s["max_body"]), "max_body: vd 32m")
+    s["memory_max"] = d.get("memory_max") or None
+    _v(s["memory_max"] is None or re.match(r"^\d{2,5}M$", s["memory_max"]), "memory_max: vd 400M")
+    s["keep"] = int(d.get("keep") or 3)
+    _v(1 <= s["keep"] <= 10, "keep: 1–10")
+    s["shared"] = list(d.get("shared") or [])
+    _v(len(s["shared"]) <= 40 and all(isinstance(x, str) and RE_REL_PATH.match(x) for x in s["shared"]), "shared: đường dẫn tương đối")
+    py = d.get("python")
+    if py:
+        _v(isinstance(py, dict), "python phải là object")
+        p = {"dir": py.get("dir") or ".", "version": str(py.get("version") or "3.11"),
+             "requirements": list(py.get("requirements") or []), "cmd": py.get("cmd") or "",
+             "pythonpath": py.get("pythonpath") or None, "env_file": py.get("env_file") or None}
+        _v(p["dir"] == "." or RE_REL_PATH.match(p["dir"]), "python.dir")
+        _v(re.match(r"^3\.\d{1,2}$", p["version"]), "python.version: vd 3.11")
+        _v(all(isinstance(x, str) and RE_REL_PATH.match(x) for x in p["requirements"]), "python.requirements")
+        _v(RE_CMD.match(p["cmd"]) and "${PORT}" in p["cmd"], "python.cmd: tham số cho python, phải có ${PORT} (vd scripts/run.py --port ${PORT})")
+        _v(p["pythonpath"] is None or RE_REL_PATH.match(p["pythonpath"]), "python.pythonpath")
+        _v(p["env_file"] is None or (RE_REL_PATH.match(p["env_file"]) and p["env_file"] in s["shared"]),
+           "python.env_file phải nằm trong shared (để không mất khi deploy)")
+        s["python"] = p
+        _v(s["proxy"] or not s["static"], "app có cả static và python: khai báo proxy (location chuyển vào python)")
+        if not s["static"] and not s["proxy"]:
+            s["proxy"] = ["/"]
+    else:
+        s["python"] = None
+        _v(s["static"], "app phải có static hoặc python")
+        _v(not s["proxy"], "proxy chỉ dùng khi có python")
+    b = d.get("build")
+    if b:
+        _v(isinstance(b, dict), "build phải là object")
+        bb = {"where": "local", "dir": b.get("dir") or ".", "cmd": b.get("cmd") or "", "out": b.get("out") or s["static"],
+              "env_files": list(b.get("env_files") or [])}
+        _v(bb["dir"] == "." or RE_REL_PATH.match(bb["dir"]), "build.dir")
+        _v(RE_CMD.match(bb["cmd"]), "build.cmd (vd pnpm run build)")
+        _v(bb["out"] and bb["out"] == s["static"], "build.out phải trùng static")
+        _v(all(x in s["shared"] for x in bb["env_files"]), "build.env_files phải nằm trong shared")
+        s["build"] = bb
+    else:
+        s["build"] = None
+    a = d.get("adopt")
+    if a:
+        _v(isinstance(a, dict), "adopt phải là object")
+        aa = {"from": a.get("from") or None, "unit": a.get("unit") or None, "vhost": a.get("vhost") or None}
+        _v(aa["from"] is None or re.match(r"^/(home|srv|var/www|opt)/[A-Za-z0-9._/-]{1,200}$", aa["from"]) and ".." not in aa["from"], "adopt.from")
+        _v(aa["unit"] is None or RE_UNIT.match(aa["unit"]), "adopt.unit")
+        _v(aa["vhost"] is None or re.match(r"^/etc/nginx/(sites-available|sites-enabled|conf\.d)/[A-Za-z0-9._-]{1,120}$", aa["vhost"]), "adopt.vhost")
+        s["adopt"] = aa
+    else:
+        s["adopt"] = None
+    # cặp cổng: giữ nguyên khi sửa; app mới lấy cặp trống tiếp theo
+    if old and old.get("ports"):
+        s["ports"] = old["ports"]
+    else:
+        used = set()
+        for f in glob.glob(APPS_DIR + "/*.json"):
+            if not f.endswith(".state.json"):
+                used.update(json.loads(read(f, "{}")).get("ports") or [])
+        p0 = PORT_FIRST
+        while p0 in used or p0 + 1 in used:
+            p0 += 2
+        s["ports"] = [p0, p0 + 1]
+    return s
+
+
+def app_spec(name):
+    if not RE_APP.match(name or ""):
+        raise Fail("tên app không hợp lệ")
+    f = APPS_DIR + "/" + name + ".json"
+    if not os.path.isfile(f):
+        raise Fail("không có app " + name)
+    return json.loads(read(f))
+
+
+def app_state(name):
+    return json.loads(read(APPS_DIR + "/" + name + ".state.json", "{}") or "{}")
+
+
+def app_state_put(name, st):
+    os.makedirs(APPS_DIR, mode=0o700, exist_ok=True)
+    tmp = APPS_DIR + "/." + name + ".state.tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, APPS_DIR + "/" + name + ".state.json")
+
+
+def app_dir(name, *sub):
+    return os.path.join(APPS_ROOT, name, *sub)
+
+
+def app_unit(name, rel):
+    return "app-%s@%s.service" % (name, rel)
+
+
+def app_releases(name):
+    res = []
+    for d in sorted(glob.glob(app_dir(name, "releases", "*")), reverse=True):
+        rel = os.path.basename(d)
+        if RE_REL.match(rel):
+            m = json.loads(read(d + "/.vpsportal-release.json", "{}") or "{}")
+            m["id"] = rel
+            res.append(m)
+    return res
+
+
+def http_code(url, host=None, timeout=15):
+    if DRY:
+        return "200"
+    argv = ["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", str(timeout)]
+    if host:
+        port = "443" if url.startswith("https") else "80"
+        argv += ["--resolve", "%s:%s:127.0.0.1" % (host, port)]
+    code, out = run(argv + [url], timeout=timeout + 5)
+    return out.strip() or "000"
+
+
+def has_cert(domain):
+    return os.path.isfile("/etc/letsencrypt/live/%s/fullchain.pem" % domain)
+
+
+def site_probe(s):
+    """Mã HTTP các đường dẫn chính của app, gọi thẳng nginx local."""
+    scheme = "https" if has_cert(s["domain"]) else "http"
+    paths = ["/"]
+    if s["python"] and s["health"] not in paths:
+        paths.append(s["health"])
+    return {p: http_code("%s://%s%s" % (scheme, s["domain"], p), s["domain"]) for p in paths}
+
+
+def _bad(code):
+    return code == "000" or code.startswith("5")
+
+
+def nginx_http2_on():
+    m = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", run(["nginx", "-v"], merge=True)[1])
+    return bool(m) and tuple(map(int, m.groups())) >= (1, 25, 1)
+
+
+def render_vhost(s, rel, port):
+    n = s["name"]
+    names = " ".join([s["domain"]] + s["aliases"])
+    up = "vpsapp_" + n.replace("-", "_")
+    ssl = has_cert(s["domain"])
+    rroot = app_dir(n, "releases", rel)
+    L = ["# Quản lý bởi VPS Portal (app %s, release %s). File sinh tự động: sửa tay sẽ bị ghi đè." % (n, rel)]
+    if s["python"]:
+        L += ["upstream %s {" % up, "    server 127.0.0.1:%d;" % port, "    keepalive 8;", "}", ""]
+    acme = ["    location ^~ /.well-known/acme-challenge/ {", "        root %s;" % ACME_ROOT,
+            "        default_type text/plain;", "    }"]
+    body = []
+    body += ["    add_header X-Frame-Options \"SAMEORIGIN\" always;",
+             "    add_header X-Content-Type-Options \"nosniff\" always;",
+             "    add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;"]
+    if ssl:
+        body += ["    add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"]
+    body += ["", "    client_max_body_size %s;" % s["max_body"],
+             "    access_log /var/log/nginx/app-%s.access.log;" % n,
+             "    error_log /var/log/nginx/app-%s.error.log warn;" % n, ""]
+    if s["static"]:
+        body += ["    root %s/%s;" % (rroot, s["static"]), "    index index.html;", ""]
+    for loc in s["proxy"]:
+        body += ["    location %s {" % loc, "        proxy_pass http://%s;" % up,
+                 "        proxy_http_version 1.1;", "        proxy_set_header Connection \"\";",
+                 "        proxy_set_header Host $host;", "        proxy_set_header X-Real-IP $remote_addr;",
+                 "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+                 "        proxy_set_header X-Forwarded-Proto $scheme;", "        proxy_read_timeout 300s;", "    }", ""]
+    if s["static"] and "/" not in s["proxy"]:
+        body += ["    location / {", "        try_files $uri $uri/ %s;" % ("/index.html" if s["spa"] else "=404"), "    }", ""]
+        if os.path.isfile("%s/%s/403.html" % (rroot, s["static"])):
+            body += ["    error_page 403 /403.html;", "    location = /403.html {", "        internal;", "    }", ""]
+    body += ["    location ~ /\\.(?!well-known/) {", "        deny all;", "        access_log off;", "        log_not_found off;", "    }"]
+    L += ["server {", "    listen 80;", "    listen [::]:80;", "    server_name %s;" % names] + acme
+    if ssl:
+        L += ["    location / {", "        return 301 https://$host$request_uri;", "    }", "}", "",
+              "server {", "    listen 443 ssl;", "    listen [::]:443 ssl;"]
+        L += ["    http2 on;"] if nginx_http2_on() else []
+        L += ["    server_name %s;" % names,
+              "    ssl_certificate     /etc/letsencrypt/live/%s/fullchain.pem;" % s["domain"],
+              "    ssl_certificate_key /etc/letsencrypt/live/%s/privkey.pem;" % s["domain"], ""] + acme + [""]
+    else:
+        L += [""]
+    L += body + ["}", ""]
+    return "\n".join(L)
+
+
+def render_unit(s):
+    n, p = s["name"], s["python"]
+    rel = app_dir(n, "releases", "%i")
+    wd = rel if p["dir"] == "." else rel + "/" + p["dir"]
+    L = ["# Quản lý bởi VPS Portal (app %s). Instance = release." % n,
+         "[Unit]", "Description=App %s (release %%i)" % n,
+         "After=network.target mysql.service postgresql.service redis-server.service", "",
+         "[Service]", "Type=simple", "User=%s" % s["user"], "Group=%s" % s["user"], "Slice=app-%s.slice" % n,
+         "WorkingDirectory=%s" % wd, "EnvironmentFile=%s/%%i.env" % app_dir(n, "run")]
+    if p["env_file"]:
+        L.append("EnvironmentFile=%s" % app_dir(n, "shared", p["env_file"]))
+    if p["pythonpath"]:
+        L.append("Environment=PYTHONPATH=%s/%s" % (wd, p["pythonpath"]))
+    L += ["Environment=PYTHONUNBUFFERED=1",
+          "ExecStart=%s/.venv/bin/python %s" % (wd, p["cmd"]),
+          "Restart=on-failure", "RestartSec=5", "TimeoutStopSec=30",
+          "NoNewPrivileges=true", "PrivateTmp=true", "ProtectSystem=full"]
+    if s["memory_max"]:
+        L.append("MemoryMax=%s" % s["memory_max"])
+    L += ["", "[Install]", "WantedBy=multi-user.target", ""]
+    return "\n".join(L)
+
+
+def git_env(name):
+    key = KEYS_DIR + "/" + name
+    return {"GIT_SSH_COMMAND": "ssh -i %s -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "
+                               "-o UserKnownHostsFile=%s/known_hosts -F /dev/null" % (key, KEYS_DIR),
+            "GIT_TERMINAL_PROMPT": "0"}
+
+
+def as_user(user, argv, env=None, cwd=None, check=True):
+    """Chạy lệnh bằng user của app (runuser, môi trường tối thiểu)."""
+    e = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + (env or {}).pop("HOME", "/tmp")]
+    e += ["%s=%s" % kv for kv in (env or {}).items()]
+    return sh(["runuser", "-u", user, "--"] + e + argv, cwd=cwd, check=check)
+
+
+def chown_tree(path, user):
+    sh(["chown", "-hR", "%s:%s" % (user, user), path])
+
+
+# ----- lệnh đọc (đồng bộ)
+
+def unit_mem(unit):
+    v = unit_prop(unit, "MemoryCurrent").get("MemoryCurrent", "")
+    return int(v) if v.isdigit() else None
+
+
+def app_summary(s):
+    st = app_state(s["name"])
+    rel = st.get("active")
+    res = {"name": s["name"], "domain": s["domain"], "repo": s["repo"], "branch": s["branch"],
+           "type": "+".join(x for x in ("static" if s["static"] else "", "python" if s["python"] else "") if x),
+           "active": rel, "port": st.get("port"), "adopted": st.get("adopted"), "ssl": has_cert(s["domain"]),
+           "release": None, "state": None, "memory": None}
+    if rel:
+        m = json.loads(read(app_dir(s["name"], "releases", rel, ".vpsportal-release.json"), "{}") or "{}")
+        res["release"] = {"id": rel, "sha": m.get("sha"), "subject": m.get("subject"), "time": m.get("time")}
+        if s["python"]:
+            p = unit_prop(app_unit(s["name"], rel), "ActiveState", "SubState", "NRestarts")
+            res["state"] = p.get("ActiveState")
+            res["restarts"] = p.get("NRestarts")
+            res["memory"] = unit_mem("app-%s.slice" % s["name"])
+        else:
+            res["state"] = "static"
+    return res
+
+
+def cmd_apps(args):
+    res = []
+    for f in sorted(glob.glob(APPS_DIR + "/*.json")):
+        if f.endswith(".state.json"):
+            continue
+        res.append(app_summary(json.loads(read(f))))
+    return {"apps": res}
+
+
+def cmd_app_get(args):
+    if len(args) != 1:
+        raise Fail("dùng: app-get <app>")
+    s = app_spec(args[0])
+    pub = read(KEYS_DIR + "/" + s["name"] + ".pub").strip() or None
+    return {"spec": s, "summary": app_summary(s), "state": app_state(s["name"]), "releases": app_releases(s["name"]),
+            "deploy_key": pub, "vhost": NGX_AV + "/vpsportal-" + s["name"] + ".conf"}
+
+
+def cmd_app_save(args):
+    """app-save: đọc spec JSON từ stdin. Chỉ ghi khai báo, không đụng hệ thống."""
+    try:
+        d = json.loads(sys.stdin.read(200000) or "null")
+    except ValueError as e:
+        raise Fail("JSON lỗi: %s" % e)
+    name = d.get("name", "") if isinstance(d, dict) else ""
+    f = APPS_DIR + "/" + name + ".json"
+    old = json.loads(read(f)) if RE_APP.match(name or "") and os.path.isfile(f) else None
+    s = app_validate(d, old)
+    mine = {s["domain"]} | set(s["aliases"])
+    for g in glob.glob(APPS_DIR + "/*.json"):   # không trùng domain với app khác
+        if g != f and not g.endswith(".state.json"):
+            o = json.loads(read(g, "{}"))
+            if mine & ({o.get("domain")} | set(o.get("aliases") or [])):
+                raise Fail("domain đã dùng cho app " + o.get("name", "?"))
+    os.makedirs(APPS_DIR, mode=0o700, exist_ok=True)
+    tmp = f + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(s, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, f)
+    return {"spec": s, "created": old is None}
+
+
+def cmd_app_buildenv(args):
+    """File env dùng khi build frontend (biến VITE_* sẽ nằm công khai trong JS, không phải bí mật)."""
+    s = app_spec(args[0] if args else "")
+    if not s["build"]:
+        return {"files": {}}
+    files = {}
+    for rp in s["build"]["env_files"]:
+        p = app_dir(s["name"], "shared", rp)
+        if os.path.isfile(p):
+            txt = read(p)
+            for line in txt.splitlines():
+                k = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+                if k and not k.group(1).startswith("VITE_") and RE_SECRETY.search(k.group(1)):
+                    raise Fail("%s có biến giống bí mật (%s): không gửi ra ngoài VPS" % (rp, k.group(1)))
+            files[rp] = txt
+    return {"files": files}
+
+
+def cmd_app_upload(args):
+    """app-upload <app> <rel>: nhận tar.gz (stdin) của thư mục build, giải nén vào releases/<rel>/<static>."""
+    import tarfile, io
+    if len(args) != 2 or not RE_REL.match(args[1]):
+        raise Fail("dùng: app-upload <app> <release>")
+    s = app_spec(args[0])
+    rel = args[1]
+    rdir = app_dir(s["name"], "releases", rel)
+    if not s["static"] or not os.path.isdir(rdir):
+        raise Fail("release không tồn tại hoặc app không có static")
+    if app_state(s["name"]).get("active") == rel:
+        raise Fail("không ghi đè release đang chạy")
+    data = sys.stdin.buffer.read(300 << 20)
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    except tarfile.TarError as e:
+        raise Fail("tar lỗi: %s" % e)
+    members, total = [], 0
+    for m in tf.getmembers():
+        nm = os.path.normpath(m.name)
+        if nm == ".":
+            continue
+        if nm.startswith("/") or nm.startswith("..") or not (m.isfile() or m.isdir()):
+            raise Fail("tar có mục không cho phép: " + m.name[:120])
+        total += m.size
+        members.append((nm, m))
+    if total > 500 << 20 or not members:
+        raise Fail("tar rỗng hoặc quá lớn")
+    dest = os.path.join(rdir, s["static"])
+    tmp = dest + ".upload"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp, mode=0o755)
+    for nm, m in members:
+        p = os.path.join(tmp, nm)
+        if m.isdir():
+            os.makedirs(p, mode=0o755, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(p), mode=0o755, exist_ok=True)
+            with tf.extractfile(m) as src, open(p, "wb") as out:
+                shutil.copyfileobj(src, out)
+            os.chmod(p, 0o644)
+    if not os.path.isfile(os.path.join(tmp, "index.html")):
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise Fail("thiếu index.html trong bản build")
+    if os.path.lexists(dest):
+        shutil.rmtree(dest) if os.path.isdir(dest) and not os.path.islink(dest) else os.unlink(dest)
+    os.replace(tmp, dest)
+    run(["chown", "-R", "%s:%s" % (s["user"], s["user"]), dest])
+    mf = os.path.join(rdir, ".vpsportal-release.json")
+    m = json.loads(read(mf, "{}") or "{}")
+    m["static"] = "uploaded"
+    m["static_files"] = len([1 for nm, x in members if x.isfile()])
+    with open(mf, "w") as f:
+        json.dump(m, f, ensure_ascii=False)
+    return {"files": m["static_files"], "bytes": total}
+
+
+def cmd_app_logs(args):
+    """app-logs <app> <app|access|error> [n]"""
+    if len(args) < 2 or args[1] not in ("app", "access", "error"):
+        raise Fail("dùng: app-logs <app> <app|access|error> [n]")
+    s = app_spec(args[0])
+    n = max(10, min(2000, int(args[2]) if len(args) > 2 and args[2].isdigit() else 200))
+    if args[1] == "app":
+        units = ["app-%s@*" % s["name"]] + ([s["adopt"]["unit"]] if s.get("adopt") and s["adopt"].get("unit") else [])
+        argv = ["journalctl", "--no-pager", "-o", "short-iso", "-n", str(n)]
+        for u in units:
+            argv += ["-u", u]
+        return {"text": run(argv, timeout=20, merge=True)[1]}
+    return {"text": tail_file("/var/log/nginx/app-%s.%s.log" % (s["name"], args[1]), n)}
+
+
+def cmd_app_power(args):
+    """app-power <app> <start|stop>: bật/tắt tiến trình python của release đang chạy (nginx giữ nguyên)."""
+    if len(args) != 2 or args[1] not in ("start", "stop"):
+        raise Fail("dùng: app-power <app> <start|stop>")
+    s = app_spec(args[0])
+    rel = app_state(s["name"]).get("active")
+    if not s["python"] or not rel:
+        raise Fail("app chưa có tiến trình để bật/tắt")
+    u = app_unit(s["name"], rel)
+    run(["systemctl", args[1], u], timeout=60, check=True)
+    run(["systemctl", "enable" if args[1] == "start" else "disable", u], timeout=30)
+    p = unit_prop(u, "ActiveState", "SubState")
+    return {"out": "✔ %s %s → %s (%s)" % (args[1], u, p.get("ActiveState"), p.get("SubState"))}
+
+
+# ----- job
+
+def _app_rel(p):
+    if len(p) != 2 or not RE_REL.match(p[1]):
+        raise Fail("tham số: <app> <release>")
+    app_spec(p[0])
+    return p
+
+
+def _app_only(p):
+    if len(p) != 1:
+        raise Fail("tham số: <app>")
+    app_spec(p[0])
+    return p
+
+
+def _app_prepare_args(p):
+    if not 1 <= len(p) <= 3:
+        raise Fail("tham số: <app> [ref] [copy-static]")
+    app_spec(p[0])
+    if len(p) > 1 and p[1] != "-" and not RE_GITREF.match(p[1]):
+        raise Fail("ref không hợp lệ")
+    if len(p) > 2 and p[2] not in ("copy-static", "-"):
+        raise Fail("tùy chọn: copy-static")
+    return p
+
+
+def ensure_user(user, home):
+    code, _ = run(["id", "-u", user])
+    if code == 0:
+        say("  user %s đã có" % user)
+        return
+    sh(["useradd", "--system", "--user-group", "--home-dir", home, "--no-create-home", "--shell", "/usr/sbin/nologin", user])
+
+
+def job_app_init(name):
+    s = app_spec(name)
+    root = app_dir(name)
+    say("▶ 1. User + thư mục")
+    ensure_user(s["user"], root)
+    for d, mode in ((root, 0o755), (root + "/releases", 0o755), (root + "/shared", 0o750), (root + "/run", 0o755),
+                    (root + "/.cache", 0o700), (ACME_ROOT, 0o755)):
+        say("▸ mkdir %s" % d)
+        if not DRY:
+            os.makedirs(d, mode=mode, exist_ok=True)
+            os.chmod(d, mode)
+    for d in (root + "/shared", root + "/.cache"):
+        sh(["chown", "%s:%s" % (s["user"], s["user"]), d])
+    say("▶ 2. Deploy key (chỉ đọc repo; dán vào GitHub → Settings → Deploy keys)")
+    key = KEYS_DIR + "/" + name
+    if not os.path.exists(key):
+        if not DRY:
+            os.makedirs(KEYS_DIR, mode=0o700, exist_ok=True)
+        sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vpsportal-%s@%s" % (name, socket.gethostname()), "-f", key])
+    say("  " + (read(key + ".pub").strip() or "(dry-run)"))
+    if s["repo"] and s["repo"].startswith("git@github.com:"):
+        kh = KEYS_DIR + "/known_hosts"
+        if "github.com" not in read(kh):
+            code, out = run(["ssh-keyscan", "-t", "ed25519", "github.com"], timeout=20)
+            line = next((l for l in out.splitlines() if l.startswith("github.com ssh-ed25519 ")), "")
+            if not DRY:
+                import base64, hashlib
+                fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(line.split()[2])).digest()).decode().rstrip("=") if line else ""
+                if fp != GITHUB_ED25519:
+                    raise Fail("host key github.com không khớp fingerprint công bố (%s)" % (fp or "không lấy được"))
+                with open(kh, "a") as f:
+                    f.write(line + "\n")
+            say("✔ host key github.com khớp " + GITHUB_ED25519)
+    say("▶ 3. Dữ liệu dùng chung (shared/)")
+    src = (s.get("adopt") or {}).get("from")
+    for rp in s["shared"]:
+        dst = app_dir(name, "shared", rp)
+        if os.path.lexists(dst):
+            say("  có sẵn: " + rp)
+            continue
+        if src and os.path.isfile(os.path.join(src, rp)):
+            say("▸ chép %s/%s → shared/" % (src, rp))
+            if not DRY:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(os.path.join(src, rp), dst)
+        else:
+            say("▸ tạo rỗng shared/" + rp + ("  ⚠ cần điền nội dung" if ".env" in rp else ""))
+            if not DRY:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                open(dst, "a").close()
+    if not DRY:
+        chown_tree(root + "/shared", s["user"])
+        for rp in s["shared"]:
+            if ".env" in os.path.basename(rp):
+                os.chmod(app_dir(name, "shared", rp), 0o600)
+    if s["python"]:
+        say("▶ 4. Python %s (uv, dùng chung cho mọi app)" % s["python"]["version"])
+        if not os.path.exists("/usr/local/bin/uv") and not DRY:
+            raise Fail("chưa có uv: chạy job Cài uv trước")
+        sh(["/usr/local/bin/uv", "python", "install", s["python"]["version"]], env={"UV_PYTHON_INSTALL_DIR": UV_PY_DIR})
+        if not DRY:
+            sh(["chmod", "-R", "a+rX", UV_PY_DIR])
+    say("Xong khởi tạo. Bước tiếp: dán deploy key vào repo (nếu repo riêng tư), rồi Deploy.")
+
+
+def git_fetch(s):
+    name = s["name"]
+    repo = app_dir(name, "repo.git")
+    if not os.path.isdir(repo):
+        sh(["git", "init", "-q", "--bare", repo])
+        if s["repo"]:
+            sh(["git", "-C", repo, "remote", "add", "origin", s["repo"]])
+    elif s["repo"]:
+        sh(["git", "-C", repo, "remote", "set-url", "origin", s["repo"]], check=False)
+    ok = False
+    if s["repo"]:
+        code = sh(["git", "-C", repo, "fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
+                  env=git_env(name), check=False)
+        ok = code == 0
+        if not ok:
+            say("⚠ không fetch được từ %s (deploy key chưa được thêm vào repo?)" % s["repo"])
+    src = (s.get("adopt") or {}).get("from")
+    if src and os.path.isdir(os.path.join(src, ".git")):
+        say("▸ lấy thêm commit từ bản cũ trên máy: " + src)
+        sh(["git", "-C", repo, "-c", "safe.directory=*", "fetch", "--prune", src, "+refs/heads/*:refs/remotes/local/*", "+HEAD:refs/remotes/local/HEAD"],
+           env={"GIT_TERMINAL_PROMPT": "0"}, check=not ok)
+        ok = True
+    if not ok:
+        raise Fail("không lấy được mã nguồn")
+    return repo
+
+
+def git_resolve(repo, ref, branch):
+    cands = [ref] if ref else []
+    for r in ([ref] if ref else []) + [branch]:
+        cands += ["refs/remotes/origin/" + r, "refs/remotes/local/" + r]
+    for c in cands:
+        if DRY:
+            return "0123456789abcdef0123456789abcdef01234567"
+        code, out = run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", c + "^{commit}"])
+        if code == 0 and out.strip():
+            return out.strip()
+    raise Fail("không tìm thấy ref %s" % (ref or branch))
+
+
+def job_app_prepare(name, ref="-", opt="-"):
+    s = app_spec(name)
+    ref = None if ref == "-" else ref
+    if not os.path.isdir(app_dir(name, "releases")) and not DRY:
+        raise Fail("app chưa khởi tạo: chạy Khởi tạo trước")
+    say("▶ 1. Lấy mã nguồn")
+    repo = git_fetch(s)
+    sha = git_resolve(repo, ref, s["branch"])
+    subj = run(["git", "-C", repo, "log", "-1", "--format=%s", sha])[1].strip()[:200]
+    say("  commit %s  %s" % (sha[:10], subj))
+    rel = time.strftime("%Y%m%d-%H%M%S") + "-" + sha[:7]
+    rdir = app_dir(name, "releases", rel)
+    say("▶ 2. Tạo release " + rel)
+    if not DRY:
+        os.makedirs(rdir, mode=0o755)
+        ga = subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", sha], stdout=subprocess.PIPE)
+        tx = subprocess.run(["tar", "-x", "-C", rdir, "--no-same-owner"], stdin=ga.stdout)
+        ga.stdout.close()
+        if ga.wait() != 0 or tx.returncode != 0:
+            shutil.rmtree(rdir, ignore_errors=True)
+            raise Fail("git archive lỗi")
+    say("▶ 3. Nối dữ liệu dùng chung")
+    for rp in s["shared"]:
+        p = os.path.join(rdir, rp)
+        say("▸ %s → shared/%s" % (rp, rp))
+        if not DRY:
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            elif os.path.lexists(p):
+                os.unlink(p)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            os.symlink(app_dir(name, "shared", rp), p)
+    if s["static"] and opt == "copy-static":
+        st = app_state(name)
+        src = app_dir(name, "releases", st["active"], s["static"]) if st.get("active") else \
+            os.path.join((s.get("adopt") or {}).get("from") or "/nonexistent", s["static"])
+        say("▶ chép bản build static có sẵn: " + src)
+        if not DRY:
+            if not os.path.isfile(src + "/index.html"):
+                raise Fail("không có bản build để chép: " + src)
+            dst = os.path.join(rdir, s["static"])
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, symlinks=False)
+    if not DRY:
+        chown_tree(rdir, s["user"])
+    if s["python"]:
+        p = s["python"]
+        pdir = rdir if p["dir"] == "." else os.path.join(rdir, p["dir"])
+        say("▶ 4. Môi trường Python %s (uv)" % p["version"])
+        env = {"HOME": app_dir(name), "UV_CACHE_DIR": app_dir(name, ".cache", "uv"), "UV_PYTHON_INSTALL_DIR": UV_PY_DIR,
+               "UV_PYTHON_PREFERENCE": "only-managed", "UV_LINK_MODE": "hardlink"}
+        as_user(s["user"], ["/usr/local/bin/uv", "venv", "--quiet", "--python", p["version"], ".venv"], env=dict(env), cwd=pdir)
+        if p["requirements"]:
+            args = []
+            for r in p["requirements"]:
+                args += ["-r", r]
+            as_user(s["user"], ["/usr/local/bin/uv", "pip", "install", "--python", ".venv/bin/python"] + args, env=dict(env), cwd=pdir)
+        elif os.path.isfile(os.path.join(pdir, "uv.lock")) or DRY:
+            env["UV_PROJECT_ENVIRONMENT"] = ".venv"
+            as_user(s["user"], ["/usr/local/bin/uv", "sync", "--frozen", "--no-dev"], env=dict(env), cwd=pdir)
+    meta = {"sha": sha, "subject": subj, "ref": ref or s["branch"], "time": int(time.time()),
+            "static": ("copied" if opt == "copy-static" else "pending") if s["static"] else None}
+    if not DRY:
+        with open(rdir + "/.vpsportal-release.json", "w") as f:
+            json.dump(meta, f, ensure_ascii=False)
+    say("::release " + rel)
+    if s["static"] and meta["static"] == "pending":
+        say("Bước tiếp: build frontend ở máy local rồi tải lên (dashboard tự làm), sau đó Kích hoạt.")
+
+
+def wait_health(port, path, secs=60):
+    end = time.monotonic() + secs
+    last = "000"
+    while time.monotonic() < end:
+        last = http_code("http://127.0.0.1:%d%s" % (port, path), timeout=5)
+        if last != "000" and not last.startswith("5"):
+            return last
+        time.sleep(1)
+    return last
+
+
+def defer_stop(unit, secs=30):
+    """Dừng unit sau secs giây (để request đang chạy ở bản cũ kịp xong)."""
+    sh(["systemd-run", "--quiet", "--collect", "--on-active=%d" % secs, "--unit", "vpsctl-stop-" + re.sub(r"[^A-Za-z0-9-]", "-", unit)[:80] + "-" + os.urandom(2).hex(),
+        "systemctl", "stop", unit], check=False)
+
+
+def job_app_activate(name, rel):
+    s = app_spec(name)
+    rdir = app_dir(name, "releases", rel)
+    st = app_state(name)
+    if not os.path.isdir(rdir) and not DRY:
+        raise Fail("không có release " + rel)
+    meta = json.loads(read(rdir + "/.vpsportal-release.json", "{}") or "{}")
+    if s["static"] and not DRY and not os.path.isfile(os.path.join(rdir, s["static"], "index.html")):
+        raise Fail("release chưa có bản build static (%s/index.html)" % s["static"])
+    old_rel, old_port = st.get("active"), st.get("port")
+    say("▶ Kích hoạt %s (commit %s)%s" % (rel, (meta.get("sha") or "?")[:10], "  — đang chạy: " + old_rel if old_rel else ""))
+    before = site_probe(s)
+    say("  đo trước: " + ", ".join("%s=%s" % kv for kv in before.items()))
+    port = None
+    unit = app_unit(name, rel)
+    ad0 = s.get("adopt") or {}
+    if ad0.get("from") and not st.get("adopted"):
+        say("▶ 0. Chép lại dữ liệu mới nhất từ bản cũ (trừ .env)")
+        for rp in s["shared"]:
+            src, dst = os.path.join(ad0["from"], rp), app_dir(name, "shared", rp)
+            if ".env" not in os.path.basename(rp) and os.path.isfile(src) and not os.path.islink(src):
+                say("▸ " + rp)
+                if not DRY:
+                    shutil.copy2(src, dst)
+                    run(["chown", "%s:%s" % (s["user"], s["user"]), dst])
+    if s["python"]:
+        port = s["ports"][1] if old_port == s["ports"][0] else s["ports"][0]
+        if rel == old_rel:
+            port = old_port
+        say("▶ 1. Chạy bản mới ở cổng %d" % port)
+        # cổng còn bị bản cũ (của chính app) giữ: dừng nó trước
+        for u in run(["systemctl", "list-units", "--plain", "--no-legend", "app-%s@*" % name])[1].split():
+            if u.startswith("app-") and u.endswith(".service") and u != unit and u != app_unit(name, old_rel or "x"):
+                sh(["systemctl", "stop", u], check=False)
+        write_file(app_dir(name, "run", rel + ".env"), "PORT=%d\nVPSPORTAL_RELEASE=%s\n" % (port, rel), 0o644)
+        write_file("/etc/systemd/system/app-%s@.service" % name, render_unit(s), 0o644)
+        sh(["systemctl", "daemon-reload"])
+        sh(["systemctl", "restart" if rel == old_rel else "start", unit])
+        code = wait_health(port, s["health"])
+        say("  health http://127.0.0.1:%d%s → %s" % (port, s["health"], code))
+        if _bad(code):
+            sh(["journalctl", "-u", unit, "-n", "40", "--no-pager", "-o", "cat"], check=False)
+            if rel != old_rel:
+                sh(["systemctl", "stop", unit], check=False)
+            raise Fail("bản mới không khỏe: đã dừng, site vẫn chạy bản cũ")
+    say("▶ 2. nginx")
+    vf = NGX_AV + "/vpsportal-" + name + ".conf"
+    ve = NGX_EN + "/vpsportal-" + name + ".conf"
+    bdir = BACKUP_DIR + "/app-%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S"))
+    undo = []   # (đường dẫn gốc, bản sao lưu hoặc None nếu file mới)
+    if os.path.exists(vf):
+        os.makedirs(bdir, mode=0o700, exist_ok=True) if not DRY else None
+        if not DRY:
+            shutil.copy2(vf, bdir + "/vhost.conf")
+        undo.append((vf, bdir + "/vhost.conf"))
+    else:
+        undo.append((vf, None))
+    write_file(vf, render_vhost(s, rel, port), 0o644)
+    if not os.path.lexists(ve):
+        say("▸ ln -s %s %s" % (vf, ve))
+        if not DRY:
+            os.symlink(vf, ve)
+        undo.append((ve, None))
+    ad = s.get("adopt") or {}
+    if ad.get("vhost") and not st.get("adopted"):
+        for f in sorted({ad["vhost"], NGX_EN + "/" + os.path.basename(ad["vhost"])}):
+            if os.path.lexists(f):
+                say("▸ gỡ vhost cũ %s (giữ bản sao)" % f)
+                if not DRY:
+                    os.makedirs(bdir, mode=0o700, exist_ok=True)
+                    b = bdir + "/old-" + ("en-" if "/sites-enabled/" in f else "av-") + os.path.basename(f)
+                    shutil.move(f, b)
+                    undo.append((f, b))
+
+    def rollback_nginx(why):
+        say("✘ %s → trả lại nginx như cũ" % why)
+        if DRY:
+            return
+        for path, b in reversed(undo):
+            if b is None:
+                if os.path.lexists(path):
+                    os.unlink(path)
+            elif os.path.lexists(b):
+                if os.path.lexists(path):
+                    os.unlink(path)
+                shutil.move(b, path)
+        run(["nginx", "-t"], timeout=20)
+        run(["systemctl", "reload", "nginx"], timeout=30)
+        if s["python"] and rel != old_rel:
+            run(["systemctl", "stop", unit], timeout=60)
+
+    if not DRY:
+        code, out = run(["nginx", "-t"], timeout=20, merge=True)
+        if code != 0:
+            say(out.strip())
+            rollback_nginx("nginx -t lỗi")
+            raise Fail("cấu hình nginx sinh ra bị lỗi: đã trả lại")
+    sh(["systemctl", "reload", "nginx"])
+    time.sleep(0 if DRY else 2)
+    after = site_probe(s)
+    say("  đo sau: " + ", ".join("%s=%s" % kv for kv in after.items()))
+    worse = [p for p in after if _bad(after[p]) and not _bad(before.get(p, "000"))]
+    if worse:
+        rollback_nginx("site lỗi sau khi đổi: " + ", ".join(worse))
+        raise Fail("đã trả lại bản cũ")
+    say("▶ 3. Dọn bản cũ")
+    tmp = app_dir(name, ".current.tmp")
+    say("▸ current → releases/" + rel)
+    if not DRY:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.symlink("releases/" + rel, tmp)
+        os.replace(tmp, app_dir(name, "current"))
+    if s["python"]:
+        sh(["systemctl", "enable", "--quiet", unit], check=False)
+        if old_rel and old_rel != rel:
+            sh(["systemctl", "disable", "--quiet", app_unit(name, old_rel)], check=False)
+            defer_stop(app_unit(name, old_rel))
+    if ad.get("unit") and not st.get("adopted"):
+        say("▸ unit cũ %s: tắt khởi động cùng máy, dừng sau 30s (file unit giữ nguyên đến khi dọn)" % ad["unit"])
+        sh(["systemctl", "disable", "--quiet", ad["unit"]], check=False)
+        defer_stop(ad["unit"])
+    hist = (st.get("history") or [])[-29:] + [{"rel": rel, "sha": meta.get("sha"), "time": int(time.time()), "from": old_rel}]
+    st.update({"active": rel, "port": port, "previous": old_rel if old_rel != rel else st.get("previous"), "history": hist})
+    if ad and (ad.get("unit") or ad.get("vhost")):
+        st["adopted"] = st.get("adopted") or int(time.time())
+    if not DRY:
+        app_state_put(name, st)
+    # giữ keep release gần nhất + bản đang chạy + bản trước
+    keep = {rel, st.get("previous")}
+    rels = [r["id"] for r in app_releases(name)]
+    for r in rels[s["keep"]:]:
+        if r not in keep:
+            say("▸ xóa release cũ " + r)
+            if not DRY:
+                shutil.rmtree(app_dir(name, "releases", r), ignore_errors=True)
+                if os.path.exists(app_dir(name, "run", r + ".env")):
+                    os.unlink(app_dir(name, "run", r + ".env"))
+    say("✔ %s đang chạy release %s%s" % (s["domain"], rel, " (cổng %d)" % port if port else ""))
+
+
+def job_app_ssl(name):
+    s = app_spec(name)
+    if has_cert(s["domain"]):
+        say("Đã có chứng chỉ cho %s: certbot.timer tự gia hạn." % s["domain"])
+    else:
+        st = app_state(name)
+        if not st.get("active") and not DRY:
+            raise Fail("kích hoạt app trước (cần vhost cổng 80 phục vụ /.well-known/acme-challenge/)")
+        sh(["certbot", "certonly", "--webroot", "-w", ACME_ROOT, "--non-interactive", "--agree-tos",
+            "--keep-until-expiring", "--cert-name", s["domain"], "-d", ",".join([s["domain"]] + s["aliases"])])
+    st = app_state(name)
+    if st.get("active"):
+        say("▶ cập nhật vhost (HTTPS)")
+        vf = NGX_AV + "/vpsportal-" + name + ".conf"
+        old = read(vf, None) if os.path.exists(vf) else None
+        write_file(vf, render_vhost(s, st["active"], st.get("port")), 0o644)
+        if not DRY:
+            code, out = run(["nginx", "-t"], timeout=20, merge=True)
+            if code != 0:
+                if old is not None:
+                    with open(vf, "w") as f:
+                        f.write(old)
+                raise Fail("nginx -t lỗi, đã trả lại:\n" + out.strip())
+        sh(["systemctl", "reload", "nginx"])
+    say("▸ thử gia hạn (dry-run)")
+    sh(["certbot", "renew", "--dry-run", "--cert-name", s["domain"], "--no-random-sleep-on-renew"], check=False)
+
+
+def job_app_adopt_cleanup(name):
+    """Sau khi chuyển xong: gỡ file unit cũ (chuyển vào backup). Thư mục mã nguồn cũ GIỮ NGUYÊN."""
+    s = app_spec(name)
+    st = app_state(name)
+    ad = s.get("adopt") or {}
+    if not st.get("adopted") and not DRY:
+        raise Fail("app chưa chuyển xong")
+    u = ad.get("unit")
+    if u:
+        if run(["systemctl", "is-active", u])[1].strip() == "active" and not DRY:
+            raise Fail(u + " vẫn đang chạy")
+        f = "/etc/systemd/system/" + u
+        if os.path.isfile(f):
+            backup_move(f, BACKUP_DIR + "/app-%s-adopt" % name)
+            sh(["systemctl", "daemon-reload"])
+            sh(["systemctl", "reset-failed"], check=False)
+    if ad.get("from"):
+        say("ℹ Thư mục cũ %s vẫn giữ (%s byte). Xóa tay khi chắc chắn không cần." % (ad["from"], du(ad["from"]) if not DRY else "?"))
+
+
+JOB_KINDS.update({
+    "app-init": (_app_only, "App {0}: khởi tạo (user, thư mục, deploy key, Python)", False),
+    "app-prepare": (_app_prepare_args, "App {0}: chuẩn bị release", False),
+    "app-activate": (_app_rel, "App {0}: kích hoạt {1}", False),
+    "app-ssl": (_app_only, "App {0}: chứng chỉ SSL", False),
+    "app-adopt-cleanup": (_app_only, "App {0}: dọn unit cũ sau khi chuyển", False),
+})
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
     "redis-install": job_redis_install, "pg-install": job_pg_install, "node-install": job_node_install,
     "uv-install": job_uv_install, "fail2ban-install": job_fail2ban_install, "mysql-tune": job_mysql_tune,
     "swappiness": job_swappiness, "apt-update": job_apt_update,
+    "app-init": job_app_init, "app-prepare": job_app_prepare, "app-activate": job_app_activate,
+    "app-ssl": job_app_ssl, "app-adopt-cleanup": job_app_adopt_cleanup,
 }
 
 
@@ -1350,6 +2241,134 @@ def cmd__run(args):
     sys.exit(code)
 
 
+# ---------------------------------------------------------------- quét app có sẵn (chỉ đọc)
+
+RE_SECRETY = re.compile(r"(pass|secret|token|key|dsn|database_url|auth|cookie|salt)", re.I)
+
+
+def _redact_url(u):
+    return re.sub(r"://[^/@\s]+@", "://***@", u)
+
+
+def git_info(d):
+    g = ["git", "-c", "safe.directory=*", "-C", d]
+    code, top = run(g + ["rev-parse", "--show-toplevel"])
+    if code != 0:
+        return None
+    top = top.strip()
+    g = ["git", "-c", "safe.directory=*", "-C", top]
+    info = {"root": top}
+    info["remotes"] = sorted({_redact_url(l.split()[1]) for l in run(g + ["remote", "-v"])[1].splitlines() if len(l.split()) > 1})
+    info["branch"] = run(g + ["rev-parse", "--abbrev-ref", "HEAD"])[1].strip()
+    info["head"] = run(g + ["log", "-1", "--format=%h %ci %s"])[1].strip()[:200]
+    st = run(g + ["status", "--porcelain", "--untracked-files=normal"], timeout=30)[1].splitlines()
+    info["dirty"] = len(st)
+    info["dirty_sample"] = [l[:120] for l in st[:15]]
+    info["upstream"] = run(g + ["rev-parse", "--abbrev-ref", "@{u}"])[1].strip() or None
+    ign = run(g + ["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], timeout=30)[1].splitlines()
+    big = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", "dist/")
+    info["ignored"] = [l[3:][:160] for l in ign if l.startswith("!! ") and not any(b in l for b in big)][:60]
+    info["ssh_cmd"] = run(g + ["config", "--get", "core.sshCommand"])[1].strip() or None
+    return info
+
+
+def env_keys(path):
+    """Tên biến trong file .env (KHÔNG trả giá trị); đánh dấu biến có vẻ là bí mật."""
+    keys = []
+    for line in read(path).splitlines():
+        m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+        if m:
+            keys.append(m.group(1) + (" (bí mật)" if RE_SECRETY.search(m.group(1)) else ""))
+    return keys
+
+
+def dir_listing(d, depth=2, limit=120):
+    res = []
+    skip = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", "vendor", ".mypy_cache", ".pytest_cache"}
+    base = d.rstrip("/").count("/")
+    for root, dirs, files in os.walk(d):
+        lvl = root.rstrip("/").count("/") - base
+        dirs[:] = sorted(x for x in dirs if x not in skip) if lvl < depth - 1 else []
+        rel = os.path.relpath(root, d)
+        for x in sorted(files):
+            if len(res) < limit:
+                res.append(os.path.join(rel, x) if rel != "." else x)
+        if len(res) >= limit:
+            break
+    return res
+
+
+def du(path):
+    code, out = run(["du", "-sb", path], timeout=30)
+    return int(out.split()[0]) if code == 0 and out.split() else None
+
+
+def cmd_app_scan(args):
+    """app-scan <unit>: mọi thứ liên quan một app đang chạy (unit, vhost nginx, git, .env chỉ tên biến, venv, kích thước)."""
+    if len(args) != 1:
+        raise Fail("dùng: app-scan <unit>")
+    unit = args[0] if args[0].endswith(".service") else args[0] + ".service"
+    f = "/etc/systemd/system/" + unit
+    if not RE_UNIT.match(unit) or not os.path.isfile(f) or os.path.islink(f):
+        raise Fail("không có unit tự tạo " + unit)
+    utext = read(f)
+    unit_lines = []
+    for l in utext.splitlines():
+        m = re.match(r"^(Environment=)(.*)$", l)
+        if m:   # che giá trị biến môi trường có vẻ là bí mật
+            l = m.group(1) + " ".join(re.sub(r"=(.*)$", "=***", kv) if RE_SECRETY.search(kv.split("=")[0]) else kv for kv in m.group(2).split())
+        unit_lines.append(l)
+    get = lambda k: (re.search(r"^%s=(.*)$" % k, utext, re.M) or [None, None])[1]
+    wd = (get("WorkingDirectory") or "").strip().lstrip("-") or None
+    exe = (get("ExecStart") or "").strip()
+    ports = sorted(set(re.findall(r"(?:--port[ =]|:)(\d{2,5})\b", exe)))
+    prop = unit_prop(unit, "ActiveState", "SubState", "MainPID", "MemoryCurrent", "NRestarts", "ActiveEnterTimestamp", "EnvironmentFiles")
+    res = {"unit": unit, "unit_text": "\n".join(unit_lines), "state": prop, "workdir": wd, "ports": ports}
+    # vhost nginx trỏ tới cổng của app
+    sites = nginx_sites().get("sites", [])
+    hit = [s for s in sites if any(":" + p in pp for p in ports for pp in s["proxy_pass"])]
+    names = {n for s in hit for n in s["server_name"]}
+    hit += [s for s in sites if s not in hit and set(s["server_name"]) & names]
+    res["nginx"] = hit
+    vfiles = sorted({s["file"] for s in hit})
+    res["nginx_files"] = {}
+    for vf in vfiles:
+        res["nginx_files"][vf] = {"text": read(vf)[:20000], "link": os.path.realpath(vf) if os.path.islink(vf) else None}
+    roots = sorted({s["root"] for s in hit if s.get("root")})
+    # git + cây thư mục của dự án
+    cand = [x for x in [wd] + roots if x and os.path.isdir(x)]
+    gi = None
+    for c in cand:
+        gi = git_info(c)
+        if gi:
+            break
+    res["git"] = gi
+    proj = gi["root"] if gi else (wd or None)
+    if proj and os.path.isdir(proj):
+        st = os.stat(proj)
+        import pwd
+        res["project"] = {"path": proj, "owner": pwd.getpwuid(st.st_uid).pw_name, "size": du(proj), "tree": dir_listing(proj, 3)}
+        envs = [x for x in glob.glob(proj + "/**/.env*", recursive=True) if "/node_modules/" not in x and "/.venv/" not in x][:20]
+        res["env_files"] = {x: {"keys": env_keys(x), "mode": oct(os.stat(x).st_mode & 0o777)} for x in envs if os.path.isfile(x)}
+        sizes = {}
+        for sub in ("node_modules", ".venv", "venv", "frontend/node_modules", "backend/.venv", "frontend/dist", "dist"):
+            pth = os.path.join(proj, sub)
+            if os.path.isdir(pth):
+                sizes[sub] = du(pth)
+        res["sizes"] = sizes
+        for py in glob.glob(proj + "/**/.venv/bin/python", recursive=True)[:3]:
+            res.setdefault("venvs", {})[py] = run([py, "--version"], merge=True)[1].strip()
+        for fn in ("pyproject.toml", "requirements.txt", "uv.lock", "package.json", "backend/pyproject.toml", "backend/requirements.txt",
+                   "backend/uv.lock", "frontend/package.json", ".python-version", "backend/.python-version", ".nvmrc", "frontend/.nvmrc"):
+            pth = os.path.join(proj, fn)
+            if os.path.isfile(pth):
+                res.setdefault("manifests", {})[fn] = read(pth)[:4000]
+    certs = [c for c in certificates() if set(c.get("domains", [])) & names] if names else []
+    res["certs"] = certs
+    res["cron"] = [c for c in crontabs() if proj and proj in json.dumps(c)]
+    return res
+
+
 def cmd_version(args):
     return {"version": VERSION}
 
@@ -1369,6 +2388,14 @@ COMMANDS = {
     "job-start": (cmd_job_start, "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"),
     "job-status": (cmd_job_status, "job-status <id> [offset]"),
     "jobs": (cmd_jobs, "20 job gần nhất"),
+    "apps": (cmd_apps, "danh sách app + trạng thái"),
+    "app-get": (cmd_app_get, "app-get <app>: khai báo, release, deploy key"),
+    "app-save": (cmd_app_save, "app-save (JSON qua stdin): lưu khai báo app"),
+    "app-buildenv": (cmd_app_buildenv, "app-buildenv <app>: file env công khai để build frontend"),
+    "app-upload": (cmd_app_upload, "app-upload <app> <release> (tar.gz qua stdin): bản build static"),
+    "app-logs": (cmd_app_logs, "app-logs <app> <app|access|error> [n]"),
+    "app-power": (cmd_app_power, "app-power <app> <start|stop>"),
+    "app-scan": (cmd_app_scan, "app-scan <unit>: quét app đang chạy (chỉ đọc, không trả giá trị bí mật)"),
     "_run": (cmd__run, "(nội bộ) chạy job bên trong unit systemd"),
 }
 

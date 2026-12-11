@@ -12,3 +12,6 @@
 .extgrid input{width:auto}
 .actions.nowrap{flex-wrap:nowrap}
 #c-services td:last-child{white-space:nowrap}
+#c-apps td:last-child{white-space:nowrap}
+#spec{width:100%;resize:vertical;white-space:pre;tab-size:2}
+#dlg .kv{margin-top:6px}

@@ -12,6 +12,7 @@ define('VPSPORTAL', 1);
 define('VPSPORTAL_TEST', 1);
 require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/../lib/transport.php';
+require __DIR__ . '/../lib/build.php';
 
 $pass = $fail = 0;
 function check(string $name, bool $ok, string $detail = ''): void
@@ -104,6 +105,62 @@ check('dry-run cài PHP: giữ cấu hình cũ (confold), không Apache, pool on
 $dry = (string) shell_exec("VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd mysql-tune 2>&1");
 check('dry-run MySQL: chỉ ghi file, không restart', str_contains($dry, 'zz-vpsportal.cnf') && !str_contains($dry, 'systemctl restart'), $dry);
 check('RE_ARG chặn khoảng trắng / dấu chấm phẩy', !preg_match(RE_ARG, 'a b') && !preg_match(RE_ARG, 'a;b') && preg_match(RE_ARG, 'php8.3-fpm.service') === 1);
+
+echo "▶ App (khai báo, tải bản build)\n";
+putenv("VPSCTL_STATE=$tmp/vstate");
+putenv("VPSCTL_APPS_ROOT=$tmp/srv");
+$spec = ['name' => 'demo', 'domain' => 'demo.example.com', 'repo' => 'git@github.com:o/r.git', 'static' => 'web/dist',
+    'proxy' => ['/api/'], 'health' => '/health', 'shared' => ['api/.env'],
+    'python' => ['dir' => 'api', 'version' => '3.12', 'requirements' => ['requirements.txt'], 'cmd' => 'main.py --port ${PORT}', 'env_file' => 'api/.env'],
+    'build' => ['dir' => 'web', 'cmd' => 'pnpm run build', 'out' => 'web/dist']];
+$r = vpsctl($s, ['app-save'], 20, json_encode($spec));
+check('app-save qua stdin, cấp cặp cổng', $r['ok'] && $r['created'] && $r['spec']['ports'] === [8100, 8101] && $r['spec']['user'] === 'app-demo', json_encode($r));
+$r = vpsctl($s, ['app-save'], 20, json_encode($spec));
+check('lưu lại giữ cổng cũ', $r['ok'] && !$r['created'] && $r['spec']['ports'] === [8100, 8101]);
+foreach ([['static' => '../etc'], ['python' => $spec['python'] + ['cmd' => 'x; rm -rf /']], ['python' => ['cmd' => 'main.py']] + $spec,
+          ['domain' => 'x'], ['user' => 'root'], ['repo' => 'ext::sh -c id'], ['shared' => ['/etc/passwd']]] as $i => $bad) {
+    $b = array_replace($spec, $bad);
+    if ($i === 1) { $b['python']['cmd'] = 'x; rm -rf /'; }
+    if ($i === 2) { $b['python'] = ['dir' => 'api', 'cmd' => 'main.py']; }
+    $r = vpsctl($s, ['app-save'], 20, json_encode(['name' => 'bad' . $i] + $b));
+    check('app-save chặn: ' . json_encode($bad), !$r['ok'], json_encode($r));
+}
+$r = vpsctl($s, ['app-save'], 20, json_encode(['name' => 'other'] + $spec));
+check('chặn trùng domain', !$r['ok'] && str_contains($r['error'], 'domain'));
+$r = vpsctl($s, ['apps']);
+check('apps', $r['ok'] && count($r['apps']) === 1 && $r['apps'][0]['type'] === 'static+python');
+$rel = '20261211-120000-abcdef0';
+mkdir("$tmp/srv/demo/releases/$rel/web", 0755, true);
+$mk = static function (array $files) use ($tmp): string {
+    $py = 'import tarfile,io,sys' . "\n" . 't=tarfile.open(sys.argv[1],"w:gz")' . "\n"
+        . 'for n in sys.argv[2:]:' . "\n" . '  d=b"x"; i=tarfile.TarInfo(n); i.size=len(d); t.addfile(i,io.BytesIO(d))' . "\n" . 't.close()';
+    $f = "$tmp/a.tgz";
+    exec('python3 -c ' . escapeshellarg($py) . ' ' . escapeshellarg($f) . ' ' . implode(' ', array_map('escapeshellarg', $files)));
+    return (string) file_get_contents($f);
+};
+$r = vpsctl($s, ['app-upload', 'demo', $rel], 20, $mk(['../../evil', 'index.html']));
+check('app-upload chặn đường dẫn ../', !$r['ok'] && !file_exists("$tmp/srv/demo/evil"), json_encode($r));
+$r = vpsctl($s, ['app-upload', 'demo', $rel], 20, $mk(['assets/a.js']));
+check('app-upload đòi index.html', !$r['ok'] && str_contains($r['error'], 'index.html'));
+$r = vpsctl($s, ['app-upload', 'demo', $rel], 20, $mk(['index.html', 'assets/a.js']));
+check('app-upload giải nén vào release', $r['ok'] && is_file("$tmp/srv/demo/releases/$rel/web/dist/assets/a.js"), json_encode($r));
+$env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv VPSCTL_DRYRUN=1";
+$dry = (string) shell_exec("$env python3 $agent _run 20261211-120000-abcd app-activate demo $rel 2>&1");
+check('dry-run kích hoạt: unit có ${PORT} + slice, vhost có upstream + root theo release',
+    str_contains($dry, 'main.py --port ${PORT}') && str_contains($dry, 'Slice=app-demo.slice') && str_contains($dry, 'server 127.0.0.1:8100;')
+    && str_contains($dry, "releases/$rel/web/dist;") && str_contains($dry, 'location /api/'), $dry);
+$dry = (string) shell_exec("$env python3 $agent _run 20261211-120000-abcd app-prepare demo main 2>&1");
+check('dry-run chuẩn bị: git archive + uv bằng user app', str_contains($dry, '::release ') && str_contains($dry, 'runuser -u app-demo') && str_contains($dry, '-r requirements.txt'), $dry);
+
+echo "▶ Job local (build)\n";
+@mkdir("$tmp/jobs", 0700);
+file_put_contents("$tmp/jobs/l-0123456789ab.log", "▶ build\nxin chào\n::artifact /x/y.tar.gz\n[exit:0]\n");
+$j = ljobStatus('l-0123456789ab', 0);
+check('đọc log + trạng thái + artifact', $j['state'] === 'done' && $j['artifact'] === '/x/y.tar.gz' && str_contains($j['text'], 'xin chào'), json_encode($j));
+$j2 = ljobStatus('l-0123456789ab', 7);   // giữa ký tự nhiều byte của "▶"? offset 7 nằm trong "build"
+check('đọc tiếp theo offset', $j2['offset'] === filesize("$tmp/jobs/l-0123456789ab.log"));
+exec('bash -n ' . escapeshellarg(__DIR__ . '/../bin/build-local.sh') . ' 2>&1', $o4, $c4);
+check('bash -n build-local.sh', $c4 === 0, implode("\n", $o4));
 
 echo "▶ Hết giờ\n";
 $t = mono();

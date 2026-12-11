@@ -1,6 +1,7 @@
 /* VPS Portal: danh sách server, trạng thái một server (qua vpsctl status), thêm server. */
 import { $, $$, esc, fmtBytes, fmtDur, get, level, pct, post, toast, toastResult } from './core.js';
 import { initManage, onStatus, resetServer, serviceActions } from './manage.js';
+import { initApps } from './apps.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -257,6 +258,7 @@ function schedule() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#auto').checked) loadStatus(); });
 
 initManage({ cur: () => cur, status: () => (st?.ok ? st : st?.cached || null), reload: () => loadStatus() });
+initApps({ cur: () => cur });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }

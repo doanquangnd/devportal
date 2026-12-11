@@ -28,7 +28,7 @@ export const currentSub = () => sub;
 export function resetServer() { inv = null; showSub('overview'); }
 
 /* ---------- console job ---------- */
-function openCon(title, extra = '') {
+export function openCon(title, extra = '') {
   clearInterval(jobTimer);
   $('#con-title').textContent = title;
   $('#con-extra').innerHTML = extra;

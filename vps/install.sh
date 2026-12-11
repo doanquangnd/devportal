@@ -58,7 +58,7 @@ $SSL
     allow ::1;
     deny all;
 
-    location ~ ^/(lib|tests)/ { deny all; }
+    location ~ ^/(lib|tests|bin)/ { deny all; }
     location ~ /\. { deny all; }
     location / { try_files \$uri /index.php?\$query_string; }
     location ~ \.php\$ {

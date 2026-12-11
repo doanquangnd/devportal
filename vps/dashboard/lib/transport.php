@@ -88,7 +88,7 @@ function procEnv(): array
 {
     $env = ['HOME' => $GLOBALS['HOME'], 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C.UTF-8'];
     if (PHP_SAPI === 'cli' && getenv('VPSPORTAL_SSH')) {
-        foreach (['FAKE_SSH_MODE', 'FAKE_SSH_LOG', 'VPSCTL_STATE'] as $k) {
+        foreach (['FAKE_SSH_MODE', 'FAKE_SSH_LOG', 'VPSCTL_STATE', 'VPSCTL_APPS_ROOT'] as $k) {
             if (($v = getenv($k)) !== false) {
                 $env[$k] = $v;
             }
@@ -223,7 +223,7 @@ function sshError(string $err, int $code): string
  * Gọi vpsctl trên VPS. Trả mảng JSON của vpsctl (luôn có 'ok');
  * lỗi kết nối → ['ok' => false, 'error' => ..., 'conn' => false].
  */
-function vpsctl(array $srv, array $args, int $timeout = 30): array
+function vpsctl(array $srv, array $args, int $timeout = 30, ?string $stdin = null): array
 {
     if (!is_file(sshKey())) {
         return ['ok' => false, 'conn' => false, 'error' => 'Dashboard chưa có key SSH (~/.vpsportal/id_ed25519): chạy install-remote.sh.'];
@@ -234,7 +234,7 @@ function vpsctl(array $srv, array $args, int $timeout = 30): array
     $t = mono();
     [$code, $out, $err] = runArgv(array_merge([sshBin()], sshOpts($srv), [
         '-o', 'ControlMaster=no', sshDest($srv), '--', remoteCommand($args),
-    ]), $timeout);
+    ]), $timeout, $stdin);
     $ms = (int) round((mono() - $t) * 1000);
     $j = json_decode(trim($out), true);
     if (is_array($j) && isset($j['ok'])) {
