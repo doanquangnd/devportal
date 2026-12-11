@@ -202,6 +202,30 @@ async function loadInventory() {
   if (id !== ctx.cur()) return;
   inv = r.ok ? r : r.cached;
   renderInventory(r.ok ? null : r.error);
+  const a = await get('audit', '&id=' + encodeURIComponent(id)).catch((e) => ({ ok: false, error: e.message }));
+  if (id === ctx.cur()) renderAudit(a);
+}
+
+function renderAudit(a) {
+  const box = $('#c-audit');
+  if (!box) return;
+  if (!a.ok) { box.innerHTML = `<h2>Kiểm tra bất thường</h2><div class="err">${esc(a.error)}</div>`; return; }
+  const when = (t) => new Date(t * 1000).toLocaleString('vi-VN');
+  box.innerHTML = `<h2>Kiểm tra bất thường (chỉ đọc)</h2>
+    ${a.suspicious.length ? `<div class="scroll"><table><tr><th>Mức</th><th>Tiến trình</th><th>Lý do</th><th>Bắt đầu</th><th>Cổng</th></tr>
+      ${a.suspicious.map((x) => `<tr><td>${x.level === 'high' ? tag('bad', 'cao') : tag('', 'thấp', 'Thường do gói vừa nâng cấp: tiến trình cũ vẫn chạy file đã bị thay')}</td>
+        <td class="mono small"><b>${esc(x.user)}</b> pid ${x.pid}<div>${esc(x.exe)}</div><div class="muted">${esc(x.argv)}</div><div class="muted">cha: ${esc(x.parent || '?')}</div></td>
+        <td class="small">${x.reasons.map(esc).join('<br>')}</td><td class="small">${when(x.started)}</td>
+        <td class="mono small">${x.ports.map((p) => esc(p.port + ' ' + p.addr)).join('<br>') || '–'}</td></tr>`).join('')}</table></div>`
+      : `<div>${tag('ok', 'không thấy tiến trình lạ')}</div>`}
+    <h3 class="invh">User</h3><div class="scroll"><table><tr><th>User</th><th>Đăng nhập</th><th>sudo</th><th>Mật khẩu</th><th class="num">Key</th><th>Lần cuối</th><th>Đang chạy</th></tr>
+      ${a.users.map((u) => `<tr><td><b>${esc(u.user)}</b> <span class="muted small">uid ${u.uid}</span><div class="mono small muted">${esc(u.home)}</div></td>
+        <td>${u.login ? esc(u.shell) : '<span class="muted">không</span>'}</td><td>${u.sudo ? tag('warn', 'có') : '–'}</td>
+        <td>${tag(u.password === 'KHÔNG mật khẩu' ? 'bad' : '', u.password)}</td><td class="num">${u.keys}</td>
+        <td class="small">${esc(u.lastlog || '')}</td><td class="mono small">${(u.proc_names || []).map(esc).join('<br>')}</td></tr>`).join('')}</table></div>
+    <h3 class="invh">sudoers</h3><pre class="log">${a.sudoers.map((x) => esc(x.file + ': ' + x.line)).join('\n')}</pre>
+    <h3 class="invh">Đăng nhập SSH thành công (14 ngày) · ${tag(a.failed_logins_24h > 20 ? 'warn' : '', a.failed_logins_24h + ' lần sai trong 24 giờ')}</h3>
+    <pre class="log">${a.logins.map(esc).join('\n') || '(không có)'}</pre>`;
 }
 
 function renderInventory(err) {
@@ -240,7 +264,14 @@ function renderInventory(err) {
       const days = c.expires ? Math.round((c.expires * 1000 - Date.now()) / 864e5) : null;
       return `<div>${tag(days == null ? '' : days < 15 ? 'bad' : days < 30 ? 'warn' : 'ok', days == null ? '?' : `còn ${days} ngày`)} <b>${esc(c.name)}</b> <span class="mono small muted">${c.domains.map(esc).join(', ')}</span></div>`;
     }).join('') : '<div class="muted">không có</div>')}
-    ${sec('User đăng nhập được', inv.users.filter((u) => u.login).map((u) => `<span class="tag">${esc(u.user)} <span class="muted">${esc(u.home)}</span></span>`).join(''))}`;
+    ${sec('User đăng nhập được', inv.users.filter((u) => u.login).map((u) => `<span class="tag">${esc(u.user)} <span class="muted">${esc(u.home)}</span></span>`).join(''))}
+    ${inv.ssh_keys ? sec(`Key SSH được phép đăng nhập (${inv.ssh_keys.length})`, `<div class="scroll"><table><tr><th>User</th><th>Loại</th><th>Chú thích</th><th>Dấu vân tay</th><th>Tùy chọn</th></tr>
+      ${inv.ssh_keys.map((k) => `<tr><td>${esc(k.user)}</td><td class="mono small">${esc(k.type)}</td><td>${esc(k.comment)}</td><td class="mono small">${esc(k.fingerprint || '')}</td><td class="mono small">${esc(k.options)}</td></tr>`).join('')}</table></div>`) : ''}
+    ${inv.ufw ? sec(`Tường lửa ufw ${inv.ufw.active ? tag('ok', 'bật') : tag('warn', 'tắt')}`, inv.ufw.rules.length ? inv.ufw.rules.map((r) =>
+      `<span class="tag${/^2022\b/.test(r.to) ? ' warn' : ''}">${esc(r.to)} ${esc(r.action)} ${esc(r.from)}</span>`).join('') : '<div class="muted">không có luật</div>') : ''}
+    ${inv.certbot ? sec('Gia hạn chứng chỉ', `<div class="small">certbot.timer: ${tag(inv.certbot.timer === 'active' ? 'ok' : 'warn', inv.certbot.timer || '?')}
+      ${inv.certbot.renewal.map((c) => `<div><b>${esc(c.name)}</b>: authenticator <span class="mono">${esc(c.authenticator)}</span>, installer <span class="mono">${esc(c.installer || '–')}</span></div>`).join('')}</div>`) : ''}
+    ${inv.apt_sources ? sec('Kho apt bên thứ ba', inv.apt_sources.map((x) => `<div class="small"><span class="mono">${esc(x.file)}</span>: ${x.urls.map(esc).join(', ')}</div>`).join('') || '<div class="muted">không có</div>') : ''}`;
 }
 
 /* ---------- tab Job ---------- */

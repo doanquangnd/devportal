@@ -68,6 +68,10 @@ if ($part !== '') {
             }
             out(['ok' => false, 'error' => $r['error'] ?? 'lỗi', 'cached' => cacheGet($s['id'] . '.inventory')]);
 
+        case 'audit':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['audit'], 60));
+
         case 'jobs':
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['jobs'], 20));
@@ -231,6 +235,7 @@ if ($act !== '') {
   </div>
   <div class="contents" data-pane="inventory" hidden>
     <section class="card wide" id="c-inv"><div class="muted">Bấm tab Kiểm kê để tải.</div></section>
+    <section class="card wide" id="c-audit"><h2>Kiểm tra bất thường</h2><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="jobs" hidden>
     <section class="card wide" id="c-jobs"><div class="muted">đang tải…</div></section>

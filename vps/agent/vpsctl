@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.3.0"
+VERSION = "0.3.4"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -468,32 +468,231 @@ def certificates():
 
 
 def login_users():
+    """User người (uid >= 1000), root, và user hệ thống có thư mục trong /home (thường là user chạy app)."""
     res = []
     for line in read("/etc/passwd").splitlines():
         f = line.split(":")
-        if len(f) >= 7 and f[2].isdigit() and (int(f[2]) >= 1000 or f[0] == "root") and int(f[2]) < 65534:
-            res.append({"user": f[0], "uid": int(f[2]), "home": f[5], "shell": f[6],
+        if len(f) < 7 or not f[2].isdigit() or int(f[2]) >= 65534:
+            continue
+        uid = int(f[2])
+        if uid >= 1000 or f[0] == "root" or f[5].startswith("/home/"):
+            res.append({"user": f[0], "uid": uid, "home": f[5], "shell": f[6],
                         "login": not f[6].endswith(("nologin", "false"))})
     return res
 
 
+def ssh_keys():
+    """Key được phép đăng nhập (root + user trong /home): loại, chú thích, dấu vân tay; không trả nội dung key."""
+    res = []
+    for u in login_users():
+        f = os.path.join(u["home"], ".ssh", "authorized_keys")
+        if not os.path.isfile(f):
+            continue
+        for i, line in enumerate(read(f).splitlines()):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.search(r"((?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-\S+)\s+[A-Za-z0-9+/=]+)(?:\s+(.*))?$", line)
+            if not m:
+                continue
+            opts = line[:m.start()].strip()
+            fp = None
+            try:
+                import base64, hashlib
+                raw = base64.b64decode(m.group(1).split()[1])
+                fp = "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+            except Exception:
+                pass
+            res.append({"user": u["user"], "line": i + 1, "type": m.group(1).split()[0], "comment": (m.group(2) or "")[:80],
+                        "options": opts[:120], "fingerprint": fp})
+    return res
+
+
+def ufw_rules():
+    code, out = run(["ufw", "status", "numbered"], timeout=10)
+    if code != 0:
+        return {"ok": False, "active": None, "rules": []}
+    rules = []
+    for line in out.splitlines():
+        m = re.match(r"^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT)?\s+(.+)$", line)
+        if m:
+            rules.append({"n": int(m.group(1)), "to": m.group(2).strip(), "action": m.group(3), "from": m.group(4).strip()})
+    return {"ok": True, "active": "Status: active" in out, "rules": rules}
+
+
+def certbot_info():
+    res = []
+    for f in sorted(glob.glob("/etc/letsencrypt/renewal/*.conf")):
+        t = read(f)
+        g = lambda k: (re.search(r"^\s*%s\s*=\s*(.+)$" % k, t, re.M) or [None, None])[1]
+        res.append({"name": os.path.basename(f)[:-5], "authenticator": g("authenticator"), "installer": g("installer"),
+                    "webroot": g("webroot_path")})
+    code, out = run(["systemctl", "is-active", "certbot.timer"])
+    return {"renewal": res, "timer": out.strip() or None,
+            "cron": os.path.exists("/etc/cron.d/certbot")}
+
+
+def apt_sources():
+    res = []
+    for f in sorted(glob.glob("/etc/apt/sources.list.d/*.list") + glob.glob("/etc/apt/sources.list.d/*.sources")):
+        urls = re.findall(r"(?:^deb\s+(?:\[[^\]]*\]\s+)?|^URIs:\s*)(\S+)", read(f), re.M)
+        res.append({"file": os.path.basename(f), "urls": sorted(set(urls))})
+    return res
+
+
 def flashpanel_footprint():
-    """Dấu vết FlashPanel (hoặc panel khác) để lên kế hoạch gỡ: unit, tiến trình, thư mục, user."""
-    hits = {"units": [], "procs": [], "paths": [], "users": [], "ports": []}
+    """Dấu vết FlashPanel (hoặc panel khác) để lên kế hoạch gỡ: unit, tiến trình, thư mục, user, cổng."""
+    hits = {"units": [], "procs": [], "paths": [], "users": [], "ports": [], "checked": []}
     code, out = run(["systemctl", "list-unit-files", "--no-legend", "--no-pager", "*flash*", "*panel*"])
     hits["units"] = [l.split()[0] for l in out.splitlines() if l.split() and "vpsctl" not in l]
+    cands = ["/opt/flashpanel", "/etc/flashpanel", "/var/lib/flashpanel", "/home/flashpanel", "/root/.flashpanel",
+             "/usr/local/flashpanel", "/var/log/flashpanel", "/usr/local/bin/flashpanel"] + glob.glob("/opt/*flash*")
+    for u in hits["units"]:   # thư mục chứa file chạy của unit panel
+        m = re.search(r"^ExecStart=\S*?(/\S+)", read("/etc/systemd/system/" + u), re.M)
+        if m:
+            d = os.path.dirname(m.group(1))
+            cands += [d, os.path.dirname(d)] if os.path.basename(d) == "agent" else [d]
     code, out = run(["ps", "-eo", "pid,user,rss,args", "--no-headers"])
     for line in out.splitlines():
-        if re.search(r"flash", line, re.I):
-            f = line.split(None, 3)
-            hits["procs"].append({"pid": int(f[0]), "user": f[1], "rss": int(f[2]) * 1024, "cmd": f[3][:200]})
-    for p in ["/opt/flashpanel", "/etc/flashpanel", "/var/lib/flashpanel", "/home/flashpanel", "/root/.flashpanel",
-              "/usr/local/flashpanel", "/var/log/flashpanel", "/usr/local/bin/flashpanel"] + glob.glob("/opt/*flash*"):
-        if os.path.exists(p) and p not in hits["paths"]:
+        f = line.split(None, 3)
+        if len(f) == 4 and re.search(r"flash", os.path.basename(f[3].split()[0]), re.I):
+            pid = int(f[0])
+            info = {"pid": pid, "user": f[1], "rss": int(f[2]) * 1024, "cmd": f[3][:200]}
+            for k in ("exe", "cwd"):
+                try:
+                    info[k] = os.readlink("/proc/%d/%s" % (pid, k))
+                except OSError as e:
+                    info[k] = "? " + (e.strerror or "")
+            hits["procs"].append(info)
+            for k in ("exe", "cwd"):
+                if not info[k].startswith("?"):
+                    cands.append(os.path.dirname(info[k].replace(" (deleted)", "")) if k == "exe" else info[k])
+    for p in cands:
+        try:
+            os.lstat(p)
+            ok = True
+        except OSError as e:
+            ok = False
+            hits["checked"].append(p + ": " + (e.strerror or "?"))
+        if ok and p not in hits["paths"]:
             hits["paths"].append(p)
     hits["users"] = [u["user"] for u in login_users() if "flash" in u["user"]]
     hits["ports"] = [p for p in ports() if p["proc"] and "flash" in p["proc"].lower()]
+    hits["keys"] = [k for k in ssh_keys() if re.search(r"flash", k["comment"] + k["options"], re.I)]
     return hits
+
+
+# ---------------------------------------------------------------- audit (chỉ đọc): dấu hiệu bất thường
+
+SUSPECT_DIRS = ("/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/")
+SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/snap/")
+
+
+def proc_list():
+    res = []
+    for d in glob.glob("/proc/[0-9]*"):
+        pid = int(d[6:])
+        try:
+            exe = os.readlink(d + "/exe")
+        except OSError:
+            continue   # luồng kernel / tiến trình đã thoát
+        try:
+            with open(d + "/cmdline", "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            st = os.stat(d)
+            stat = read(d + "/stat").rsplit(")", 1)[1].split()
+            ppid, start_ticks = int(stat[1]), int(stat[19])
+        except (OSError, IndexError, ValueError):
+            continue
+        res.append({"pid": pid, "ppid": ppid, "uid": st.st_uid, "exe": exe, "argv": argv[:6], "start": start_ticks})
+    return res
+
+
+def cmd_audit(args):
+    import pwd
+    import grp
+    hz = os.sysconf("SC_CLK_TCK")
+    boot = time.time() - float(read("/proc/uptime", "0").split()[0])
+    procs = proc_list()
+    uname = lambda uid: (pwd.getpwuid(uid).pw_name if uid in [p.pw_uid for p in pwd.getpwall()] else str(uid))
+
+    # tiến trình đáng ngờ: file chạy đã xóa, nằm trong thư mục tạm, hoặc argv[0] khác hẳn file thật
+    suspicious = []
+    for p in procs:
+        exe = p["exe"]
+        real = exe.replace(" (deleted)", "")
+        reasons = []
+        if exe.endswith(" (deleted)"):
+            reasons.append("file chạy đã bị xóa")
+        if real.startswith(SUSPECT_DIRS):
+            reasons.append("chạy từ thư mục tạm")
+        a0 = p["argv"][0] if p["argv"] else ""
+        # argv[0] là đường dẫn tuyệt đối nhưng (sau khi giải symlink) không phải file đang chạy:
+        # dấu hiệu giả tên. /usr/bin/python3 → python3.10 là symlink hợp lệ, không tính.
+        if a0.startswith("/") and os.path.realpath(a0) != real and os.path.realpath(a0) + " (deleted)" != exe:
+            same_name = os.path.basename(os.path.realpath(a0)) == os.path.basename(real)
+            if not (same_name and real.startswith(SYSTEM_DIRS)):
+                reasons.append("tên hiển thị (%s) khác file thật" % a0)
+        if reasons and not real.startswith(("/usr/lib/systemd/", "/lib/systemd/")):
+            pp = next((x for x in procs if x["pid"] == p["ppid"]), None)
+            suspicious.append({"pid": p["pid"], "user": uname(p["uid"]), "exe": exe, "argv": " ".join(p["argv"])[:200],
+                               "started": int(boot + p["start"] / hz), "parent": pp["exe"] + " (pid %d)" % pp["pid"] if pp else None,
+                               "reasons": reasons, "ports": [x for x in ports() if x["pid"] == p["pid"]],
+                               # chỉ "đã xóa" thường là gói vừa nâng cấp; thư mục tạm / tên giả mới đáng lo
+                               "level": "high" if real.startswith(SUSPECT_DIRS) or any("tên hiển thị" in r for r in reasons) else "low"})
+    suspicious.sort(key=lambda x: x["level"] != "high")
+
+    sudo_groups = {"sudo", "admin", "wheel"}
+    sudoers_txt = read("/etc/sudoers") + "".join(read(f) for f in glob.glob("/etc/sudoers.d/*"))
+    users = []
+    code, lastlog = run(["lastlog"], timeout=10)
+    for u in login_users():
+        groups = sorted(g.gr_name for g in grp.getgrall() if u["user"] in g.gr_mem)
+        try:
+            groups.append(grp.getgrgid(pwd.getpwnam(u["user"]).pw_gid).gr_name)
+        except KeyError:
+            pass
+        code, ps = run(["passwd", "-S", u["user"]], timeout=5)
+        pst = ps.split()[1] if len(ps.split()) > 1 else "?"
+        ll = next((l for l in lastlog.splitlines() if l.split() and l.split()[0] == u["user"]), "")
+        st = None
+        try:
+            st = int(os.stat(u["home"]).st_ctime)
+        except OSError:
+            pass
+        users.append({
+            "user": u["user"], "uid": u["uid"], "home": u["home"], "shell": u["shell"], "login": u["login"],
+            "groups": sorted(set(groups)),
+            "sudo": bool(sudo_groups & set(groups)) or bool(re.search(r"^\s*%s\s" % re.escape(u["user"]), sudoers_txt, re.M)),
+            "password": {"P": "có mật khẩu", "L": "đã khóa", "NP": "KHÔNG mật khẩu"}.get(pst, pst),
+            "keys": sum(1 for k in ssh_keys() if k["user"] == u["user"]),
+            "lastlog": re.sub(r"\s+", " ", ll[len(u["user"]):].strip())[:80] if ll else None,
+            "home_ctime": st,
+            "procs": sum(1 for p in procs if p["uid"] == u["uid"]),
+            "proc_names": sorted({" ".join(p["argv"][:3])[:100] for p in procs if p["uid"] == u["uid"]})[:6] if u["uid"] != 0 else [],
+        })
+
+    sudoers = []
+    for f in ["/etc/sudoers"] + sorted(glob.glob("/etc/sudoers.d/*")):
+        for line in read(f).splitlines():
+            l = line.strip()
+            if l and not l.startswith("#") and not l.startswith("Defaults") and "@include" not in l:
+                sudoers.append({"file": f, "line": l[:200]})
+
+    code, out = run(["journalctl", "-u", "ssh", "--since", "-14d", "--no-pager", "-o", "short-iso", "-g", "Accepted"], timeout=20)
+    logins = [l[:220] for l in out.splitlines() if "Accepted" in l][-30:]
+    if not logins:
+        logins = [l[:220] for l in read("/var/log/auth.log").splitlines() if "Accepted" in l][-30:]
+    code, out = run(["journalctl", "-u", "ssh", "--since", "-1d", "--no-pager", "-o", "cat", "-g", "Failed password|Invalid user"], timeout=20)
+    failed_24h = len(out.splitlines())
+
+    units = {}
+    for u in flashpanel_footprint()["units"]:
+        p = unit_prop(u, "FragmentPath", "ActiveEnterTimestamp", "MainPID", "ExecStart")
+        units[u] = {"file": p.get("FragmentPath"), "since": p.get("ActiveEnterTimestamp"), "pid": p.get("MainPID"),
+                    "unit_text": read(p.get("FragmentPath") or "/nonexistent")[:1500]}
+    return {"suspicious": suspicious, "users": users, "sudoers": sudoers, "logins": logins,
+            "failed_logins_24h": failed_24h, "panel_units": units}
 
 
 def cmd_inventory(args):
@@ -505,6 +704,10 @@ def cmd_inventory(args):
         "cron": crontabs(),
         "certs": certificates(),
         "users": login_users(),
+        "ssh_keys": ssh_keys(),
+        "ufw": ufw_rules(),
+        "certbot": certbot_info(),
+        "apt_sources": apt_sources(),
         "panel": flashpanel_footprint(),
     }
 
@@ -1010,6 +1213,7 @@ COMMANDS = {
     "version": (cmd_version, "phiên bản vpsctl"),
     "status": (cmd_status, "toàn bộ trạng thái server (JSON)"),
     "inventory": (cmd_inventory, "kiểm kê: site nginx, supervisor, unit tự tạo, MySQL, cron, chứng chỉ, user, dấu vết panel khác"),
+    "audit": (cmd_audit, "kiểm tra bất thường (chỉ đọc): tiến trình lạ, user, sudo, lịch sử đăng nhập"),
     "svc": (cmd_svc, "svc <start|stop|restart|reload|enable|disable> <unit>"),
     "logs": (cmd_logs, "logs unit <unit> [n] | logs file <tên> [n]"),
     "job-start": (cmd_job_start, "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"),

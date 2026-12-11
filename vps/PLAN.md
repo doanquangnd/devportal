@@ -213,3 +213,10 @@ Quyết định: **thay hẳn FlashPanel** nhưng **site đang chạy không đ�
 - Test: 44 kiểm tra (thêm dry-run của bộ cài: không kéo Apache, MySQL không restart).
 
 Tiếp theo: triển khai vpsctl 0.3.0 lên VPS → chạy Kiểm kê → lập danh sách chuyển site khỏi FlashPanel.
+
+### Kiểm kê VPS thật (2026-12-11, vpsctl 0.3.4)
+- Site thật: **mailchecker.dqlab.org** — frontend tĩnh `/home/mailchecker/pokemon_mail_checker/frontend/dist` + API Python (unit `mail-checker-api`, user `mailchecker`, venv, 127.0.0.1:8088), MySQL `mail_checker` (user `mail_checker@127.0.0.1`), Let's Encrypt (certbot plugin nginx, certbot.timer chạy).
+- FlashPanel: `flashpanel.service` (root, cổng 2022 mở công khai + ufw cho phép), site nginx `l5xe5sbga0ca2t.flashpanel.link` → localhost:2022, sudoers.d/nginx + supervisor cho user `flashpanel` (user không còn tồn tại), `/root/.flashpanel` không còn; **tiến trình đang chạy từ `/tmp/vCddTbcS/agent/flashpanel` (đã xóa)** từ 2026-08-05, cha là systemd.
+- User lạ: `bibabibo` (uid 997, mật khẩu khóa, không key, chưa đăng nhập, đang chạy `ssh-agent -s`).
+- Kho apt: nginx.org, nodesource (node 22.x; node hệ thống 24).
+- SSH: root đăng nhập bằng mật khẩu đang bật, 53 lần sai/24 giờ.
