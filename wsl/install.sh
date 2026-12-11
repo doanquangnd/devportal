@@ -11,7 +11,7 @@ DEV_USER=${SUDO_USER:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEV_HOME=$(getent passwd "$DEV_USER" | cut -d: -f6)
 SITES_DIR=${SITES_DIR:-$DEV_HOME/workspace/projects/laravel}
-PORTAL_DIR=${PORTAL_DIR:-$DEV_HOME/workspace/tools/devportal}
+PORTAL_DIR=${PORTAL_DIR:-$HERE}   # mặc định: chạy ngay tại thư mục chứa install.sh (devportal/wsl)
 CERT=$DEV_HOME/.certs/dev.pem
 KEY=$DEV_HOME/.certs/dev-key.pem
 
