@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.5.0"
+VERSION = "0.5.4"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -1764,7 +1764,10 @@ def cmd_app_logs(args):
         for u in units:
             argv += ["-u", u]
         return {"text": run(argv, timeout=20, merge=True)[1]}
-    return {"text": tail_file("/var/log/nginx/app-%s.%s.log" % (s["name"], args[1]), n)}
+    f = "/var/log/nginx/app-%s.%s.log" % (s["name"], args[1])
+    if not os.path.exists(f):
+        return {"text": "(chưa có log %s)" % f}
+    return {"text": tail_file(f, n)[0]}
 
 
 def cmd_app_power(args):
@@ -1876,7 +1879,7 @@ def job_app_init(name):
         say("▶ 4. Python %s (uv, dùng chung cho mọi app)" % s["python"]["version"])
         if not os.path.exists("/usr/local/bin/uv") and not DRY:
             raise Fail("chưa có uv: chạy job Cài uv trước")
-        sh(["/usr/local/bin/uv", "python", "install", s["python"]["version"]], env={"UV_PYTHON_INSTALL_DIR": UV_PY_DIR})
+        sh(["/usr/local/bin/uv", "python", "install", "--no-bin", s["python"]["version"]], env={"UV_PYTHON_INSTALL_DIR": UV_PY_DIR})
         if not DRY:
             sh(["chmod", "-R", "a+rX", UV_PY_DIR])
     say("Xong khởi tạo. Bước tiếp: dán deploy key vào repo (nếu repo riêng tư), rồi Deploy.")
@@ -1901,8 +1904,13 @@ def git_fetch(s):
     src = (s.get("adopt") or {}).get("from")
     if src and os.path.isdir(os.path.join(src, ".git")):
         say("▸ lấy thêm commit từ bản cũ trên máy: " + src)
-        sh(["git", "-C", repo, "-c", "safe.directory=*", "fetch", "--prune", src, "+refs/heads/*:refs/remotes/local/*", "+HEAD:refs/remotes/local/HEAD"],
-           env={"GIT_TERMINAL_PROMPT": "0"}, check=not ok)
+        # repo cũ thuộc user khác: git (upload-pack) chỉ nhận safe.directory từ cấu hình global → file global tạm
+        gcfg = STATE_DIR + "/gitconfig-safe"
+        if not DRY and not os.path.exists(gcfg):
+            with open(gcfg, "w") as f:
+                f.write("[safe]\n\tdirectory = *\n")
+        sh(["git", "-C", repo, "fetch", "--prune", src, "+refs/heads/*:refs/remotes/local/*", "+HEAD:refs/remotes/local/HEAD"],
+           env={"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": gcfg}, check=not ok)
         ok = True
     if not ok:
         raise Fail("không lấy được mã nguồn")
@@ -1978,7 +1986,21 @@ def job_app_prepare(name, ref="-", opt="-"):
             args = []
             for r in p["requirements"]:
                 args += ["-r", r]
-            as_user(s["user"], ["/usr/local/bin/uv", "pip", "install", "--python", ".venv/bin/python"] + args, env=dict(env), cwd=pdir)
+            # giữ nguyên phiên bản các gói đang chạy (kể cả phụ thuộc gián tiếp không ghim) trừ khi requirements đổi
+            cur = None if DRY else py_freeze(running_python(s))
+            cfile = os.path.join(pdir, ".vpsportal-constraints.txt")
+            if cur:
+                say("  ràng buộc theo %d gói của bản đang chạy (%s)" % (len(cur), running_python(s)))
+                with open(cfile, "w") as f:
+                    f.write("".join("%s==%s\n" % kv for kv in sorted(cur.items()) if kv[0] not in ("pip", "setuptools", "wheel")))
+                os.chmod(cfile, 0o644)
+                code = as_user(s["user"], ["/usr/local/bin/uv", "pip", "install", "--python", ".venv/bin/python", "-c", cfile] + args,
+                               env=dict(env), cwd=pdir, check=False)
+                if code != 0:
+                    say("⚠ requirements mới xung đột với phiên bản đang chạy: cài lại không ràng buộc")
+                    as_user(s["user"], ["/usr/local/bin/uv", "pip", "install", "--python", ".venv/bin/python"] + args, env=dict(env), cwd=pdir)
+            else:
+                as_user(s["user"], ["/usr/local/bin/uv", "pip", "install", "--python", ".venv/bin/python"] + args, env=dict(env), cwd=pdir)
         elif os.path.isfile(os.path.join(pdir, "uv.lock")) or DRY:
             env["UV_PROJECT_ENVIRONMENT"] = ".venv"
             as_user(s["user"], ["/usr/local/bin/uv", "sync", "--frozen", "--no-dev"], env=dict(env), cwd=pdir)
@@ -2198,6 +2220,51 @@ def job_app_adopt_cleanup(name):
         say("ℹ Thư mục cũ %s vẫn giữ (%s byte). Xóa tay khi chắc chắn không cần." % (ad["from"], du(ad["from"]) if not DRY else "?"))
 
 
+def py_freeze(py):
+    """{tên gói: phiên bản} của một venv (None nếu không đọc được)."""
+    if not os.path.exists(py):
+        return None
+    code, out = run(["/usr/local/bin/uv", "pip", "freeze", "--python", py], timeout=60)
+    if code != 0:
+        return None
+    res = {}
+    for l in out.splitlines():
+        m = re.match(r"^([A-Za-z0-9_.-]+)==(\S+)", l)
+        if m:
+            res[m.group(1).lower().replace("_", "-")] = m.group(2)
+    return res
+
+
+def running_python(s):
+    """python của bản đang chạy (release active, hoặc venv của bản cũ khi chưa chuyển)."""
+    st = app_state(s["name"])
+    sub = s["python"]["dir"]
+    if st.get("active"):
+        return os.path.join(app_dir(s["name"], "releases", st["active"]), sub, ".venv/bin/python")
+    return os.path.join((s.get("adopt") or {}).get("from") or "/nonexistent", sub, ".venv/bin/python")
+
+
+def cmd_app_pydiff(args):
+    """app-pydiff <app> <release>: so gói Python của release với bản đang chạy (hoặc venv của bản cũ khi chuyển). Chỉ đọc."""
+    if len(args) != 2 or not RE_REL.match(args[1]):
+        raise Fail("dùng: app-pydiff <app> <release>")
+    s = app_spec(args[0])
+    if not s["python"]:
+        raise Fail("app không có python")
+    sub = s["python"]["dir"]
+    new = os.path.join(app_dir(s["name"], "releases", args[1]), sub, ".venv/bin/python")
+    old = running_python(s)
+
+    a, b = py_freeze(old), py_freeze(new)
+    if a is None or b is None:
+        raise Fail("không đọc được danh sách gói")
+    return {"old": old, "new": new, "python_old": run([old, "--version"], merge=True)[1].strip(),
+            "python_new": run([new, "--version"], merge=True)[1].strip(),
+            "missing": sorted("%s==%s" % (k, v) for k, v in a.items() if k not in b),
+            "added": sorted("%s==%s" % (k, v) for k, v in b.items() if k not in a),
+            "changed": sorted("%s %s → %s" % (k, a[k], b[k]) for k in a if k in b and a[k] != b[k])}
+
+
 JOB_KINDS.update({
     "app-init": (_app_only, "App {0}: khởi tạo (user, thư mục, deploy key, Python)", False),
     "app-prepare": (_app_prepare_args, "App {0}: chuẩn bị release", False),
@@ -2394,6 +2461,7 @@ COMMANDS = {
     "app-buildenv": (cmd_app_buildenv, "app-buildenv <app>: file env công khai để build frontend"),
     "app-upload": (cmd_app_upload, "app-upload <app> <release> (tar.gz qua stdin): bản build static"),
     "app-logs": (cmd_app_logs, "app-logs <app> <app|access|error> [n]"),
+    "app-pydiff": (cmd_app_pydiff, "app-pydiff <app> <release>: so gói Python với bản đang chạy"),
     "app-power": (cmd_app_power, "app-power <app> <start|stop>"),
     "app-scan": (cmd_app_scan, "app-scan <unit>: quét app đang chạy (chỉ đọc, không trả giá trị bí mật)"),
     "_run": (cmd__run, "(nội bộ) chạy job bên trong unit systemd"),

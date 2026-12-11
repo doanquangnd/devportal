@@ -229,3 +229,23 @@ Tiếp theo: triển khai vpsctl 0.3.0 lên VPS → chạy Kiểm kê → lập 
   - Đã thử kết nối MỚI bằng key (root, panel): OK; đăng nhập mật khẩu bị từ chối.
 - fail2ban: jail sshd cổng 2018, 5 lần/10 phút → cấm 1 giờ.
 - Lưu ý: kernel đang chạy 6.5.0-27, gói đã cài 6.8.0-136 → cần reboot khi tiện (chưa làm); 206 gói chờ nâng cấp.
+
+### Giai đoạn 2 — app + deploy (2026-12-11, vpsctl 0.5.4)
+Chốt: chuyển mailchecker sang cấu trúc chuẩn · loại app trước: Python + Static/Vue · SSL bằng certbot từng domain · app thử là repo mailchecker.
+
+- **Khai báo app** (`/var/lib/vpsctl/apps/<app>.json`, gửi qua stdin `app-save`, vpsctl kiểm tra từng trường): domain, repo/branch, `static` (thư mục build), `proxy` (location chuyển vào Python), `python{dir,version,requirements,cmd có ${PORT},pythonpath,env_file}`, `shared` (file giữ qua các release), `build{dir,cmd,out,env_files}` (build ở local), `adopt{from,unit,vhost}` (chuyển app có sẵn), `memory_max`, `keep`. Mỗi app một cặp cổng (8100/8101, 8102/8103…).
+- **Thư mục**: `/srv/apps/<app>/{repo.git, releases/<ts>-<sha7>, shared/, run/<rel>.env, current}`. Release = `git archive` (không có .git), file `shared` nối bằng symlink, venv riêng từng release (uv, cache hardlink → nhanh).
+- **Python**: uv + Python do uv quản lý ở `/opt/uv/python` (không dùng python hệ thống). Khi tạo release, **ràng buộc phiên bản theo các gói của bản đang chạy** (`-c`), để phụ thuộc gián tiếp không tự nhảy bản; xung đột thì cài lại không ràng buộc + cảnh báo. `app-pydiff` so gói giữa hai bản.
+- **Unit**: mẫu `app-<app>@<release>.service`, `Slice=app-<app>.slice` (RAM theo app = cgroup), `EnvironmentFile` = `run/<rel>.env` (PORT) + `.env` trong shared, `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full`, `MemoryMax` tùy chọn.
+- **Kích hoạt không gián đoạn**: bản mới chạy ở cổng còn lại → health → ghi vhost `sites-available/vpsportal-<app>.conf` (upstream theo cổng, root theo release) → `nginx -t` → reload → đo lại site; mã 5xx/000 thì trả vhost cũ + dừng bản mới. Bản cũ dừng sau 30s (`systemd-run --on-active`). Giữ `keep` release, rollback = kích hoạt release cũ.
+- **Build frontend ở local**: dashboard lấy file env công khai (`app-buildenv`, chặn biến giống bí mật), chạy `bin/build-local.sh` bằng `systemd-run --user` (clone https qua `gh auth`, checkout đúng sha, pnpm/npm ci, build, tar.gz) → `app-upload` (stdin, chặn `..`/symlink, cần index.html).
+- **Dashboard**: tab App (danh sách + RAM, Deploy, Chi tiết: deploy key, release/rollback, Khởi tạo, SSL, Dọn unit cũ; Log: journal / nginx access / error; Bật/Tắt; khai báo JSON + "Tạo từ unit đang chạy").
+- Test: 63 kiểm tra.
+
+**Chuyển mailchecker (2026-12-11):** release `20261211-015137-7c4fb99` (đúng commit đang chạy, giữ bản build frontend đang phục vụ, Python 3.11.0rc1 → 3.11.18, gói giống hệt + `redis` theo requirements). Cổng 8100, `/` và `/health` 200 suốt quá trình, unit cũ `mail-checker-api` đã dừng + disable (file unit còn, chờ "Dọn unit cũ"). `certbot renew --dry-run` OK với vhost mới. Vhost cũ ở `/var/lib/vpsctl/backup/app-mailchecker-*/`. Thư mục cũ `/home/mailchecker/pokemon_mail_checker` (~900MB) giữ nguyên.
+Đã thử trọn chuỗi build local → tải lên (release `20261211-015431-7c4fb99`, chưa kích hoạt).
+
+Còn lại:
+- Thêm deploy key vào GitHub (repo → Settings → Deploy keys) để deploy lấy code từ GitHub thay vì bản cũ trên máy.
+- Sau vài ngày ổn định: "Dọn unit cũ", rồi xóa thư mục cũ (cần xác nhận).
+- Giai đoạn 3: monitoring (số liệu theo slice, health check định kỳ, cảnh báo Telegram).
