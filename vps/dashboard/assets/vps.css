@@ -1,0 +1,6 @@
+/* VPS Portal: bổ sung cho app.css (chép từ wsl/). */
+.steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px}
+.steps li{line-height:1.6}
+.kpi-value.warn{color:var(--warn)}.kpi-value.bad{color:var(--bad)}
+#c-head .kv{margin-top:4px}
+#srv-banner{white-space:normal}

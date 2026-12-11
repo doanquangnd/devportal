@@ -1,0 +1,320 @@
+#!/usr/bin/python3 -I
+# -*- coding: utf-8 -*-
+"""vpsctl: lệnh quản trị VPS cho VPS Portal (gọi qua: ssh panel@vps sudo -n /usr/local/bin/vpsctl <lệnh> ...).
+
+Nguyên tắc (giống devctl của Dev Portal WSL):
+- chỉ chạy các lệnh trong bảng COMMANDS, mọi tham số đều qua kiểm tra (regex / allowlist);
+- không bao giờ ghép chuỗi vào shell: subprocess luôn nhận list;
+- đầu ra luôn là MỘT object JSON trên stdout: {"ok": true, ...} hoặc {"ok": false, "error": "..."};
+- chỉ dùng thư viện chuẩn của Python 3.10 (Ubuntu 22.04), không cài thêm gì.
+"""
+import fnmatch
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+STATE_DIR = "/var/lib/vpsctl"
+
+# Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
+WATCH_UNITS = [
+    "nginx.service", "php*-fpm.service", "mysql.service", "mariadb.service",
+    "postgresql@*.service", "redis-server.service", "ssh.service", "cron.service",
+    "fail2ban.service", "ufw.service", "supervisor.service", "docker.service",
+]
+RE_UNIT = re.compile(r"^[A-Za-z0-9@._-]{1,120}\.service$")
+
+
+class Fail(Exception):
+    pass
+
+
+def run(argv, timeout=20, check=False, merge=False):
+    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+                           text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        if check:
+            raise Fail("không có lệnh " + argv[0])
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        if check:
+            raise Fail("quá thời gian: " + argv[0])
+        return 124, ""
+    if check and p.returncode != 0:
+        raise Fail(((p.stderr or "") or p.stdout).strip()[-500:] or "%s lỗi %d" % (argv[0], p.returncode))
+    return p.returncode, p.stdout
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+# ---------------------------------------------------------------- status
+
+def os_info():
+    rel = {}
+    for line in read("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            rel[k] = v.strip().strip('"')
+    return {
+        "hostname": socket.gethostname(),
+        "name": rel.get("PRETTY_NAME", ""),
+        "id": rel.get("ID", ""),
+        "version": rel.get("VERSION_ID", ""),
+        "kernel": os.uname().release,
+        "arch": os.uname().machine,
+        "virt": run(["systemd-detect-virt"])[1].strip() or None,
+    }
+
+
+def cpu_times():
+    # dòng "cpu" đầu tiên của /proc/stat: user nice system idle iowait irq softirq steal
+    f = [int(x) for x in read("/proc/stat").splitlines()[0].split()[1:9]]
+    idle = f[3] + f[4]
+    return sum(f), idle, f[4], f[7]
+
+
+def cpu_usage(sample=0.25):
+    t1, i1, w1, s1 = cpu_times()
+    time.sleep(sample)
+    t2, i2, w2, s2 = cpu_times()
+    dt = max(1, t2 - t1)
+    return {
+        "pct": round(100.0 * (1 - (i2 - i1) / dt), 1),
+        "iowait": round(100.0 * (w2 - w1) / dt, 1),
+        "steal": round(100.0 * (s2 - s1) / dt, 1),   # VPS bị host "giành" CPU
+    }
+
+
+def meminfo():
+    m = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        m[k] = int(v.split()[0]) * 1024 if v.split() else 0
+    total, avail = m.get("MemTotal", 0), m.get("MemAvailable", 0)
+    return {
+        "total": total, "available": avail, "used": total - avail,
+        "cached": m.get("Cached", 0) + m.get("SReclaimable", 0),
+        "swap_total": m.get("SwapTotal", 0), "swap_used": m.get("SwapTotal", 0) - m.get("SwapFree", 0),
+    }
+
+
+def disks():
+    out = []
+    seen = set()
+    for line in read("/proc/mounts").splitlines():
+        dev, mnt, fs = line.split()[:3]
+        if fs not in ("ext4", "ext3", "xfs", "btrfs", "vfat", "zfs") or dev in seen:
+            continue
+        seen.add(dev)
+        try:
+            u = shutil.disk_usage(mnt)
+        except OSError:
+            continue
+        out.append({"mount": mnt, "fs": fs, "total": u.total, "used": u.used, "free": u.free})
+    return out
+
+
+def net_bytes():
+    rx = tx = 0
+    for line in read("/proc/net/dev").splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        name = name.strip()
+        if name == "lo" or name.startswith(("docker", "veth", "br-")):
+            continue
+        f = rest.split()
+        rx += int(f[0])
+        tx += int(f[8])
+    return {"rx": rx, "tx": tx}
+
+
+def unit_names():
+    """Unit có thật trên máy khớp WATCH_UNITS (một lần gọi systemctl)."""
+    # truyền mẫu cho systemctl: chỉ đọc unit liên quan (nhanh hơn liệt kê tất cả)
+    code, out = run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"] + WATCH_UNITS)
+    files = [l.split()[0] for l in out.splitlines() if l.split()]
+    code, out = run(["systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"] + WATCH_UNITS)
+    loaded = [l.split()[0] for l in out.splitlines() if l.split()]
+    names = []
+    for pat in WATCH_UNITS:
+        for n in loaded + files:
+            if fnmatch.fnmatch(n, pat) and "@.service" not in n and n not in names and RE_UNIT.match(n):
+                names.append(n)
+    return names
+
+
+def services():
+    names = unit_names()
+    if not names:
+        return []
+    props = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,MemoryCurrent,MainPID,NRestarts,ActiveEnterTimestampMonotonic"
+    code, out = run(["systemctl", "show", "--no-pager", "-p", props] + names)
+    now_mono = time.monotonic()
+    res = []
+    for block in out.strip().split("\n\n"):
+        p = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if not p.get("Id"):
+            continue
+        mem = p.get("MemoryCurrent", "")
+        since = int(p.get("ActiveEnterTimestampMonotonic") or 0)
+        res.append({
+            "unit": p["Id"],
+            "desc": p.get("Description", ""),
+            "active": p.get("ActiveState", ""),
+            "sub": p.get("SubState", ""),
+            "enabled": p.get("UnitFileState", ""),
+            "mem": int(mem) if mem.isdigit() else None,
+            "pid": int(p.get("MainPID") or 0) or None,
+            "restarts": int(p.get("NRestarts") or 0),
+            "uptime": int(now_mono - since / 1e6) if since and p.get("ActiveState") == "active" else None,
+        })
+    return res
+
+
+def ports():
+    code, out = run(["ss", "-H", "-ltnup"])
+    res = []
+    seen = set()
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        proto, local = f[0], f[4]
+        addr, _, port = local.rpartition(":")
+        m = re.search(r'\(\("([^"]+)",pid=(\d+)', line)
+        key = (proto, port, m.group(1) if m else "")
+        if not port.isdigit() or key in seen:
+            continue
+        seen.add(key)
+        addr = addr.strip("[]")
+        res.append({
+            "proto": proto, "port": int(port), "addr": addr,
+            "public": addr not in ("127.0.0.1", "::1", "127.0.0.53", "127.0.0.54") and not addr.startswith("127."),
+            "proc": m.group(1) if m else None, "pid": int(m.group(2)) if m else None,
+        })
+    res.sort(key=lambda x: (x["port"], x["proto"]))
+    return res
+
+
+def versions():
+    """Phiên bản các thành phần đã cài (đọc nhanh, không gọi nặng)."""
+    php = sorted({re.sub(r"^php(?:-fpm)?", "", os.path.basename(p)) for p in glob.glob("/usr/sbin/php-fpm*")} - {""})
+    php_cli = sorted({os.path.basename(p)[3:] for p in glob.glob("/usr/bin/php[0-9]*") if re.match(r"^php\d+\.\d+$", os.path.basename(p))})
+
+    def first_line(argv, rx):
+        code, out = run(argv, timeout=5, merge=True)   # nginx -v in ra stderr
+        m = re.search(rx, out)
+        return m.group(1) if code == 0 and m else None
+
+    pg = sorted(os.path.basename(p) for p in glob.glob("/usr/lib/postgresql/*") if os.path.isdir(p + "/bin"))
+    node = sorted(os.path.basename(p) for p in glob.glob("/opt/node/*") if os.path.isfile(p + "/bin/node"))
+    return {
+        "nginx": first_line(["nginx", "-v"], r"nginx/([\d.]+)"),
+        "php_fpm": php,
+        "php_cli": php_cli,
+        "mysql": first_line(["mysqld", "--version"], r"Ver ([\d.]+)"),
+        "mariadb": "MariaDB" in run(["mysqld", "--version"], timeout=5, merge=True)[1],
+        "postgresql": pg,
+        "redis": first_line(["redis-server", "--version"], r"v=([\d.]+)"),
+        "node_system": first_line(["node", "--version"], r"v([\d.]+)"),
+        "node": node,
+        "python3": "%d.%d.%d" % sys.version_info[:3],
+        "uv": first_line(["uv", "--version"], r"uv ([\d.]+)"),
+        "certbot": first_line(["certbot", "--version"], r"certbot ([\d.]+)"),
+        "git": first_line(["git", "--version"], r"version ([\d.]+)"),
+    }
+
+
+def security():
+    sshd = read("/etc/ssh/sshd_config") + "".join(read(f) for f in sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf")))
+
+    def sshd_opt(name, default):
+        m = None
+        for line in sshd.splitlines():
+            mm = re.match(r"^\s*%s\s+(\S+)" % name, line, re.I)
+            if mm and m is None:   # sshd: giá trị đầu tiên thắng
+                m = mm.group(1).lower()
+        return m or default
+
+    code, ufw = run(["ufw", "status"], timeout=5)
+    reboot = os.path.exists("/var/run/reboot-required")
+    upd = read("/var/lib/update-notifier/updates-available")
+    m = re.search(r"(\d+) updates? can be applied", upd)
+    ms = re.search(r"(\d+) of these updates? (?:is a|are) standard security", upd) or re.search(r"(\d+) updates? (?:is a|are) security", upd)
+    return {
+        "ssh_password": sshd_opt("PasswordAuthentication", "yes") != "no",
+        "ssh_root": sshd_opt("PermitRootLogin", "prohibit-password"),
+        "ssh_port": int(sshd_opt("Port", "22")) if sshd_opt("Port", "22").isdigit() else 22,
+        "ufw": "active" if "Status: active" in ufw else ("inactive" if code == 0 else None),
+        "reboot_required": reboot,
+        "updates": int(m.group(1)) if m else None,
+        "security_updates": int(ms.group(1)) if ms else None,
+    }
+
+
+def cmd_status(args):
+    load = os.getloadavg()
+    up = float(read("/proc/uptime", "0").split()[0])
+    return {
+        "version": VERSION,
+        "time": int(time.time()),
+        "os": os_info(),
+        "uptime": int(up),
+        "cpus": os.cpu_count(),
+        "load": [round(x, 2) for x in load],
+        "cpu": cpu_usage(),
+        "mem": meminfo(),
+        "disks": disks(),
+        "net": net_bytes(),
+        "services": services(),
+        "ports": ports(),
+        "versions": versions(),
+        "security": security(),
+    }
+
+
+def cmd_version(args):
+    return {"version": VERSION}
+
+
+def cmd_ping(args):
+    return {"pong": int(time.time()), "uid": os.geteuid()}
+
+
+COMMANDS = {
+    "ping": (cmd_ping, "kiểm tra kết nối + quyền root"),
+    "version": (cmd_version, "phiên bản vpsctl"),
+    "status": (cmd_status, "toàn bộ trạng thái server (JSON)"),
+}
+
+
+def main(argv):
+    if not argv or argv[0] not in COMMANDS:
+        return {"ok": False, "error": "lệnh không hợp lệ", "commands": {k: v[1] for k, v in COMMANDS.items()}}
+    fn = COMMANDS[argv[0]][0]
+    try:
+        data = fn(argv[1:])
+    except Fail as e:
+        return {"ok": False, "error": str(e)}
+    data = dict(data)
+    data["ok"] = True
+    return data
+
+
+if __name__ == "__main__":
+    res = main(sys.argv[1:])
+    sys.stdout.write(json.dumps(res, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.exit(0 if res.get("ok") else 1)

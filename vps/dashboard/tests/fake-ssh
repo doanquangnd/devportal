@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ssh giả cho test: không kết nối đâu cả, chạy vpsctl của repo ngay tại máy.
+# FAKE_SSH_MODE: ok (mặc định) | denied | refused | slow
+# Ghi argv nhận được vào $FAKE_SSH_LOG (nếu có) để test kiểm tra tùy chọn.
+[ -n "${FAKE_SSH_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
+case "${FAKE_SSH_MODE:-ok}" in
+  denied)  echo "panel@1.2.3.4: Permission denied (publickey)." >&2; exit 255 ;;
+  refused) echo "ssh: connect to host 1.2.3.4 port 22: Connection refused" >&2; exit 255 ;;
+  slow)    sleep 30 ;;
+esac
+cmd=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) [ "$2" = check ] && exit 0; [ "$2" = exit ] && exit 0; shift 2 ;;
+    -N) exit 0 ;;                      # mở master: coi như thành công
+    --) shift; cmd=$1; break ;;
+    -i|-p|-o|-F) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$cmd" ] || exit 0
+HERE=$(cd "$(dirname "$0")" && pwd)
+# chuỗi lệnh đã được escapeshellarg: thay tiền tố sudo vpsctl bằng vpsctl của repo, cho sh phân tích như bên VPS
+pre="'sudo' '-n' '/usr/local/bin/vpsctl'"
+case "$cmd" in "$pre"*) ;; *) echo "lệnh lạ: $cmd" >&2; exit 1 ;; esac
+exec sh -c "python3 '$HERE/../../agent/vpsctl'${cmd#"$pre"}"

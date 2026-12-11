@@ -1,0 +1,187 @@
+<?php
+declare(strict_types=1);
+
+/* =====================================================================
+ *  VPS PORTAL - quản lý VPS nhỏ từ xa (dashboard ở local, SSH vào VPS).
+ *  Trên VPS chỉ có: user "panel" + sudo đúng một lệnh /usr/local/bin/vpsctl.
+ *  Chỉ truy cập được từ localhost; mọi thao tác ghi cần token chống CSRF.
+ * ===================================================================== */
+
+define('VPSPORTAL', 1);
+require __DIR__ . '/lib/bootstrap.php';
+require __DIR__ . '/lib/transport.php';
+
+if (PHP_SAPI !== 'cli') {
+    if (!in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    $hostHeader = strtolower((string) preg_replace('/:\d+$/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')));
+    if (!in_array($hostHeader, PORTAL_HOSTS, true)) {
+        http_response_code(403);
+        exit('Host không hợp lệ (chống DNS rebinding). Hãy mở bằng https://' . PORTAL_HOST);
+    }
+}
+
+/** Server theo ?id= / body.id, hoặc báo lỗi. */
+function needServer(string $id): array
+{
+    $s = preg_match(RE_SRV_ID, $id) ? server($id) : null;
+    if ($s === null) {
+        fail('không có server ' . $id);
+    }
+    return $s;
+}
+
+/* ---------- API đọc (GET ?part=...) ---------- */
+$part = $_GET['part'] ?? '';
+if ($part !== '') {
+    switch ($part) {
+        case 'servers':
+            $list = [];
+            foreach (servers() as $s) {
+                $c = cacheGet($s['id']);
+                $list[] = $s + [
+                    'fingerprint' => hostKeyFingerprint($s),
+                    'last'        => $c ? ['time' => $c['time'] ?? null, 'hostname' => $c['os']['hostname'] ?? null, 'os' => $c['os']['name'] ?? null] : null,
+                ];
+            }
+            $pub = is_file(sshKey() . '.pub') ? trim((string) file_get_contents(sshKey() . '.pub')) : null;
+            out(['ok' => true, 'servers' => $list, 'pubkey' => $pub, 'installer' => realpath(__DIR__ . '/../agent/install-remote.sh') ?: null]);
+
+        case 'status':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $r = vpsctl($s, ['status'], 40);
+            if ($r['ok']) {
+                cachePut($s['id'], $r);
+                out($r + ['live' => true]);
+            }
+            $c = cacheGet($s['id']);
+            out(['ok' => false, 'error' => $r['error'] ?? 'lỗi', 'conn' => $r['conn'] ?? false, 'cached' => $c]);
+
+        default:
+            fail('bad request', 400);
+    }
+}
+
+/* ---------- API ghi (POST ?act=...) ---------- */
+$act = $_GET['act'] ?? '';
+if ($act !== '') {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        fail('chỉ nhận POST', 405);
+    }
+    if (!hash_equals(portalToken(), (string) ($_SERVER['HTTP_X_PORTAL_TOKEN'] ?? ''))) {
+        fail('Token không hợp lệ. Tải lại trang.', 403);
+    }
+    $origin = (string) ($_SERVER['HTTP_ORIGIN'] ?? '');
+    if ($origin !== '' && !in_array(strtolower((string) parse_url($origin, PHP_URL_HOST)), PORTAL_HOSTS, true)) {
+        fail('Origin không hợp lệ', 403);
+    }
+    $in = json_decode((string) file_get_contents('php://input'), true);
+    $in = is_array($in) ? $in : [];
+    switch ($act) {
+        case 'key-create':
+            $pub = sshEnsureKey();
+            $pub ? out(['ok' => true, 'pubkey' => $pub, 'out' => 'Đã tạo key cho dashboard']) : fail('không tạo được key (ssh-keygen)');
+
+        case 'server-save':
+            [$s, $err] = serverValidate($in);
+            if ($err !== null) {
+                fail($err);
+            }
+            $old = server($s['id']);
+            if ($old && empty($in['update'])) {
+                fail('đã có server mã ' . $s['id']);
+            }
+            if ($old) {
+                sshClose($old);   // host/cổng/user có thể đã đổi
+            }
+            serverSave($s) ? out(['ok' => true, 'id' => $s['id'], 'out' => 'Đã lưu ' . $s['name']]) : fail('không ghi được servers.json');
+
+        case 'server-delete':
+            $s = needServer((string) ($in['id'] ?? ''));
+            sshClose($s);
+            serverDelete($s['id']) ? out(['ok' => true, 'out' => 'Đã xóa ' . $s['name'] . ' khỏi dashboard (VPS không bị đụng tới)']) : fail('không ghi được servers.json');
+
+        case 'server-test':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $r = vpsctl($s, ['ping'], 20);
+            if (!$r['ok']) {
+                out(['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+            }
+            out(['ok' => true, 'out' => 'Kết nối OK (' . $r['_ms'] . ' ms), vpsctl chạy bằng ' . (($r['uid'] ?? -1) === 0 ? 'root' : 'uid ' . $r['uid']),
+                 'fingerprint' => hostKeyFingerprint($s)]);
+
+        case 'hostkey-forget':
+            $s = needServer((string) ($in['id'] ?? ''));
+            sshClose($s);
+            hostKeyForget($s);
+            out(['ok' => true, 'out' => 'Đã quên host key của ' . $s['host'] . '. Lần kết nối tới sẽ nhận key mới.']);
+
+        default:
+            fail('lệnh không hợp lệ', 400);
+    }
+}
+?><!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
+<title>VPS Portal</title>
+<script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
+<link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
+<link rel="stylesheet" href="assets/vps.css?v=<?= (int) @filemtime(__DIR__ . '/assets/vps.css') ?>">
+</head>
+<body>
+<aside class="sidebar" id="sidebar">
+  <div class="brand"><span class="logo">VP</span><span>VPS Portal</span></div>
+  <nav id="nav">
+    <div class="navgroup">Server</div>
+    <div id="srv-nav"></div>
+    <a data-tab="add" title="Thêm server"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Thêm server</span></a>
+  </nav>
+  <div class="side-foot muted small">Dashboard chạy ở máy này, SSH vào VPS bằng user <span class="mono"><?= PANEL_USER ?></span>.</div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
+<div class="content">
+<header>
+  <div class="top">
+    <button type="button" class="menubtn" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <h1 id="page-title">VPS Portal</h1>
+    <div class="bar-actions">
+      <span id="stamp"></span>
+      <label><input type="checkbox" id="auto" checked> <span>tự làm mới (30s)</span></label>
+      <button id="reload">Làm mới</button>
+    </div>
+  </div>
+</header>
+
+<main id="tab-server" class="tab" hidden>
+  <div class="banner" id="srv-banner" hidden></div>
+  <section class="card wide" id="c-head"></section>
+  <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
+  <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>
+  <section class="card" id="c-security"><h2>Bảo mật &amp; cấu hình</h2><div class="muted">đang tải…</div></section>
+  <section class="card" id="c-versions"><h2>Phần mềm đã cài</h2><div class="muted">đang tải…</div></section>
+  <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
+</main>
+
+<main id="tab-add" class="tab" hidden>
+  <section class="card wide" id="c-setup"></section>
+  <section class="card">
+    <h2>Thêm server vào dashboard</h2>
+    <form id="srvForm" class="newform" autocomplete="off">
+      <label class="fld"><span>Tên hiển thị</span><input type="text" name="name" placeholder="lab-2gb" maxlength="60" required></label>
+      <label class="fld"><span>Host (IP hoặc tên miền)</span><input type="text" name="host" placeholder="103.x.x.x" required></label>
+      <label class="fld"><span>Cổng SSH</span><input type="number" name="port" value="22" min="1" max="65535" required></label>
+      <label class="fld"><span>User SSH</span><input type="text" name="user" value="<?= PANEL_USER ?>" required pattern="[a-z_][a-z0-9_\-]{0,31}"></label>
+      <div class="actions" style="justify-content:flex-end"><button class="primary" type="submit">Lưu &amp; kết nối thử</button></div>
+    </form>
+  </section>
+</main>
+</div><!-- .content -->
+
+<script type="module" src="assets/js/app.js?v=<?= (int) @filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>
+</body>
+</html>
