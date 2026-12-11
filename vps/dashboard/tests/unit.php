@@ -74,6 +74,37 @@ $r = vpsctl($s, ['ping']);
 check('cổng đóng → báo sai cổng', !$r['ok'] && str_contains($r['error'], 'sai cổng'), json_encode($r));
 putenv('FAKE_SSH_MODE=ok');
 
+echo "▶ Giai đoạn 1: kiểm kê, dịch vụ, job (qua ssh giả)\n";
+$r = vpsctl($s, ['inventory'], 60);
+check('inventory: đủ các phần', $r['ok'] && isset($r['nginx'], $r['supervisor'], $r['units'], $r['mysql'], $r['cron'], $r['certs'], $r['users'], $r['panel']), substr(json_encode($r), 0, 200));
+$r = vpsctl($s, ['svc', 'kill', 'nginx']);
+check('svc: hành động lạ bị từ chối', !$r['ok'] && str_contains($r['error'], 'dùng: svc'));
+$r = vpsctl($s, ['svc', 'stop', 'sshd.service']);
+check('svc: unit ngoài danh sách bị từ chối', !$r['ok'] && str_contains($r['error'], 'không nằm trong danh sách'));
+$r = vpsctl($s, ['job-start', 'php-install', '5.6']);
+check('job-start: phiên bản PHP lạ bị từ chối', !$r['ok'] && str_contains($r['error'], 'phiên bản PHP'));
+$r = vpsctl($s, ['logs', 'file', '/etc/shadow']);
+check('logs: không đọc file tùy ý', !$r['ok'] && $r['error'] === 'log không hợp lệ');
+$st = "$tmp/vstate";
+mkdir("$st/jobs", 0700, true);
+$jid = '20261211-120000-abcd';
+file_put_contents("$st/jobs/$jid.json", json_encode(['id' => $jid, 'kind' => 'redis-install', 'params' => [], 'title' => 'Cài Redis', 'start' => 1]));
+file_put_contents("$st/jobs/$jid.log", "▶ bước 1\n✔ Xong\n");
+file_put_contents("$st/jobs/$jid.exit", '0');
+putenv("VPSCTL_STATE=$st");
+$r = vpsctl($s, ['job-status', $jid, '0']);
+check('job-status: đọc log + trạng thái xong', $r['ok'] && $r['state'] === 'done' && str_contains($r['text'], 'Xong') && $r['offset'] === strlen("▶ bước 1\n✔ Xong\n"), json_encode($r));
+$r = vpsctl($s, ['jobs']);
+check('jobs: liệt kê', $r['ok'] && ($r['jobs'][0]['id'] ?? '') === $jid);
+putenv('VPSCTL_STATE');
+$agent = escapeshellarg(__DIR__ . '/../../agent/vpsctl');
+$dry = (string) shell_exec("VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd php-install 8.3 2>&1");
+check('dry-run cài PHP: giữ cấu hình cũ (confold), không Apache, pool ondemand',
+    str_contains($dry, 'force-confold') && str_contains($dry, 'php8.3-fpm') && !preg_match('/^\$ apt-get install.*apache/mi', $dry) && str_contains($dry, 'pm = ondemand'), $dry);
+$dry = (string) shell_exec("VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd mysql-tune 2>&1");
+check('dry-run MySQL: chỉ ghi file, không restart', str_contains($dry, 'zz-vpsportal.cnf') && !str_contains($dry, 'systemctl restart'), $dry);
+check('RE_ARG chặn khoảng trắng / dấu chấm phẩy', !preg_match(RE_ARG, 'a b') && !preg_match(RE_ARG, 'a;b') && preg_match(RE_ARG, 'php8.3-fpm.service') === 1);
+
 echo "▶ Hết giờ\n";
 $t = mono();
 [$code] = runArgv(['sleep', '5'], 1);

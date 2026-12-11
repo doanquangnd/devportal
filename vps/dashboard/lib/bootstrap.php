@@ -9,6 +9,9 @@ const PORTAL_HOSTS = [PORTAL_HOST];
 const VPSCTL       = '/usr/local/bin/vpsctl';
 const PANEL_USER   = 'panel';
 const RE_SRV_ID    = '/^[a-z0-9][a-z0-9-]{0,30}$/';
+const RE_JOB_ID    = '/^\d{8}-\d{6}-[0-9a-f]{4}$/';
+const RE_ARG       = '/^[A-Za-z0-9@._-]{1,64}$/';   // tham số gửi cho vpsctl (vpsctl còn kiểm tra kỹ hơn)
+const SVC_ACTIONS  = ['start', 'stop', 'restart', 'reload', 'enable', 'disable'];
 const RE_SSH_USER  = '/^[a-z_][a-z0-9_-]{0,31}$/';
 // hostname (có dấu chấm hoặc không), IPv4, IPv6 (không ngoặc)
 const RE_HOSTNAME  = '/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/';
@@ -151,6 +154,7 @@ function serverDelete(string $id): bool
 {
     $list = array_values(array_filter(servers(), static fn ($s) => $s['id'] !== $id));
     @unlink(dataDir('cache') . "/$id.json");
+    @unlink(dataDir('cache') . "/$id.inventory.json");
     return writeAtomic(dataDir() . '/servers.json', json_encode($list, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 }
 

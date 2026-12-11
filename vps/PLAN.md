@@ -198,3 +198,18 @@ Mỗi giai đoạn: test bằng một VPS thật hoặc container/VM Ubuntu sạ
 - Test: `php dashboard/tests/unit.php` (ssh giả chạy vpsctl tại máy, 34 kiểm tra).
 
 Việc còn lại của giai đoạn 0: chạy `install-remote.sh` với VPS thật, kiểm tra ControlMaster và `sudo -n` qua user `panel`.
+
+### Giai đoạn 1 — phần code xong (2026-12-11), chờ triển khai lên VPS
+VPS thật đang chạy **FlashPanel** (agent cổng 2022, supervisor, nginx 1.30.4, MySQL 8.0, Node 24, chưa có PHP-FPM/Redis/PostgreSQL; 1 CPU, swap 1,5GB).
+Quyết định: **thay hẳn FlashPanel** nhưng **site đang chạy không được gián đoạn** → kiểm kê trước, chuyển dần, gỡ FlashPanel sau cùng (có xác nhận).
+
+- `vpsctl` 0.3.0:
+  - `inventory` (chỉ đọc): site nginx (phân tích `nginx -T`: server_name, root, proxy_pass/fastcgi_pass, SSL), supervisor, unit tự tạo, MySQL (DB + dung lượng + user), cron, chứng chỉ Let's Encrypt, user đăng nhập được, dấu vết FlashPanel (unit, tiến trình, thư mục, cổng).
+  - `svc`: start/stop/restart/reload/enable/disable cho dịch vụ trong danh sách; nginx luôn `nginx -t` trước; ssh chỉ cho reload; reload báo lỗi nếu dịch vụ không hỗ trợ.
+  - `logs`: journal theo dịch vụ, file log cố định (nginx, mysql, syslog, auth, fail2ban).
+  - Job nền (`job-start/job-status/jobs`, unit `vpsctl-job-<id>`, log ở /var/lib/vpsctl/jobs, mỗi lúc một job apt): cài PHP 7.4–8.4 + extension, tối ưu pool PHP (ondemand), Redis (64MB), PostgreSQL 14–17 (PGDG, 64MB), Node (nodejs.org + SHA256, /opt/node/<ver>), uv, fail2ban (theo cổng SSH thật), cấu hình MySQL 2GB (**không tự restart**), swappiness, apt update.
+  - apt luôn `--force-confold` + `NEEDRESTART_MODE=l`: không đổi cấu hình đang chạy, không tự restart dịch vụ.
+- Dashboard: tab con Tổng quan (dịch vụ có nút Reload/Restart/Dừng/Log, xác nhận khi gây gián đoạn) · Cài đặt · Kiểm kê · Job (console theo dõi log theo offset, ghép đúng UTF-8).
+- Test: 44 kiểm tra (thêm dry-run của bộ cài: không kéo Apache, MySQL không restart).
+
+Tiếp theo: triển khai vpsctl 0.3.0 lên VPS → chạy Kiểm kê → lập danh sách chuyển site khỏi FlashPanel.

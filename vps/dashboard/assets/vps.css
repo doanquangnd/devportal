@@ -4,3 +4,11 @@
 .kpi-value.warn{color:var(--warn)}.kpi-value.bad{color:var(--bad)}
 #c-head .kv{margin-top:4px}
 #srv-banner{white-space:normal}
+.subtabs{grid-column:1/-1;justify-self:start}
+.contents[hidden]{display:none}
+.invh{font-size:13px;margin:18px 0 8px;font-weight:600}
+.extgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px 12px}
+.extgrid label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.extgrid input{width:auto}
+.actions.nowrap{flex-wrap:nowrap}
+#c-services td:last-child{white-space:nowrap}

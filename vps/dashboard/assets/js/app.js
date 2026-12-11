@@ -1,5 +1,6 @@
 /* VPS Portal: danh sách server, trạng thái một server (qua vpsctl status), thêm server. */
 import { $, $$, esc, fmtBytes, fmtDur, get, level, pct, post, toast, toastResult } from './core.js';
+import { initManage, onStatus, resetServer, serviceActions } from './manage.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -30,7 +31,7 @@ function show(view, id) {
   document.title = $('#page-title').textContent + ' · VPS Portal';
   history.replaceState(null, '', view === 'server' ? '#srv=' + id : '#add');
   setSidebar(false);
-  if (view === 'server') { st = null; netPrev = null; renderServer(); loadStatus(); } else renderSetup();
+  if (view === 'server') { st = null; netPrev = null; resetServer(); renderServer(); loadStatus(); } else renderSetup();
 }
 $('#nav').addEventListener('click', (e) => {
   const a = e.target.closest('a');
@@ -62,6 +63,7 @@ async function loadStatus() {
   if (r.ok && st?.ok && st.net && r.time > st.time) netPrev = { ...st.net, time: st.time };
   st = r;
   renderServer();
+  onStatus();
   $('#stamp').textContent = r.ok ? `cập nhật ${new Date().toLocaleTimeString('vi-VN')} · ${r._ms} ms` : 'mất kết nối';
 }
 
@@ -130,13 +132,16 @@ function renderServices(d) {
       <td>${tag(cls, s.active === 'active' ? s.sub : s.active)}${s.restarts ? tag('warn', s.restarts + ' lần restart') : ''}</td>
       <td>${s.enabled === 'enabled' ? '<span class="muted">tự chạy</span>' : esc(s.enabled)}</td>
       <td class="num">${s.mem != null ? fmtBytes(s.mem) : '–'}</td>
-      <td class="num">${s.uptime != null ? fmtDur(s.uptime) : '–'}</td></tr>`;
+      <td class="num">${s.uptime != null ? fmtDur(s.uptime) : '–'}</td>
+      <td>${serviceActions(s)}</td></tr>`;
   }).join('');
   const total = d.services.reduce((a, s) => a + (s.mem || 0), 0);
   $('#c-services').innerHTML = `<h2>Dịch vụ</h2><div class="scroll"><table>
-    <tr><th>Dịch vụ</th><th>Trạng thái</th><th>Khởi động</th><th class="num">RAM</th><th class="num">Đã chạy</th></tr>${rows}
-    <tr><td colspan="3" class="muted">Tổng RAM các dịch vụ trên</td><td class="num"><b>${fmtBytes(total)}</b></td><td></td></tr></table></div>
-    <div class="muted small">Bật/tắt, cài thêm dịch vụ: giai đoạn 1.</div>`;
+    <tr><th>Dịch vụ</th><th>Trạng thái</th><th>Khởi động</th><th class="num">RAM</th><th class="num">Đã chạy</th><th></th></tr>${rows}
+    <tr><td colspan="3" class="muted">Tổng RAM các dịch vụ trên</td><td class="num"><b>${fmtBytes(total)}</b></td><td colspan="2"></td></tr></table></div>
+    <div class="actions" style="margin-top:8px"><span class="muted small">Log file:</span>
+      ${['nginx-error', 'nginx-access', 'mysql-error', 'syslog', 'auth', 'fail2ban'].map((f) => `<button type="button" class="sm" data-log-file="${f}">${f}</button>`).join('')}</div>
+    <div class="muted small">Reload: nạp lại cấu hình, không gián đoạn. Restart/Dừng nginx, PHP, MySQL… sẽ làm site gián đoạn: luôn hỏi lại. nginx luôn được kiểm tra <span class="mono">nginx -t</span> trước.</div>`;
 }
 
 function renderSecurity(d) {
@@ -250,6 +255,8 @@ function schedule() {
   timer = setInterval(() => { if ($('#auto').checked && !document.hidden && cur) loadStatus(); }, 30000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#auto').checked) loadStatus(); });
+
+initManage({ cur: () => cur, status: () => (st?.ok ? st : st?.cached || null), reload: () => loadStatus() });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }

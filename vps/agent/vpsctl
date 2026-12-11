@@ -19,8 +19,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.0"
-STATE_DIR = "/var/lib/vpsctl"
+VERSION = "0.3.0"
+STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
 WATCH_UNITS = [
@@ -286,6 +286,717 @@ def cmd_status(args):
     }
 
 
+# ---------------------------------------------------------------- inventory (chỉ đọc)
+
+def nginx_sites():
+    code, text = run(["nginx", "-T"], timeout=15, merge=True)
+    if code != 0:
+        return {"ok": False, "error": text.strip()[-300:]}
+    # gom token theo file; khối server { ... } ở cấp http
+    files = {}
+    order = []
+    cur = None
+    for line in text.splitlines():
+        m = re.match(r"^# configuration file (.+):$", line)
+        if m:
+            cur = m.group(1)
+            if cur not in files:
+                files[cur] = []
+                order.append(cur)
+            continue
+        if cur is not None:
+            files[cur].append(re.sub(r"(^|\s)#.*$", "", line))
+    sites = []
+    for f in order:
+        body = "\n".join(files[f])
+        for blk in _server_blocks(body):
+            d = _directives(blk)
+            locs = re.findall(r"\blocation\s+([^{]+?)\s*\{", blk)
+            proxy = sorted(set(re.findall(r"\bproxy_pass\s+([^;]+);", blk)))
+            fcgi = sorted(set(re.findall(r"\bfastcgi_pass\s+([^;]+);", blk)))
+            sites.append({
+                "file": f,
+                "server_name": d.get("server_name", [""])[0].split(),
+                "listen": [l.split()[0] for l in d.get("listen", [])],
+                "ssl": any("ssl" in l.split() for l in d.get("listen", [])) or "ssl_certificate" in d,
+                "root": (d.get("root") or [None])[0],
+                "cert": (d.get("ssl_certificate") or [None])[0],
+                "proxy_pass": proxy,
+                "fastcgi_pass": fcgi,
+                "locations": len(locs),
+                "enabled": "/sites-enabled/" in f or "/conf.d/" in f or f.endswith("nginx.conf"),
+            })
+    return {"ok": True, "files": order, "sites": sites}
+
+
+def _server_blocks(body):
+    """Các khối `server { ... }` (khớp ngoặc), bỏ qua server trong upstream."""
+    out = []
+    for m in re.finditer(r"(?<![\w.-])server\s*\{", body):
+        # bỏ "server" là chỉ thị trong upstream (dạng `server 127.0.0.1:9000;` không có {) -> regex đã yêu cầu {
+        start = m.end()
+        depth = 1
+        i = start
+        while i < len(body) and depth:
+            if body[i] == "{":
+                depth += 1
+            elif body[i] == "}":
+                depth -= 1
+            i += 1
+        out.append(body[start:i - 1])
+    return out
+
+
+def _directives(blk):
+    """Chỉ thị cấp server (không vào trong location { })."""
+    d = {}
+    depth = 0
+    buf = ""
+    for ch in blk:
+        if ch == "{":
+            depth += 1
+            buf = ""
+        elif ch == "}":
+            depth -= 1
+            buf = ""
+        elif ch == ";":
+            if depth == 0:
+                parts = buf.strip().split(None, 1)
+                if parts:
+                    d.setdefault(parts[0], []).append(parts[1].strip() if len(parts) > 1 else "")
+            buf = ""
+        else:
+            buf += ch
+    return d
+
+
+def supervisor_programs():
+    progs = []
+    for f in sorted(glob.glob("/etc/supervisor/conf.d/*.conf")):
+        name = None
+        for line in read(f).splitlines():
+            m = re.match(r"^\s*\[program:([^\]]+)\]", line)
+            if m:
+                name = m.group(1).strip()
+                progs.append({"name": name, "file": f})
+                continue
+            m = re.match(r"^\s*(command|directory|user|autostart|numprocs)\s*=\s*(.*)$", line)
+            if m and name and progs:
+                progs[-1][m.group(1)] = m.group(2).strip()
+    code, out = run(["supervisorctl", "status"], timeout=10)
+    state = {}
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) >= 2:
+            state[f[0]] = f[1]
+    for p in progs:
+        p["state"] = next((v for k, v in state.items() if k == p["name"] or k.startswith(p["name"] + ":")), None)
+    return progs
+
+
+def custom_units():
+    """Unit systemd tự tạo (file thật trong /etc/systemd/system, không phải symlink)."""
+    res = []
+    for f in sorted(glob.glob("/etc/systemd/system/*.service") + glob.glob("/etc/systemd/system/*.timer")):
+        if os.path.islink(f):
+            continue
+        txt = read(f)
+        m = re.search(r"^ExecStart=(.*)$", txt, re.M)
+        u = re.search(r"^User=(.*)$", txt, re.M)
+        res.append({"unit": os.path.basename(f), "exec": m.group(1).strip()[:200] if m else None, "user": u.group(1).strip() if u else None})
+    if res:
+        code, out = run(["systemctl", "show", "--no-pager", "-p", "Id,ActiveState,UnitFileState"] + [r["unit"] for r in res])
+        st = {}
+        for block in out.strip().split("\n\n"):
+            p = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+            st[p.get("Id")] = p
+        for r in res:
+            r["active"] = st.get(r["unit"], {}).get("ActiveState")
+            r["enabled"] = st.get(r["unit"], {}).get("UnitFileState")
+    return res
+
+
+def mysql_inventory():
+    cnf = "/etc/mysql/debian.cnf"
+    base = ["mysql", "--defaults-file=" + cnf] if os.path.exists(cnf) else ["mysql", "-uroot"]
+    q = ("SELECT s.schema_name, COALESCE(SUM(t.data_length+t.index_length),0), COUNT(t.table_name) "
+         "FROM information_schema.schemata s LEFT JOIN information_schema.tables t ON t.table_schema=s.schema_name "
+         "WHERE s.schema_name NOT IN ('mysql','information_schema','performance_schema','sys') GROUP BY s.schema_name")
+    code, out = run(base + ["-N", "-B", "-e", q], timeout=15, merge=True)
+    if code != 0:
+        return {"ok": False, "error": out.strip()[-300:]}
+    dbs = []
+    for line in out.splitlines():
+        f = line.split("\t")
+        if len(f) == 3:
+            dbs.append({"name": f[0], "size": int(f[1]), "tables": int(f[2])})
+    code, out = run(base + ["-N", "-B", "-e", "SELECT user,host FROM mysql.user WHERE user NOT IN "
+                            "('mysql.sys','mysql.session','mysql.infoschema','debian-sys-maint')"], timeout=10)
+    users = [dict(zip(("user", "host"), l.split("\t"))) for l in out.splitlines() if "\t" in l]
+    return {"ok": True, "databases": dbs, "users": users}
+
+
+def crontabs():
+    res = []
+    for f in sorted(glob.glob("/var/spool/cron/crontabs/*")):
+        for line in read(f).splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and not re.match(r"^\s*\w+=", line):
+                res.append({"user": os.path.basename(f), "line": line.strip()[:300]})
+    for f in sorted(glob.glob("/etc/cron.d/*")):
+        if os.path.basename(f).startswith(".") or os.path.basename(f) in ("e2scrub_all", "popularity-contest", "certbot", "php", "sysstat"):
+            continue
+        for line in read(f).splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and not re.match(r"^\s*\w+=", line):
+                res.append({"user": "cron.d/" + os.path.basename(f), "line": line.strip()[:300]})
+    return res
+
+
+def certificates():
+    res = []
+    for d in sorted(glob.glob("/etc/letsencrypt/live/*/")):
+        name = os.path.basename(d.rstrip("/"))
+        code, out = run(["openssl", "x509", "-in", d + "cert.pem", "-noout", "-enddate", "-ext", "subjectAltName"], timeout=5)
+        m = re.search(r"notAfter=(.+)", out)
+        exp = None
+        if m:
+            try:
+                exp = int(time.mktime(time.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z")))
+            except ValueError:
+                pass
+        res.append({"name": name, "expires": exp, "domains": re.findall(r"DNS:([^,\s]+)", out)})
+    return res
+
+
+def login_users():
+    res = []
+    for line in read("/etc/passwd").splitlines():
+        f = line.split(":")
+        if len(f) >= 7 and f[2].isdigit() and (int(f[2]) >= 1000 or f[0] == "root") and int(f[2]) < 65534:
+            res.append({"user": f[0], "uid": int(f[2]), "home": f[5], "shell": f[6],
+                        "login": not f[6].endswith(("nologin", "false"))})
+    return res
+
+
+def flashpanel_footprint():
+    """Dấu vết FlashPanel (hoặc panel khác) để lên kế hoạch gỡ: unit, tiến trình, thư mục, user."""
+    hits = {"units": [], "procs": [], "paths": [], "users": [], "ports": []}
+    code, out = run(["systemctl", "list-unit-files", "--no-legend", "--no-pager", "*flash*", "*panel*"])
+    hits["units"] = [l.split()[0] for l in out.splitlines() if l.split() and "vpsctl" not in l]
+    code, out = run(["ps", "-eo", "pid,user,rss,args", "--no-headers"])
+    for line in out.splitlines():
+        if re.search(r"flash", line, re.I):
+            f = line.split(None, 3)
+            hits["procs"].append({"pid": int(f[0]), "user": f[1], "rss": int(f[2]) * 1024, "cmd": f[3][:200]})
+    for p in ["/opt/flashpanel", "/etc/flashpanel", "/var/lib/flashpanel", "/home/flashpanel", "/root/.flashpanel",
+              "/usr/local/flashpanel", "/var/log/flashpanel", "/usr/local/bin/flashpanel"] + glob.glob("/opt/*flash*"):
+        if os.path.exists(p) and p not in hits["paths"]:
+            hits["paths"].append(p)
+    hits["users"] = [u["user"] for u in login_users() if "flash" in u["user"]]
+    hits["ports"] = [p for p in ports() if p["proc"] and "flash" in p["proc"].lower()]
+    return hits
+
+
+def cmd_inventory(args):
+    return {
+        "nginx": nginx_sites(),
+        "supervisor": supervisor_programs(),
+        "units": custom_units(),
+        "mysql": mysql_inventory(),
+        "cron": crontabs(),
+        "certs": certificates(),
+        "users": login_users(),
+        "panel": flashpanel_footprint(),
+    }
+
+
+# ---------------------------------------------------------------- dịch vụ
+
+SVC_ACTIONS = ("start", "stop", "restart", "reload", "enable", "disable")
+# dừng / restart ssh từ xa = tự cắt đường quản trị: chỉ cho reload
+SVC_KEEP = {"ssh.service": ("reload",)}
+
+
+def svc_check(unit):
+    if not unit.endswith(".service"):
+        unit += ".service"
+    if not RE_UNIT.match(unit) or not any(fnmatch.fnmatch(unit, p) for p in WATCH_UNITS):
+        raise Fail("dịch vụ không nằm trong danh sách quản lý: " + unit)
+    if unit not in unit_names():
+        raise Fail("không có dịch vụ " + unit + " trên máy")
+    return unit
+
+
+def unit_prop(unit, *props):
+    code, out = run(["systemctl", "show", "--no-pager", "-p", ",".join(props), unit])
+    return dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+
+
+def nginx_test():
+    code, out = run(["nginx", "-t"], timeout=20, merge=True)
+    if code != 0:
+        raise Fail("nginx -t báo lỗi, không làm tiếp:\n" + out.strip()[-1500:])
+
+
+def cmd_svc(args):
+    if len(args) != 2 or args[0] not in SVC_ACTIONS:
+        raise Fail("dùng: svc <%s> <unit>" % "|".join(SVC_ACTIONS))
+    action, unit = args[0], svc_check(args[1])
+    allowed = SVC_KEEP.get(unit)
+    if allowed and action not in allowed and action not in ("start", "enable"):
+        raise Fail("%s %s sẽ cắt kết nối quản trị: chỉ cho phép %s" % (action, unit, ", ".join(allowed)))
+    if unit == "nginx.service" and action in ("start", "restart", "reload"):
+        nginx_test()
+    if action == "reload" and unit_prop(unit, "CanReload").get("CanReload") != "yes":
+        raise Fail(unit + " không hỗ trợ reload: phải restart (gián đoạn vài giây)")
+    run(["systemctl", action, unit], timeout=120, check=True)
+    p = unit_prop(unit, "ActiveState", "SubState", "UnitFileState")
+    return {"out": "✔ %s %s → %s (%s)" % (action, unit, p.get("ActiveState"), p.get("SubState")), "state": p}
+
+
+# ---------------------------------------------------------------- log
+
+LOG_FILES = {
+    "nginx-error": "/var/log/nginx/error.log",
+    "nginx-access": "/var/log/nginx/access.log",
+    "mysql-error": "/var/log/mysql/error.log",
+    "syslog": "/var/log/syslog",
+    "auth": "/var/log/auth.log",
+    "fail2ban": "/var/log/fail2ban.log",
+}
+
+
+def tail_file(path, n, max_bytes=1 << 20):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError as e:
+        raise Fail("không đọc được %s: %s" % (path, e.strerror))
+    lines = data.decode("utf-8", "replace").splitlines()
+    return "\n".join(lines[-n:]), size
+
+
+def cmd_logs(args):
+    if len(args) < 2:
+        raise Fail("dùng: logs unit <unit> [n] | logs file <%s> [n]" % "|".join(LOG_FILES))
+    kind, name = args[0], args[1]
+    n = int(args[2]) if len(args) > 2 and args[2].isdigit() else 200
+    n = max(10, min(n, 2000))
+    if kind == "unit":
+        unit = svc_check(name) if not name.startswith("vpsctl-job-") else name
+        code, out = run(["journalctl", "-u", unit, "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=20)
+        return {"source": "journalctl -u " + unit, "text": out[-(1 << 20):]}
+    if kind == "file":
+        if name not in LOG_FILES:
+            raise Fail("log không hợp lệ")
+        text, size = tail_file(LOG_FILES[name], n)
+        return {"source": LOG_FILES[name], "text": text, "size": size}
+    raise Fail("loại log không hợp lệ")
+
+
+# ---------------------------------------------------------------- job chạy nền
+
+JOBS_DIR = STATE_DIR + "/jobs"
+RE_JOB = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
+DRY = os.environ.get("VPSCTL_DRYRUN") == "1"     # test: chỉ in lệnh, không chạy
+PHP_VERSIONS = ("7.4", "8.0", "8.1", "8.2", "8.3", "8.4")
+PHP_EXT = ("mbstring", "xml", "curl", "zip", "mysql", "pgsql", "sqlite3", "gd", "intl", "bcmath", "opcache",
+           "redis", "imagick", "soap", "ldap", "memcached", "mongodb", "xdebug", "gmp", "readline", "igbinary")
+PHP_EXT_DEFAULT = ("mbstring", "xml", "curl", "zip", "mysql", "sqlite3", "gd", "intl", "bcmath", "opcache", "redis", "readline")
+PG_VERSIONS = ("14", "15", "16", "17")
+NODE_MAJORS = ("18", "20", "22", "24")
+
+
+def _one_of(choices, what):
+    def check(p):
+        if len(p) != 1 or p[0] not in choices:
+            raise Fail("%s phải là một trong: %s" % (what, ", ".join(choices)))
+        return p
+    return check
+
+
+def _none(p):
+    if p:
+        raise Fail("lệnh này không nhận tham số")
+    return p
+
+
+def _php_ext(p):
+    if len(p) < 2 or p[0] not in PHP_VERSIONS:
+        raise Fail("dùng: php-ext <phiên bản PHP> <extension...>")
+    bad = [e for e in p[1:] if e not in PHP_EXT]
+    if bad:
+        raise Fail("extension không hỗ trợ: " + ", ".join(bad))
+    return [p[0]] + sorted(set(p[1:]))
+
+
+# kind -> (kiểm tra tham số, tiêu đề, dùng apt?)
+JOB_KINDS = {
+    "php-install": (_one_of(PHP_VERSIONS, "phiên bản PHP"), "Cài PHP-FPM {0}", True),
+    "php-ext": (_php_ext, "PHP {0}: cài extension", True),
+    "php-tune": (_one_of(PHP_VERSIONS, "phiên bản PHP"), "PHP-FPM {0}: pool tiết kiệm RAM", False),
+    "redis-install": (_none, "Cài Redis", True),
+    "pg-install": (_one_of(PG_VERSIONS, "phiên bản PostgreSQL"), "Cài PostgreSQL {0}", True),
+    "node-install": (_one_of(NODE_MAJORS, "phiên bản Node"), "Cài Node {0}", False),
+    "uv-install": (_none, "Cài uv (Python)", False),
+    "fail2ban-install": (_none, "Cài fail2ban (chặn dò mật khẩu SSH)", True),
+    "mysql-tune": (_none, "MySQL: cấu hình cho RAM 2GB", False),
+    "swappiness": (_none, "Kernel: vm.swappiness=10", False),
+    "apt-update": (_none, "apt update (xem gói có thể nâng cấp)", True),
+}
+
+
+def job_paths(jid):
+    return JOBS_DIR + "/" + jid + ".log", JOBS_DIR + "/" + jid + ".json", JOBS_DIR + "/" + jid + ".exit"
+
+
+def job_state(jid):
+    log, meta, ex = job_paths(jid)
+    if os.path.exists(ex):
+        code = int((read(ex).strip() or "1"))
+        return ("done" if code == 0 else "failed"), code
+    code, out = run(["systemctl", "is-active", "vpsctl-job-" + jid])
+    if out.strip() in ("active", "activating"):
+        return "running", None
+    return "lost", None   # unit đã mất mà không ghi mã thoát (bị kill, reboot)
+
+
+def running_jobs():
+    res = []
+    for m in sorted(glob.glob(JOBS_DIR + "/*.json"))[-50:]:
+        jid = os.path.basename(m)[:-5]
+        if RE_JOB.match(jid) and not os.path.exists(job_paths(jid)[2]) and job_state(jid)[0] == "running":
+            res.append(jid)
+    return res
+
+
+def cmd_job_start(args):
+    if not args or args[0] not in JOB_KINDS:
+        raise Fail("job không hợp lệ. Có: " + ", ".join(JOB_KINDS))
+    kind = args[0]
+    check, title, apt = JOB_KINDS[kind]
+    params = check(list(args[1:]))
+    if apt:
+        busy = [j for j in running_jobs() if JOB_KINDS.get(json.loads(read(job_paths(j)[1], "{}")).get("kind", ""), (0, 0, False))[2]]
+        if busy:
+            raise Fail("đang có job dùng apt chạy (%s): đợi xong rồi chạy tiếp" % busy[0])
+    os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
+    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
+    log, meta, ex = job_paths(jid)
+    t = title.format(*params) if params else title
+    with open(meta, "w") as f:
+        json.dump({"id": jid, "kind": kind, "params": params, "title": t, "start": int(time.time())}, f, ensure_ascii=False)
+    open(log, "w").close()
+    run(["systemd-run", "--unit", "vpsctl-job-" + jid, "--collect", "--quiet",
+         "--property=StandardOutput=append:" + log, "--property=StandardError=append:" + log,
+         "--property=RuntimeMaxSec=3600", "--setenv=DEBIAN_FRONTEND=noninteractive",
+         "--setenv=LC_ALL=C.UTF-8", os.path.realpath(sys.argv[0]), "_run", jid, kind] + params, timeout=20, check=True)
+    # dọn job cũ: giữ 40 bản gần nhất
+    for m in sorted(glob.glob(JOBS_DIR + "/*.json"))[:-40]:
+        old = os.path.basename(m)[:-5]
+        if RE_JOB.match(old) and old not in running_jobs():
+            for p in job_paths(old):
+                if os.path.exists(p):
+                    os.unlink(p)
+    return {"job": jid, "title": t}
+
+
+def cmd_job_status(args):
+    if not args or not RE_JOB.match(args[0]):
+        raise Fail("mã job không hợp lệ")
+    jid = args[0]
+    off = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+    log, meta, ex = job_paths(jid)
+    if not os.path.exists(meta):
+        raise Fail("không có job " + jid)
+    state, code = job_state(jid)
+    with open(log, "rb") as f:
+        f.seek(off)
+        chunk = f.read(256 * 1024)
+    try:
+        chunk.decode("utf-8")
+    except UnicodeDecodeError as e:   # đoạn cắt ngang một ký tự nhiều byte: để phần dở cho lần đọc sau
+        if e.start >= len(chunk) - 3:
+            chunk = chunk[:e.start]
+    return {"job": jid, "meta": json.loads(read(meta, "{}")), "state": state, "code": code,
+            "text": chunk.decode("utf-8", "replace"), "offset": off + len(chunk)}
+
+
+def cmd_jobs(args):
+    res = []
+    for m in sorted(glob.glob(JOBS_DIR + "/*.json"), reverse=True)[:20]:
+        jid = os.path.basename(m)[:-5]
+        if RE_JOB.match(jid):
+            d = json.loads(read(m, "{}"))
+            d["state"], d["code"] = job_state(jid)
+            res.append(d)
+    return {"jobs": res}
+
+
+# ----- bước trong job (chạy bên trong unit vpsctl-job-*, stdout = file log)
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def sh(argv, check=True, env=None, cwd=None):
+    import shlex
+    say("$ " + " ".join(shlex.quote(a) for a in argv))
+    if DRY:
+        return 0
+    e = dict(os.environ)
+    e.update(env or {})
+    p = subprocess.run(argv, stdout=sys.stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=e, cwd=cwd)
+    if check and p.returncode != 0:
+        raise Fail("lệnh lỗi (mã %d): %s" % (p.returncode, argv[0]))
+    return p.returncode
+
+
+def write_file(path, content, mode=0o644):
+    say("▸ ghi %s" % path)
+    for line in content.rstrip("\n").splitlines():
+        say("    " + line)
+    if DRY:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".vpsctl-tmp"
+    with open(tmp, "w") as f:
+        f.write(content)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l"}   # needrestart: chỉ liệt kê, không tự restart dịch vụ
+
+
+def apt_update():
+    sh(["apt-get", "update", "-q"], env=APT_ENV)
+
+
+def apt_install(pkgs):
+    # --force-confold: giữ file cấu hình đang có (site đang chạy không bị đổi cấu hình)
+    sh(["apt-get", "install", "-y", "-q", "--no-install-recommends",
+        "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Options::=--force-confdef"] + list(pkgs), env=APT_ENV)
+
+
+def dpkg_installed(pkg):
+    code, out = run(["dpkg-query", "-W", "-f=${Status}", pkg])
+    return code == 0 and "install ok installed" in out
+
+
+def download(url, dest):
+    import urllib.request
+    say("▸ tải " + url)
+    if DRY:
+        return
+    req = urllib.request.Request(url, headers={"User-Agent": "vpsctl/" + VERSION})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def job_php_install(v):
+    if not glob.glob("/etc/apt/sources.list.d/ondrej-*php*.list") and not glob.glob("/etc/apt/sources.list.d/ondrej-*php*.sources"):
+        say("▶ Thêm kho PPA ondrej/php")
+        apt_install(["software-properties-common", "ca-certificates"])
+        sh(["add-apt-repository", "-y", "ppa:ondrej/php"], env=APT_ENV)
+    apt_update()
+    say("▶ Cài PHP %s (chỉ FPM + CLI, không kéo Apache)" % v)
+    apt_install(["php%s-fpm" % v, "php%s-cli" % v, "php%s-common" % v] + ["php%s-%s" % (v, e) for e in PHP_EXT_DEFAULT])
+    job_php_tune(v)
+    sh(["systemctl", "enable", "--now", "php%s-fpm" % v])
+
+
+def job_php_ext(v, *exts):
+    apt_update()
+    apt_install(["php%s-%s" % (v, e) for e in exts])
+    say("▶ Reload php%s-fpm (không gián đoạn request đang chạy)" % v)
+    sh(["systemctl", "reload", "php%s-fpm" % v], check=False)
+
+
+def job_php_tune(v):
+    say("▶ Pool www của PHP %s: pm=ondemand (không giữ worker khi rảnh)" % v)
+    write_file("/etc/php/%s/fpm/pool.d/zz-vpsportal.conf" % v,
+               "; VPS Portal: tiết kiệm RAM (máy 2GB). Ghi đè pool [www] trong www.conf.\n"
+               "[www]\npm = ondemand\npm.max_children = 6\npm.process_idle_timeout = 30s\npm.max_requests = 500\n")
+    write_file("/etc/php/%s/fpm/conf.d/99-vpsportal.ini" % v,
+               "; VPS Portal\nopcache.memory_consumption=64\nopcache.interned_strings_buffer=8\n"
+               "opcache.max_accelerated_files=10000\nmemory_limit=256M\nupload_max_filesize=64M\npost_max_size=64M\n")
+    if os.path.exists("/usr/sbin/php-fpm" + v):
+        sh(["php-fpm" + v, "-t"])
+        sh(["systemctl", "reload", "php%s-fpm" % v], check=False)
+
+
+def job_redis_install():
+    apt_update()
+    apt_install(["redis-server"])
+    conf = "/etc/redis/redis.conf"
+    inc = "include /etc/redis/vpsportal.conf"
+    write_file("/etc/redis/vpsportal.conf",
+               "# VPS Portal: giới hạn RAM, chỉ nghe nội bộ\nmaxmemory 64mb\nmaxmemory-policy allkeys-lru\n"
+               "bind 127.0.0.1 -::1\nprotected-mode yes\nsupervised systemd\n")
+    if not DRY and inc not in read(conf):
+        say("▸ thêm '%s' vào %s" % (inc, conf))
+        with open(conf, "a") as f:
+            f.write("\n# VPS Portal\n" + inc + "\n")
+    sh(["chown", "redis:redis", "/etc/redis/vpsportal.conf"], check=False)
+    sh(["systemctl", "enable", "redis-server"])
+    sh(["systemctl", "restart", "redis-server"])
+
+
+def job_pg_install(v):
+    apt_update()
+    apt_install(["postgresql-common", "ca-certificates", "curl", "gnupg"])
+    if not glob.glob("/etc/apt/sources.list.d/pgdg*"):
+        say("▶ Thêm kho PGDG (apt.postgresql.org)")
+        sh(["/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh", "-y"], env=APT_ENV)
+    apt_install(["postgresql-" + v])
+    write_file("/etc/postgresql/%s/main/conf.d/vpsportal.conf" % v,
+               "# VPS Portal: máy 2GB\nshared_buffers = 64MB\neffective_cache_size = 256MB\nwork_mem = 4MB\n"
+               "maintenance_work_mem = 32MB\nmax_connections = 30\nlisten_addresses = 'localhost'\n")
+    sh(["chown", "postgres:postgres", "/etc/postgresql/%s/main/conf.d/vpsportal.conf" % v], check=False)
+    sh(["systemctl", "restart", "postgresql@%s-main" % v])
+
+
+def job_node_install(major):
+    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(os.uname().machine)
+    if not arch:
+        raise Fail("kiến trúc chưa hỗ trợ: " + os.uname().machine)
+    base = "https://nodejs.org/dist/latest-v%s.x/" % major
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="vpsctl-node-")
+    try:
+        download(base + "SHASUMS256.txt", tmp + "/SHASUMS256.txt")
+        if DRY:
+            return
+        m = re.search(r"^([0-9a-f]{64})\s+(node-v(\d+\.\d+\.\d+)-linux-%s\.tar\.xz)$" % arch, read(tmp + "/SHASUMS256.txt"), re.M)
+        if not m:
+            raise Fail("không tìm thấy bản Node %s cho %s" % (major, arch))
+        digest, name, ver = m.groups()
+        dest = "/opt/node/" + ver
+        if os.path.isfile(dest + "/bin/node"):
+            say("Node %s đã có ở %s" % (ver, dest))
+        else:
+            download(base + name, tmp + "/" + name)
+            if sha256(tmp + "/" + name) != digest:
+                raise Fail("SHA256 không khớp: bỏ cài")
+            say("✔ SHA256 khớp")
+            os.makedirs(dest, exist_ok=True)
+            sh(["tar", "-xJf", tmp + "/" + name, "-C", dest, "--strip-components=1", "--no-same-owner"])
+        link = "/opt/node/" + major
+        say("▸ %s → %s" % (link, ver))
+        if os.path.islink(link + ".tmp") or os.path.exists(link + ".tmp"):
+            os.unlink(link + ".tmp")
+        os.symlink(ver, link + ".tmp")
+        os.replace(link + ".tmp", link)
+        sh([dest + "/bin/node", "--version"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def job_uv_install():
+    arch = {"x86_64": "x86_64", "aarch64": "aarch64"}.get(os.uname().machine)
+    name = "uv-%s-unknown-linux-gnu.tar.gz" % arch
+    base = "https://github.com/astral-sh/uv/releases/latest/download/"
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="vpsctl-uv-")
+    try:
+        download(base + name + ".sha256", tmp + "/sum")
+        download(base + name, tmp + "/" + name)
+        if DRY:
+            return
+        want = read(tmp + "/sum").split()[0]
+        if sha256(tmp + "/" + name) != want:
+            raise Fail("SHA256 không khớp: bỏ cài")
+        say("✔ SHA256 khớp")
+        sh(["tar", "-xzf", tmp + "/" + name, "-C", tmp, "--no-same-owner"])
+        for b in ("uv", "uvx"):
+            src = glob.glob(tmp + "/*/" + b)
+            if src:
+                sh(["install", "-o", "root", "-g", "root", "-m", "755", src[0], "/usr/local/bin/" + b])
+        sh(["/usr/local/bin/uv", "--version"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def job_fail2ban_install():
+    apt_update()
+    apt_install(["fail2ban"])
+    port = security()["ssh_port"]
+    write_file("/etc/fail2ban/jail.d/vpsportal.conf",
+               "# VPS Portal: chặn IP dò mật khẩu SSH\n[sshd]\nenabled = true\nport = %d\nbackend = systemd\n"
+               "maxretry = 5\nfindtime = 10m\nbantime = 1h\n" % port)
+    sh(["systemctl", "enable", "fail2ban"])
+    sh(["systemctl", "restart", "fail2ban"])
+
+
+def job_mysql_tune():
+    d = "/etc/mysql/mysql.conf.d" if os.path.isdir("/etc/mysql/mysql.conf.d") else "/etc/mysql/conf.d"
+    write_file(d + "/zz-vpsportal.cnf",
+               "# VPS Portal: MySQL cho máy 2GB (cần restart MySQL để áp dụng)\n[mysqld]\n"
+               "performance_schema = OFF\ninnodb_buffer_pool_size = 128M\ninnodb_log_buffer_size = 8M\n"
+               "max_connections = 40\ntable_open_cache = 400\ntmp_table_size = 16M\nmax_heap_table_size = 16M\n"
+               "key_buffer_size = 8M\nthread_cache_size = 8\n")
+    if not DRY:
+        code, out = run(["mysqld", "--validate-config"], timeout=30, merge=True)
+        say(out.strip() or "✔ mysqld --validate-config: hợp lệ")
+        if code != 0:
+            os.unlink(d + "/zz-vpsportal.cnf")
+            raise Fail("cấu hình không hợp lệ: đã gỡ file vừa ghi")
+    say("ℹ Chưa restart MySQL (site đang chạy). Restart trong mục Dịch vụ khi tiện: gián đoạn vài giây.")
+
+
+def job_swappiness():
+    write_file("/etc/sysctl.d/90-vpsportal.conf", "# VPS Portal: hạn chế dùng swap khi còn RAM\nvm.swappiness = 10\nvm.vfs_cache_pressure = 50\n")
+    sh(["sysctl", "-p", "/etc/sysctl.d/90-vpsportal.conf"])
+
+
+def job_apt_update():
+    apt_update()
+    sh(["apt", "list", "--upgradable"], check=False)
+
+
+JOB_FUNCS = {
+    "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
+    "redis-install": job_redis_install, "pg-install": job_pg_install, "node-install": job_node_install,
+    "uv-install": job_uv_install, "fail2ban-install": job_fail2ban_install, "mysql-tune": job_mysql_tune,
+    "swappiness": job_swappiness, "apt-update": job_apt_update,
+}
+
+
+def cmd__run(args):
+    """Chạy bên trong unit vpsctl-job-<id> (do job-start tạo). In log ra stdout, ghi mã thoát vào <id>.exit."""
+    if len(args) < 2 or not RE_JOB.match(args[0]) or args[1] not in JOB_KINDS:
+        raise Fail("tham số _run không hợp lệ")
+    jid, kind = args[0], args[1]
+    params = JOB_KINDS[kind][0](list(args[2:]))
+    code = 0
+    t0 = time.monotonic()
+    try:
+        JOB_FUNCS[kind](*params)
+        say("\n✔ Xong (%ds)" % (time.monotonic() - t0))
+    except Fail as e:
+        say("\n✘ " + str(e))
+        code = 1
+    except Exception as e:   # lỗi bất ngờ: vẫn ghi mã thoát để dashboard không chờ mãi
+        say("\n✘ Lỗi: %r" % e)
+        code = 2
+    if not DRY:
+        with open(job_paths(jid)[2], "w") as f:
+            f.write(str(code))
+    sys.exit(code)
+
+
 def cmd_version(args):
     return {"version": VERSION}
 
@@ -298,6 +1009,13 @@ COMMANDS = {
     "ping": (cmd_ping, "kiểm tra kết nối + quyền root"),
     "version": (cmd_version, "phiên bản vpsctl"),
     "status": (cmd_status, "toàn bộ trạng thái server (JSON)"),
+    "inventory": (cmd_inventory, "kiểm kê: site nginx, supervisor, unit tự tạo, MySQL, cron, chứng chỉ, user, dấu vết panel khác"),
+    "svc": (cmd_svc, "svc <start|stop|restart|reload|enable|disable> <unit>"),
+    "logs": (cmd_logs, "logs unit <unit> [n] | logs file <tên> [n]"),
+    "job-start": (cmd_job_start, "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"),
+    "job-status": (cmd_job_status, "job-status <id> [offset]"),
+    "jobs": (cmd_jobs, "20 job gần nhất"),
+    "_run": (cmd__run, "(nội bộ) chạy job bên trong unit systemd"),
 }
 
 

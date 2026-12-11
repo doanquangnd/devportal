@@ -59,6 +59,36 @@ if ($part !== '') {
             $c = cacheGet($s['id']);
             out(['ok' => false, 'error' => $r['error'] ?? 'lỗi', 'conn' => $r['conn'] ?? false, 'cached' => $c]);
 
+        case 'inventory':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $r = vpsctl($s, ['inventory'], 60);
+            if ($r['ok']) {
+                cachePut($s['id'] . '.inventory', $r + ['time' => time()]);
+                out($r);
+            }
+            out(['ok' => false, 'error' => $r['error'] ?? 'lỗi', 'cached' => cacheGet($s['id'] . '.inventory')]);
+
+        case 'jobs':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['jobs'], 20));
+
+        case 'job':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $j = (string) ($_GET['job'] ?? '');
+            if (!preg_match(RE_JOB_ID, $j)) {
+                fail('mã job không hợp lệ');
+            }
+            out(vpsctl($s, ['job-status', $j, (string) max(0, (int) ($_GET['off'] ?? 0))], 20));
+
+        case 'logs':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $kind = (string) ($_GET['kind'] ?? '');
+            $name = (string) ($_GET['name'] ?? '');
+            if (!in_array($kind, ['unit', 'file'], true) || !preg_match(RE_ARG, $name)) {
+                fail('nguồn log không hợp lệ');
+            }
+            out(vpsctl($s, ['logs', $kind, $name, (string) max(10, min(2000, (int) ($_GET['n'] ?? 200)))], 30));
+
         default:
             fail('bad request', 400);
     }
@@ -112,6 +142,26 @@ if ($act !== '') {
             out(['ok' => true, 'out' => 'Kết nối OK (' . $r['_ms'] . ' ms), vpsctl chạy bằng ' . (($r['uid'] ?? -1) === 0 ? 'root' : 'uid ' . $r['uid']),
                  'fingerprint' => hostKeyFingerprint($s)]);
 
+        case 'svc':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $action = (string) ($in['action'] ?? '');
+            $unit = (string) ($in['unit'] ?? '');
+            if (!in_array($action, SVC_ACTIONS, true) || !preg_match(RE_ARG, $unit)) {
+                fail('thao tác không hợp lệ');
+            }
+            $r = vpsctl($s, ['svc', $action, $unit], 130);
+            out(['ok' => $r['ok'], 'out' => $r['ok'] ? $r['out'] : ($r['error'] ?? 'lỗi')]);
+
+        case 'job':
+            $s = needServer((string) ($in['id'] ?? ''));
+            $kind = (string) ($in['kind'] ?? '');
+            $params = array_map('strval', array_values((array) ($in['params'] ?? [])));
+            if (!preg_match(RE_ARG, $kind) || count($params) > 20 || array_filter($params, static fn ($p) => !preg_match(RE_ARG, $p))) {
+                fail('tham số không hợp lệ');
+            }
+            $r = vpsctl($s, array_merge(['job-start', $kind], $params), 30);
+            out($r['ok'] ? ['ok' => true, 'job' => $r['job'], 'title' => $r['title']] : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+
         case 'hostkey-forget':
             $s = needServer((string) ($in['id'] ?? ''));
             sshClose($s);
@@ -160,12 +210,40 @@ if ($act !== '') {
 <main id="tab-server" class="tab" hidden>
   <div class="banner" id="srv-banner" hidden></div>
   <section class="card wide" id="c-head"></section>
-  <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
-  <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>
-  <section class="card" id="c-security"><h2>Bảo mật &amp; cấu hình</h2><div class="muted">đang tải…</div></section>
-  <section class="card" id="c-versions"><h2>Phần mềm đã cài</h2><div class="muted">đang tải…</div></section>
-  <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
+  <div class="segs subtabs wide" id="subtabs" role="tablist">
+    <button type="button" class="seg on" data-sub="overview">Tổng quan</button>
+    <button type="button" class="seg" data-sub="install">Cài đặt</button>
+    <button type="button" class="seg" data-sub="inventory">Kiểm kê</button>
+    <button type="button" class="seg" data-sub="jobs">Job</button>
+  </div>
+  <div class="contents" data-pane="overview">
+    <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
+    <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>
+    <section class="card" id="c-security"><h2>Bảo mật &amp; cấu hình</h2><div class="muted">đang tải…</div></section>
+    <section class="card" id="c-versions"><h2>Phần mềm đã cài</h2><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="install" hidden>
+    <section class="card" id="c-i-php"></section>
+    <section class="card" id="c-i-db"></section>
+    <section class="card" id="c-i-runtime"></section>
+    <section class="card" id="c-i-system"></section>
+  </div>
+  <div class="contents" data-pane="inventory" hidden>
+    <section class="card wide" id="c-inv"><div class="muted">Bấm tab Kiểm kê để tải.</div></section>
+  </div>
+  <div class="contents" data-pane="jobs" hidden>
+    <section class="card wide" id="c-jobs"><div class="muted">đang tải…</div></section>
+  </div>
 </main>
+
+<dialog id="con">
+  <div class="head"><b id="con-title"></b><button type="button" id="con-close">Đóng</button></div>
+  <div id="con-extra"></div>
+  <pre class="log" id="con-out"></pre>
+  <div class="muted" id="con-status" style="margin-top:8px"></div>
+</dialog>
+<dialog id="dlg"></dialog>
 
 <main id="tab-add" class="tab" hidden>
   <section class="card wide" id="c-setup"></section>
