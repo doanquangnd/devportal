@@ -217,6 +217,15 @@ Tiếp theo: triển khai vpsctl 0.3.0 lên VPS → chạy Kiểm kê → lập 
 ### Kiểm kê VPS thật (2026-12-11, vpsctl 0.3.4)
 - Site thật: **mailchecker.dqlab.org** — frontend tĩnh `/home/mailchecker/pokemon_mail_checker/frontend/dist` + API Python (unit `mail-checker-api`, user `mailchecker`, venv, 127.0.0.1:8088), MySQL `mail_checker` (user `mail_checker@127.0.0.1`), Let's Encrypt (certbot plugin nginx, certbot.timer chạy).
 - FlashPanel: `flashpanel.service` (root, cổng 2022 mở công khai + ufw cho phép), site nginx `l5xe5sbga0ca2t.flashpanel.link` → localhost:2022, sudoers.d/nginx + supervisor cho user `flashpanel` (user không còn tồn tại), `/root/.flashpanel` không còn; **tiến trình đang chạy từ `/tmp/vCddTbcS/agent/flashpanel` (đã xóa)** từ 2026-08-05, cha là systemd.
-- User lạ: `bibabibo` (uid 997, mật khẩu khóa, không key, chưa đăng nhập, đang chạy `ssh-agent -s`).
+- User `bibabibo` (uid 997): **của chủ VPS**, không đụng tới.
 - Kho apt: nginx.org, nodesource (node 22.x; node hệ thống 24).
 - SSH: root đăng nhập bằng mật khẩu đang bật, 53 lần sai/24 giờ.
+
+### Gỡ FlashPanel + siết SSH (2026-12-11, vpsctl 0.4.0)
+- Job `flashpanel-remove`: đo mã HTTP site trước/sau (gọi thẳng nginx local) · lưu bản sao file chạy của agent (0400) + SHA256 · disable/stop unit · chuyển site nginx `*.flashpanel.link` ra backup, `nginx -t` lỗi thì trả lại · reload nginx · xóa ufw 2022 · chuyển sudoers.d chỉ chứa dòng `flashpanel ` · `visudo -c`.
+  - Kết quả: mailchecker 200 → 200 (từ ngoài cũng 200), cổng 2022 đóng, ufw còn 2018/80/443. Backup ở `/var/lib/vpsctl/backup/flashpanel-20261211-012543/`.
+  - Agent: SHA256 `b70dbb5acb07034ada7a032ac6a6b2df68a6ef7abe8b6396be2effb6973e2c59`, 30 965 313 byte.
+- Job `ssh-harden`: chỉ chạy khi sshd_config Include `sshd_config.d/*.conf`, root có key và đã đăng nhập bằng key trong 7 ngày · ghi `sshd_config.d/00-vpsportal.conf` (PasswordAuthentication no, KbdInteractive no, PermitRootLogin prohibit-password) · `sshd -t` + `sshd -T` kiểm giá trị hiệu lực, sai thì hoàn tác · reload ssh.
+  - Đã thử kết nối MỚI bằng key (root, panel): OK; đăng nhập mật khẩu bị từ chối.
+- fail2ban: jail sshd cổng 2018, 5 lần/10 phút → cấm 1 giờ.
+- Lưu ý: kernel đang chạy 6.5.0-27, gói đã cài 6.8.0-136 → cần reboot khi tiện (chưa làm); 206 gói chờ nâng cấp.

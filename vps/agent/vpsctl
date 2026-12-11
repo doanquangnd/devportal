@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.3.4"
+VERSION = "0.4.0"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -848,6 +848,8 @@ JOB_KINDS = {
     "mysql-tune": (_none, "MySQL: cấu hình cho RAM 2GB", False),
     "swappiness": (_none, "Kernel: vm.swappiness=10", False),
     "apt-update": (_none, "apt update (xem gói có thể nâng cấp)", True),
+    "flashpanel-remove": (_none, "Gỡ FlashPanel (giữ bản sao lưu)", False),
+    "ssh-harden": (_none, "SSH: chỉ đăng nhập bằng key", False),
 }
 
 
@@ -1169,7 +1171,155 @@ def job_apt_update():
     sh(["apt", "list", "--upgradable"], check=False)
 
 
+BACKUP_DIR = STATE_DIR + "/backup"
+
+
+def site_code(domain):
+    """Mã HTTP của site, gọi thẳng vào nginx local (không qua DNS/Cloudflare)."""
+    if DRY:
+        return "200"
+    code, out = run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15",
+                     "--resolve", "%s:443:127.0.0.1" % domain, "https://%s/" % domain], timeout=20)
+    return out.strip() or "000"
+
+
+def backup_move(path, bdir):
+    say("▸ chuyển %s → %s/" % (path, bdir))
+    if not DRY:
+        os.makedirs(bdir, mode=0o700, exist_ok=True)
+        shutil.move(path, os.path.join(bdir, os.path.basename(path)))
+
+
+def job_flashpanel_remove():
+    bdir = BACKUP_DIR + "/flashpanel-" + time.strftime("%Y%m%d-%H%M%S")
+    inv = nginx_sites()
+    keep = sorted({n for s in inv.get("sites", []) for n in s["server_name"]
+                   if s.get("cert") and "flashpanel" not in n and n not in ("_", "localhost")})
+    before = {d: site_code(d) for d in keep}
+    say("▶ Site đang chạy (đo trước): " + (", ".join("%s=%s" % kv for kv in before.items()) or "không có"))
+
+    say("▶ 1. Lưu bản sao file chạy của agent (để kiểm tra trên VirusTotal)")
+    pid = unit_prop("flashpanel.service", "MainPID").get("MainPID", "0")
+    if pid.isdigit() and int(pid) > 0:
+        exe = "/proc/%s/exe" % pid
+        dst = bdir + "/flashpanel-agent.bin"
+        say("▸ %s (%s) → %s" % (exe, os.readlink(exe) if os.path.exists("/proc/" + pid) else "?", dst))
+        if not DRY:
+            os.makedirs(bdir, mode=0o700, exist_ok=True)
+            shutil.copyfile(exe, dst)
+            os.chmod(dst, 0o400)   # không cho chạy
+            say("  SHA256 " + sha256(dst) + "  kích thước " + str(os.path.getsize(dst)))
+    else:
+        say("  flashpanel.service không chạy: bỏ qua")
+    for f in glob.glob("/var/log/services/flashpanel*.log"):
+        say("▸ sao lưu log " + f)
+        if not DRY:
+            os.makedirs(bdir, mode=0o700, exist_ok=True)
+            shutil.copy2(f, bdir)
+
+    say("▶ 2. Dừng + gỡ flashpanel.service")
+    sh(["systemctl", "disable", "--now", "flashpanel.service"], check=False)
+    unit = "/etc/systemd/system/flashpanel.service"
+    if os.path.exists(unit):
+        backup_move(unit, bdir)
+    sh(["systemctl", "daemon-reload"])
+    sh(["systemctl", "reset-failed"], check=False)
+
+    say("▶ 3. Gỡ site nginx của FlashPanel")
+    files = sorted({s["file"] for s in inv.get("sites", []) if any("flashpanel" in n for n in s["server_name"])})
+    moved = []
+    for f in files:
+        targets = [f]
+        if "/sites-enabled/" in f:
+            real = os.path.realpath(f)
+            if real != f and "/sites-available/" in real:
+                targets.append(real)
+        for t in targets:
+            if os.path.lexists(t):
+                backup_move(t, bdir + "/nginx")
+                moved.append(t)
+    if moved and not DRY:
+        code, out = run(["nginx", "-t"], timeout=20, merge=True)
+        if code != 0:
+            say(out)
+            for t in moved:   # trả lại nguyên trạng
+                src = os.path.join(bdir + "/nginx", os.path.basename(t))
+                if os.path.lexists(src):
+                    shutil.move(src, t)
+            raise Fail("nginx -t lỗi sau khi gỡ: đã trả lại file, dừng tại đây")
+        say("✔ nginx -t hợp lệ")
+        sh(["systemctl", "reload", "nginx"])
+
+    say("▶ 4. Đóng cổng 2022 trên ufw")
+    if "2022" in " ".join(r["to"] for r in ufw_rules()["rules"]):
+        sh(["ufw", "delete", "allow", "2022"], check=False)
+        sh(["ufw", "delete", "allow", "2022/tcp"], check=False)
+    else:
+        say("  không có luật 2022")
+
+    say("▶ 5. Gỡ sudoers của user flashpanel (user không còn tồn tại)")
+    for f in sorted(glob.glob("/etc/sudoers.d/*")):
+        lines = [l.strip() for l in read(f).splitlines() if l.strip() and not l.strip().startswith("#")]
+        if lines and all(l.startswith("flashpanel ") for l in lines):
+            backup_move(f, bdir + "/sudoers.d")
+    if not DRY:
+        code, out = run(["visudo", "-c"], timeout=10, merge=True)
+        say(out.strip())
+        if code != 0:
+            raise Fail("visudo -c báo lỗi: kiểm tra /etc/sudoers.d ngay")
+
+    say("▶ 6. Kiểm tra lại site đang chạy")
+    time.sleep(0 if DRY else 2)
+    bad = []
+    for d, c in before.items():
+        now = site_code(d)
+        say("  %s: trước %s → sau %s" % (d, c, now))
+        if now != c:
+            bad.append(d)
+    if bad:
+        raise Fail("site đổi mã HTTP sau khi gỡ: " + ", ".join(bad) + " (bản sao lưu ở " + bdir + ")")
+    say("Bản sao lưu: " + bdir)
+
+
+SSHD_DROPIN = "/etc/ssh/sshd_config.d/00-vpsportal.conf"
+
+
+def job_ssh_harden():
+    say("▶ 1. Điều kiện an toàn")
+    if not re.search(r"^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf", read("/etc/ssh/sshd_config"), re.M):
+        raise Fail("sshd_config không Include sshd_config.d/*.conf: không áp dụng được file riêng")
+    keys = ssh_keys()
+    if not [k for k in keys if k["user"] == "root"]:
+        raise Fail("root chưa có key nào: tắt mật khẩu lúc này sẽ khóa bạn ngoài")
+    code, out = run(["journalctl", "-u", "ssh", "--since", "-7d", "--no-pager", "-o", "cat", "-g", "Accepted publickey for root"], timeout=20)
+    if not DRY and "Accepted publickey for root" not in out:
+        raise Fail("7 ngày qua root chưa đăng nhập thành công bằng key lần nào: hãy thử ssh bằng key trước")
+    say("  root có %d key, đã đăng nhập bằng key gần đây ✔" % len([k for k in keys if k["user"] == "root"]))
+
+    say("▶ 2. Ghi cấu hình (file sshd_config.d đứng đầu theo tên → giá trị của nó thắng)")
+    old = read(SSHD_DROPIN, None) if os.path.exists(SSHD_DROPIN) else None
+    write_file(SSHD_DROPIN, "# VPS Portal: chỉ đăng nhập bằng key\nPasswordAuthentication no\n"
+               "KbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\nPubkeyAuthentication yes\n", 0o644)
+    if DRY:
+        return
+    code, out = run(["sshd", "-t"], timeout=10, merge=True)
+    eff = run(["sshd", "-T", "-C", "user=root,host=x,addr=127.0.0.1"], timeout=10, merge=True)[1].lower()
+    ok = code == 0 and "passwordauthentication no" in eff and re.search(r"permitrootlogin (prohibit-password|without-password)", eff)
+    if not ok:
+        if old is None:
+            os.unlink(SSHD_DROPIN)
+        else:
+            with open(SSHD_DROPIN, "w") as f:
+                f.write(old)
+        raise Fail("sshd -t / sshd -T không như mong đợi, đã hoàn tác:\n" + out.strip())
+    say("✔ sshd -t hợp lệ; cấu hình hiệu lực: passwordauthentication no, permitrootlogin prohibit-password")
+    say("▶ 3. Reload ssh (phiên đang mở không bị ngắt)")
+    sh(["systemctl", "reload", "ssh"])
+    say("ℹ Hãy mở một kết nối SSH MỚI bằng key để xác nhận trước khi đóng phiên cũ.")
+
+
 JOB_FUNCS = {
+    "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
     "redis-install": job_redis_install, "pg-install": job_pg_install, "node-install": job_node_install,
     "uv-install": job_uv_install, "fail2ban-install": job_fail2ban_install, "mysql-tune": job_mysql_tune,
