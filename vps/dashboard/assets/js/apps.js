@@ -226,14 +226,14 @@ const out = (t) => trayAppend(chain, t);
 const status = (h, state = null) => trayStatus(chain, h, state);
 
 /** Theo dõi một job (VPS hoặc local) tới khi xong. Trả { ok, text }. */
-function waitJob(kind, id) {
+function waitJob(kind, id, srv) {
   return new Promise((resolve) => {
     let off = 0, all = '', fails = 0, busy = false;
     const t = setInterval(async () => {
       if (busy) return;
       busy = true;
       try {
-        const j = kind === 'local' ? await get('ljob', `&job=${id}&off=${off}`) : await get('job', `&id=${sid()}&job=${id}&off=${off}`);
+        const j = kind === 'local' ? await get('ljob', `&job=${id}&off=${off}`) : await get('job', `&id=${encodeURIComponent(srv)}&job=${id}&off=${off}`);
         if (!j.ok) throw new Error(j.error);
         fails = 0;
         if (j.text) { out(j.text); all += j.text; off = j.offset; }
@@ -245,14 +245,17 @@ function waitJob(kind, id) {
   });
 }
 
-async function vpsJob(kind, params) {
-  const r = await post('job', { id: ctx.cur(), kind, params });
+async function vpsJob(srv, kind, params) {
+  const r = await post('job', { id: srv, kind, params });
   if (!r.ok) { out(`\n✘ ${r.out || r.error}\n`); return { ok: false, text: '' }; }
   out(`\n━━ ${r.title} (job ${r.job})\n`);
-  return waitJob('vps', r.job);
+  return waitJob('vps', r.job, srv);
 }
 
+/* o.srv: server chọn lúc bấm (CORE-08). Chuỗi nhiều bước chỉ gửi tới server này, dù sau đó người dùng chọn server khác. */
 export async function deployChain(name, spec, o) {
+  const srv = o.srv ?? ctx.cur();
+  if (!srv) { toast('Chưa chọn server', 'warn'); return; }
   if (running) { toast('Đang có một chuỗi deploy chạy: đợi xong (xem khay việc góc dưới)', 'warn'); return; }
   running = true;
   const title = o.job ? { 'app-init': `App ${name}: khởi tạo`, 'app-ssl': `App ${name}: SSL`, 'app-adopt-cleanup': `App ${name}: dọn unit cũ` }[o.job] || `App ${name}`
@@ -261,31 +264,31 @@ export async function deployChain(name, spec, o) {
   trayOpen(chain);
   let ok = false;
   try {
-    if (o.job) { ok = (await vpsJob(o.job, [name])).ok; return; }
+    if (o.job) { ok = (await vpsJob(srv, o.job, [name])).ok; return; }
     let rel = o.rel;
     if (!rel) {
-      const p = await vpsJob('app-prepare', [name, o.ref || '-', spec.static && o.copy ? 'copy-static' : '-']);
+      const p = await vpsJob(srv, 'app-prepare', [name, o.ref || '-', spec.static && o.copy ? 'copy-static' : '-']);
       if (!p.ok) return;
       rel = (p.text.match(/^::release (\S+)$/m) || [])[1];
       if (!rel) { out('\n✘ không thấy mã release\n'); return; }
     }
     if (spec.static && !o.copy && !o.activateOnly) {
-      const b = await post('app-build', { id: ctx.cur(), app: name, rel });
+      const b = await post('app-build', { id: srv, app: name, rel });
       if (!b.ok) { out(`\n✘ ${b.out || b.error}\n`); return; }
       out(`\n━━ ${b.title} (${b.ljob})\n`);
       const lb = await waitJob('local', b.ljob);
       if (!lb.ok) { out('\n✘ build lỗi: release đã tạo nhưng chưa kích hoạt; site vẫn chạy bản cũ.\n'); return; }
       out('\n━━ Tải bản build lên VPS…\n');
-      const u = await post('app-upload', { id: ctx.cur(), app: name, rel });
+      const u = await post('app-upload', { id: srv, app: name, rel });
       out((u.ok ? '✔ ' : '✘ ') + (u.out || u.error) + '\n');
       if (!u.ok) return;
     }
-    ok = (await vpsJob('app-activate', [name, rel])).ok;
+    ok = (await vpsJob(srv, 'app-activate', [name, rel])).ok;
   } finally {
     running = false;
     status(ok ? tag('ok', 'hoàn tất') : tag('bad', 'dừng do lỗi (xem log ở trên)'), ok ? 'done' : 'failed');
-    loadApps();
-    changed(name);
+    // đã chuyển sang server khác: không tải lại danh sách / trang app của server đó với dữ liệu của chuỗi này
+    if (srv === ctx.cur()) { loadApps(); changed(name); }
   }
 }
 
