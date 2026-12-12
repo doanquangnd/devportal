@@ -218,37 +218,41 @@ const JOB_MSG = (s) => ({
 async function act(b) {
   const r = d?.r;
   if (!r?.ok) return;
+  const srv = ctx.cur();      // chụp server ngay lúc bấm, trước mọi await (hộp xác nhận, fetchApps…)
   const s = r.spec, k = b.dataset.p;
-  if (k === 'deploy') { await fetchApps(); deployDialog(name); return; }
-  if (k === 'stop' || k === 'start') { power(name, k); return; }
+  if (k === 'deploy') { await fetchApps(); if (srv === ctx.cur()) deployDialog(name, srv); return; }
+  if (k === 'stop' || k === 'start') { power(name, k, srv); return; }
   if (k === 'log-reload') { loadLog(); return; }
-  if (k.startsWith('ci-')) { await ciAction(name, s, r, k); return; }
+  if (k.startsWith('ci-')) { await ciAction(name, s, r, k, null, srv); return; }
   if (k === 'activate') {
     const x = r.releases.find((y) => y.id === b.dataset.rel);
-    if (s.static && x.static === 'pending') deployChain(name, s, { rel: x.id });
+    if (s.static && x.static === 'pending') deployChain(name, s, { rel: x.id, srv });
     else if (await ask({ title: `Kích hoạt release ${(x.sha || '').slice(0, 7)}?`, ok: 'Kích hoạt',
-      body: `${x.subject || x.id}\nBản này chạy song song ở cổng thứ hai; health check OK mới chuyển nginx (không gián đoạn). Không đạt thì giữ bản đang chạy.` })) deployChain(name, s, { rel: x.id, activateOnly: true });
+      body: `${x.subject || x.id}\nBản này chạy song song ở cổng thứ hai; health check OK mới chuyển nginx (không gián đoạn). Không đạt thì giữ bản đang chạy.` })) deployChain(name, s, { rel: x.id, activateOnly: true, srv });
     return;
   }
-  if (JOB_MSG(s)[k]) { if (await ask(JOB_MSG(s)[k])) deployChain(name, s, { job: k }); return; }
+  if (JOB_MSG(s)[k]) { if (await ask(JOB_MSG(s)[k])) deployChain(name, s, { job: k, srv }); return; }
   if (k === 'spec-save') { saveSpec(); return; }
   if (k === 'delete') deleteDialog(s);
 }
 
 async function saveSpec() {
+  const srv = ctx.cur();      // chụp lúc bấm Lưu, trước khi gửi
   const err = $('#ap-spec-err');
   let s;
   try { s = JSON.parse($('#ap-spec').value); } catch (e) { err.textContent = 'JSON lỗi: ' + e.message; return; }
   if (s.name !== name) { err.textContent = `Không đổi được tên app (phải là "${name}").`; return; }
   err.textContent = '';
-  const r = await post('app-save', { id: ctx.cur(), spec: s });
+  const r = await post('app-save', { id: srv, spec: s });
   if (!r.ok) { err.textContent = r.out || r.error; return; }
   toast(r.out || 'Đã lưu');
+  if (srv !== ctx.cur()) return;   // đã sang server khác: không tải lại trang bằng dữ liệu của server này
   fetchApps();
   load(['app']);
 }
 
 function deleteDialog(s) {
+  const srv = ctx.cur();      // chụp khi mở hộp thoại: việc gỡ sau khi xác nhận vẫn tới đúng server này
   const dlg = $('#dlg');
   const dbs = (s.databases || []).map((x) => `${x.engine} ${x.name}`).join(', ');
   dlg.style.width = 'min(560px,94vw)';
@@ -268,12 +272,13 @@ function deleteDialog(s) {
     if (dlg.returnValue !== 'ok') return;
     const mode = dlg.querySelector('input[name=db]:checked')?.value || 'keep-db';
     const app = name;
-    const r = await post('job', { id: ctx.cur(), kind: 'app-delete', params: [app, mode] });
+    const r = await post('job', { id: srv, kind: 'app-delete', params: [app, mode] });
     if (!r.ok) { toastResult(r); return; }
-    followJob(r.job, r.title);
+    followJob(r.job, r.title, true, srv);
     const done = async (e) => {
       if (e.detail.job !== r.job) return;
       document.removeEventListener('vps:job-done', done);
+      if (srv !== ctx.cur()) return;   // vps:job-done chỉ phát khi đúng server, kiểm lại cho chắc
       const a = await fetchApps();
       if (a.ok && !a.apps.some((x) => x.name === app)) { if (name === app) { d = null; location.hash = ctx.href('apps'); } }
       else if (name === app) load(['app']);

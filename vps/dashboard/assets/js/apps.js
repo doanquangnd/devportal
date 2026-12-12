@@ -67,9 +67,10 @@ export async function loadApps() {
 
 /* ---------- khai báo (JSON) ---------- */
 export async function editApp(name) {
+  const srv = ctx.cur();      // chụp server lúc bấm: lưu / quét sau đó vẫn tới đúng server này
   let spec = TEMPLATE, title = 'Thêm app';
   if (name) {
-    const r = await get('app', `&id=${sid()}&app=${encodeURIComponent(name)}`);
+    const r = await get('app', `&id=${encodeURIComponent(srv)}&app=${encodeURIComponent(name)}`);
     if (!r.ok) { toastResult(r); return; }
     spec = { ...r.spec };
     delete spec.ports;
@@ -89,14 +90,15 @@ export async function editApp(name) {
       <button type="button" class="primary" id="spec-save">Lưu</button></div>
   </form>`;
   d.showModal();
-  $('#scan-btn')?.addEventListener('click', () => scanToSpec($('#scan-unit').value.trim()));
+  $('#scan-btn')?.addEventListener('click', () => scanToSpec($('#scan-unit').value.trim(), srv));
   $('#spec-save').addEventListener('click', async () => {
     let s;
     try { s = JSON.parse($('#spec').value); } catch (e) { $('#spec-err').textContent = 'JSON lỗi: ' + e.message; return; }
-    const r = await post('app-save', { id: ctx.cur(), spec: s });
+    const r = await post('app-save', { id: srv, spec: s });
     if (!r.ok) { $('#spec-err').textContent = r.out || r.error; return; }
     toast(r.out);
     d.close();
+    if (srv !== ctx.cur()) return;   // đã sang server khác: không tải lại / chuyển trang theo dữ liệu của server này
     loadApps();
     changed(s.name);
     if (!name) location.hash = ctx.href('app', s.name);
@@ -104,10 +106,10 @@ export async function editApp(name) {
 }
 
 /** Gợi ý khai báo từ kết quả app-scan (unit + vhost + git của app đang chạy). */
-async function scanToSpec(unit) {
+async function scanToSpec(unit, srv) {
   if (!unit) return;
   $('#spec-err').textContent = 'đang quét…';
-  const r = await get('app-scan', `&id=${sid()}&unit=${encodeURIComponent(unit)}`).catch((e) => ({ ok: false, error: e.message }));
+  const r = await get('app-scan', `&id=${encodeURIComponent(srv)}&unit=${encodeURIComponent(unit)}`).catch((e) => ({ ok: false, error: e.message }));
   if (!r.ok) { $('#spec-err').textContent = r.error; return; }
   $('#spec-err').textContent = '';
   const proj = r.project?.path || r.workdir;
@@ -171,16 +173,16 @@ export function ciShow(name, res) {
   d.showModal();
 }
 
-export async function ciAction(name, s, r, k, d = null) {
-  d = d || { close() {} };
+export async function ciAction(name, s, r, k, d = null, srv = ctx.cur()) {
+  d = d || { close() {} };   // srv: server chọn lúc bấm, chụp trước mọi await (hộp xác nhận)
   if (k === 'ci-yaml') { d.close(); ciShow(name, { workflow: r.ci.workflow, path: r.ci.path, repo: r.ci.repo }); return; }
   if (k === 'ci-off') {
     if (!(await ask({ title: `Tắt push-to-deploy của ${name}?`, danger: true, ok: 'Tắt',
       body: 'Gỡ key GitHub Actions khỏi VPS. Bật lại sẽ sinh key mới và phải đặt lại secret VPS_SSH_KEY.',
       impact: ['Lần push tới: workflow trên GitHub báo lỗi kết nối, VPS không deploy', 'Site đang chạy không bị ảnh hưởng'] }))) return;
     d.close();
-    toastResult(await post('ci-disable', { id: ctx.cur(), app: name }));
-    changed(name);
+    toastResult(await post('ci-disable', { id: srv, app: name }));
+    if (srv === ctx.cur()) changed(name);
     return;
   }
   const gh = k === 'ci-on-gh';
@@ -190,14 +192,14 @@ export async function ciAction(name, s, r, k, d = null) {
       : `Sinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name}). Private key hiện một lần để chép vào GitHub.`,
     impact: again ? ['Key cũ bị thay: workflow dùng key cũ không vào được nữa'] : [] }))) return;
   d.close();
-  const res = await post('ci-enable', { id: ctx.cur(), app: name, gh });
+  const res = await post('ci-enable', { id: srv, app: name, gh });
   if (!res.ok) { toastResult(res); return; }
-  changed(name);
+  if (srv === ctx.cur()) changed(name);
   ciShow(name, res);
 }
 
 /* ---------- chuỗi deploy ---------- */
-export function deployDialog(name) {
+export function deployDialog(name, srv = ctx.cur()) {
   const a = apps?.find((x) => x.name === name);
   if (!a) { toast('Chưa tải danh sách app', 'warn'); return; }
   const d = $('#dlg');
@@ -214,9 +216,9 @@ export function deployDialog(name) {
   d.showModal();
   d.addEventListener('close', async () => {
     if (d.returnValue !== 'ok') return;
-    const r = await get('app', `&id=${sid()}&app=${encodeURIComponent(name)}`);
+    const r = await get('app', `&id=${encodeURIComponent(srv)}&app=${encodeURIComponent(name)}`);
     if (!r.ok) { toastResult(r); return; }
-    deployChain(name, r.spec, { ref: $('#dp-ref').value.trim() || '-', copy: $('#dp-static')?.value === 'copy' });
+    deployChain(name, r.spec, { ref: $('#dp-ref').value.trim() || '-', copy: $('#dp-static')?.value === 'copy', srv });
   }, { once: true });
 }
 
@@ -260,7 +262,7 @@ export async function deployChain(name, spec, o) {
   running = true;
   const title = o.job ? { 'app-init': `App ${name}: khởi tạo`, 'app-ssl': `App ${name}: SSL`, 'app-adopt-cleanup': `App ${name}: dọn unit cũ` }[o.job] || `App ${name}`
     : o.activateOnly ? `Kích hoạt ${name} (${o.rel})` : `Deploy ${name}`;
-  chain = trayAdd(title, 'c' + Date.now(), '<div class="muted small">Các bước chạy trên VPS / máy này. Đóng cửa sổ không dừng việc: theo dõi ở khay việc góc dưới.</div>');
+  chain = trayAdd(title, 'c' + Date.now(), '<div class="muted small">Các bước chạy trên VPS / máy này. Đóng cửa sổ không dừng việc: theo dõi ở khay việc góc dưới.</div>', srv);
   trayOpen(chain);
   let ok = false;
   try {
@@ -312,12 +314,13 @@ export function appLogs(name) {
   load();
 }
 
-export async function power(name, action) {
+export async function power(name, action, srv = ctx.cur()) {
   if (action === 'stop' && !(await ask({ title: `Tắt tiến trình của ${name}?`, danger: true, ok: 'Tắt',
     body: 'Tiến trình dừng cho tới khi bấm Bật. Không tự chạy lại khi máy khởi động.',
     impact: ['API của app trả lỗi 502', 'Phần static (trang web) vẫn phục vụ', 'Cảnh báo "tiến trình app dừng" có thể được gửi'] }))) return;
-  const r = await post('app-power', { id: ctx.cur(), app: name, action });
+  const r = await post('app-power', { id: srv, app: name, action });
   toastResult(r);
+  if (srv !== ctx.cur()) return;
   loadApps();
   changed(name);
 }

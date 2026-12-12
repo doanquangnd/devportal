@@ -51,8 +51,9 @@ export function openCon(title, extra = '', key = null) {
 $('#con-close').addEventListener('click', () => $('#con').close());
 $('#con').addEventListener('close', () => { shown = null; });
 
-export function trayAdd(title, key = 'c' + Date.now(), extra = '') {
-  tray.set(key, { key, title, srv: ctx?.cur(), extra, state: 'running', text: '', status: tag('acc', 'đang chạy…'), t0: Date.now() });
+/** srv: server của việc này (chụp lúc bấm). Không truyền thì lấy server đang chọn. */
+export function trayAdd(title, key = 'c' + Date.now(), extra = '', srv = ctx?.cur()) {
+  tray.set(key, { key, title, srv, extra, state: 'running', text: '', status: tag('acc', 'đang chạy…'), t0: Date.now() });
   trayOpenUi = true;
   renderTray();
   return key;
@@ -127,11 +128,12 @@ function renderTray() {
 }
 setInterval(() => { if ([...tray.values()].some((x) => x.state === 'running') && trayOpenUi) renderTray(); }, 1000);
 
-/** Theo dõi một job VPS (đưa vào khay). open=false: chỉ thêm vào khay, không mở console. */
-export function followJob(job, title, open = true) {
+/** Theo dõi một job VPS (đưa vào khay). open=false: chỉ thêm vào khay, không mở console.
+ *  srv: server đã bắt đầu job (chụp lúc bấm); không truyền thì lấy server đang chọn. */
+export function followJob(job, title, open = true, srv = null) {
   const key = 'j:' + job;
   if (tray.has(key)) { if (open) trayOpen(key); return; }
-  trayAdd(title, key, '<div class="muted small">Job chạy trên VPS (systemd). Đóng cửa sổ này không dừng job; theo dõi ở khay việc góc dưới.</div>');
+  trayAdd(title, key, '<div class="muted small">Job chạy trên VPS (systemd). Đóng cửa sổ này không dừng job; theo dõi ở khay việc góc dưới.</div>', srv ?? ctx?.cur());
   const it = tray.get(key);
   if (open) trayOpen(key);
   const id = it.srv;
@@ -167,11 +169,12 @@ export function adoptRunning(jobs) {
   for (const j of jobs || []) if (j.state === 'running' && !tray.has('j:' + j.id)) followJob(j.id, j.title, false);
 }
 
-async function startJob(kind, params = [], confirmMsg = '') {
+async function startJob(kind, params = [], confirmMsg = '', srv = ctx.cur()) {
+  // srv mặc định chụp ngay lúc gọi, trước await ask(): người dùng có thể đổi server trong lúc hộp xác nhận đang mở
   if (confirmMsg && !(await ask(confirmMsg))) return;
-  const r = await post('job', { id: ctx.cur(), kind, params });
+  const r = await post('job', { id: srv, kind, params });
   if (!r.ok) { toastResult(r); return; }
-  followJob(r.job, r.title);
+  followJob(r.job, r.title, true, srv);
 }
 
 /* ---------- log ---------- */
@@ -209,6 +212,7 @@ export function serviceActions(s) {
 }
 
 async function svcAction(action, unit) {
+  const srv = ctx.cur();      // chụp trước await ask()
   const name = unit.replace(/\.service$/, '');
   const hit = DISRUPT.test(unit);
   if (action === 'stop') {
@@ -221,9 +225,9 @@ async function svcAction(action, unit) {
       body: `Site đang dùng ${name} sẽ gián đoạn vài giây.${soft ? '\nThường chỉ cần Reload (nạp lại cấu hình, không gián đoạn).' : ''}`,
       impact: ['Request đang xử lý có thể bị cắt', ...(unit.startsWith('mysql') || unit.startsWith('mariadb') ? ['Kết nối database của app bị ngắt, app tự kết nối lại'] : [])] }))) return;
   }
-  const r = await post('svc', { id: ctx.cur(), action, unit });
+  const r = await post('svc', { id: srv, action, unit });
   toastResult(r);
-  ctx.reload();
+  if (srv === ctx.cur()) ctx.reload();
 }
 
 /* ---------- trang Cài phần mềm ---------- */
@@ -277,6 +281,7 @@ function renderInstall() {
 }
 
 function phpExtDialog(ver) {
+  const srv = ctx.cur();
   const d = $('#dlg');
   d.innerHTML = `<form method="dialog" class="newform">
     <div class="head"><b>PHP ${esc(ver)}: cài extension</b></div>
@@ -288,7 +293,7 @@ function phpExtDialog(ver) {
   d.addEventListener('close', () => {
     if (d.returnValue !== 'ok') return;
     const ext = [...d.querySelectorAll('input[name=e]:checked')].map((i) => i.value);
-    if (ext.length) startJob('php-ext', [ver, ...ext]);
+    if (ext.length) startJob('php-ext', [ver, ...ext], '', srv);
   }, { once: true });
 }
 
