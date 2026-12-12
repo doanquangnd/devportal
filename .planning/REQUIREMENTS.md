@@ -7,8 +7,8 @@
 
 ### Cleanup (CLEAN)
 
-- [ ] **CLEAN-01**: Owner can remove the leftover `mail-checker-api` unit from the panel after a confirm dialog that lists what is removed, without affecting the live mailchecker app
-- [ ] **CLEAN-02**: Owner can remove the old mailchecker source directory and the leftover `baktest` backups, each after confirmation
+- [x] **CLEAN-01**: Owner can remove the leftover `mail-checker-api` unit from the panel after a confirm dialog that lists what is removed, without affecting the live mailchecker app
+- [x] **CLEAN-02**: Owner can remove the old mailchecker source directory and the leftover `baktest` backups, each after confirmation
 - [ ] **CLEAN-03**: Inventory no longer reports FlashPanel-era leftovers, and PROJECT.md marks the migration done
 
 ### UI per spec (UI / AGLOG / MON) — source: `docs/VPS Portal — Đặc tả UI UX.md`
@@ -148,8 +148,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CLEAN-01 | Phase 1 | Pending |
-| CLEAN-02 | Phase 1 | Pending |
+| CLEAN-01 | Phase 1 | Complete |
+| CLEAN-02 | Phase 1 | Complete |
 | CLEAN-03 | Phase 1 | Pending |
 | CORE-01 | Phase 1 | Complete |
 | CORE-02 | Phase 1 | Complete |

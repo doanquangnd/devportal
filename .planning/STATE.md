@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-07-PLAN.md
-last_updated: "2026-12-12T14:09:50.916Z"
+stopped_at: Completed 01-12-PLAN.md
+last_updated: "2026-12-12T14:24:45.319Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: b63780daf10c8418e10553b6b5c5705c0e68ea71
+state_head: c9262f5c5ffec38508c03b8610ce03df02b5efd2
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 7
+  completed_plans: 8
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 8 of 13
+Plan: 9 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -63,6 +63,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P05 | 25 min | 3 tasks | 3 files |
 | Phase 01 P06 | 12 min | 3 tasks | 7 files |
 | Phase 01 P07 | 11 min | 3 tasks | 2 files |
+| Phase 01 P12 | 11min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -90,6 +91,8 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-07: leftover_guard là hàng rào cuối (realpath, symlink, mount, allowlist theo loại, APPS_ROOT, home, PROTECTED_USERS, dpkg -S); job dùng leftover_detect(keep_guarded=True) để báo đủ lý do
 - [Phase 01]: 01-07: adopt.unit/adopt.vhost của adoption CHƯA xong không bao giờ bị liệt kê; của app đã xong không tính là dùng (miễn trừ app chủ sở hữu, Pitfall 10)
 - [Phase 01]: 01-07: thư mục rỗng cỡ 0 (du -sb tính cả thư mục); chuỗi nhắc tới đường dẫn trong chú thích nginx/unit vẫn chặn (an toàn hơn)
+- [Phase 01]: 01-12: _adopt_spec truyền spec đang lưu làm old cho app_validate: ports giữ nguyên khi xoá/đặt lại adopt.*; spec đã xoá được validate trước khi đụng vào mục
+- [Phase 01]: 01-12: vhost chỉ đổi qua vhost_move (ConfigTxn dưới config_lock); xoá vĩnh viễn leftover chỉ khi thùng rác hết chỗ và tên khớp (D-02)
 
 ### Pending Todos
 
@@ -105,7 +108,7 @@ None yet.
 - [Phase 8]: Owner's UX pain points are unspecified; capture hard-to-use spots as todos during Phases 1–7
 - [Milestone]: Ubuntu 22.04 standard support ends May 2027 (v2 OS-01); plan the OS upgrade for H1 2027
 - [Phase 1, plan-checker override 2026-12-12]: Owner accepted plans after max iterations with 2 open blockers. Executor/verifier must handle them:
-  - 01-12: clearing/restoring `adopt.*` must pass the loaded spec as `old` to `app_validate` (without it ports are reallocated, e.g. mailchecker [8100,8101] → [8102,8103]); add a test asserting ports unchanged.
+  - 01-12: RESOLVED by 01-12 (2026-12-12): `_adopt_spec` passes the loaded spec as `old` to `app_validate` on every clear and restore of `adopt.*`; tests assert ports, rendered vhost and unit are identical before and after (commit c6d1fbc).
   - CORE-05: RESOLVED by 01-04 (2026-12-12): per-app deploy marker covers the whole chain (prepare → local build → upload → activate), proven by unit tests only. Still open for 01-09 step 4: live-test a second deploy during build/upload (see 01-04-SUMMARY "For the 01-09 executor").
   - Open warnings: 01-03 AST gate misses pathlib reads; 01-11 branch A should judge CLEAN-03 on FlashPanel-era items + panel footprint only.
 
@@ -123,6 +126,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T14:09:50.873Z
-Stopped at: Completed 01-07-PLAN.md
+Last session: 2026-12-12T14:24:45.276Z
+Stopped at: Completed 01-12-PLAN.md
 Resume file: None
