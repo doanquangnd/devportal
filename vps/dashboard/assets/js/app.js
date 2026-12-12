@@ -6,6 +6,7 @@ import { initMonitor, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
 import { initOverview, loadOverview, renderOverview } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
+import { agentInfo, AGENT_MIN } from './agent.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -76,7 +77,7 @@ function setTitle() {
 }
 
 function renderNav() {
-  $('#srv-pick').innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+  $('#srv-pick').innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.last?.version ? ' · vpsctl ' + esc(s.last.version) : ''}</option>`).join('')
     + '<option value="__add">＋ Thêm server…</option>';
   $('#srv-pick').value = cur || '__add';
   $$('#subtabs a[data-sub]').forEach((a) => { a.href = href(a.dataset.sub, a.dataset.app); });
@@ -137,11 +138,20 @@ function renderServer() {
   const s = servers.find((x) => x.id === cur);
   if (!s) return;
   const d = curStatus();
+  const ai = agentInfo(d);
+  // phiên bản vừa đo được thay bản lưu trong danh sách để nhãn ở bộ chọn server không cũ
+  if (st?.ok && s.last?.version !== st.version) { s.last = { ...(s.last || {}), version: st.version, types: st.types ?? null }; renderNav(); }
   const ban = $('#srv-banner');
   if (st && !st.ok) {
     ban.hidden = false;
     ban.innerHTML = `${tag('bad', 'Không kết nối được')} <span style="white-space:pre-wrap">${esc(st.error)}</span>
       ${st.cached ? `<div class="muted small">Đang hiện số liệu lưu ${esc(ago(st.cached.time))}.</div>` : ''}`;
+  } else if (st?.ok && ai.old) {
+    // agent cũ: chỉ cảnh báo, không chặn thao tác nào
+    ban.hidden = false;
+    ban.innerHTML = `${tag('warn', 'Agent cũ')} vpsctl ${esc(ai.version || 'không rõ')} cũ hơn bản dashboard cần (≥ ${esc(AGENT_MIN)}).
+      Chức năng mới (Còn sót, khoá thao tác…) có thể báo lỗi. Cập nhật:
+      <code class="mono small">bash ${esc(installer || 'vps/agent/install-remote.sh')} root@${esc(s.host)}</code>`;
   } else ban.hidden = true;
 
   /* dòng thông tin server dưới tiêu đề trang */
@@ -153,7 +163,7 @@ function renderServer() {
       <div>Host key</div><div class="mono">${s.fingerprint ? esc(s.fingerprint) : '<span class="muted">chưa kết nối lần nào</span>'}</div>
       ${d ? `<div>Hostname</div><div class="mono">${esc(d.os.hostname)}</div>
       <div>Máy</div><div>${esc(d.os.arch)} · kernel <span class="mono">${esc(d.os.kernel)}</span>${d.os.virt ? ' · ' + esc(d.os.virt) : ''}</div>
-      <div>vpsctl</div><div class="mono">${esc(d.version)}</div>` : ''}</div>
+      <div>vpsctl</div><div><span class="mono">${esc(ai.version || 'không rõ')}</span> · loại app: ${esc(ai.types.join(', ') || 'không rõ')}${ai.old ? ' ' + tag('warn', 'cũ') : ''}</div>` : ''}</div>
     <div class="menu-actions">
       <button type="button" data-act="test">Kiểm tra kết nối</button>
       <button type="button" data-act="edit">Sửa thông tin kết nối</button>
@@ -316,7 +326,7 @@ function schedule() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#auto').checked) loadStatus(); });
 
 initManage({ cur: () => cur, status: curStatus, reload: () => loadStatus() });
-initApps({ cur: () => cur, href: (sub, app) => href(sub, app) });
+initApps({ cur: () => cur, href: (sub, app) => href(sub, app), status: curStatus });
 initAppPage({ cur: () => cur, href: (sub, app) => href(sub, app) });
 initMonitor({ cur: () => cur });
 initBackup({ cur: () => cur });

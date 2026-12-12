@@ -57,7 +57,8 @@ if ($part !== '') {
                 $c = cacheGet($s['id']);
                 $list[] = $s + [
                     'fingerprint' => hostKeyFingerprint($s),
-                    'last'        => $c ? ['time' => $c['time'] ?? null, 'hostname' => $c['os']['hostname'] ?? null, 'os' => $c['os']['name'] ?? null] : null,
+                    'last'        => $c ? ['time' => $c['time'] ?? null, 'hostname' => $c['os']['hostname'] ?? null, 'os' => $c['os']['name'] ?? null,
+                           'version' => $c['version'] ?? null, 'types' => $c['types'] ?? null] : null,
                 ];
             }
             $pub = is_file(sshKey() . '.pub') ? trim((string) file_get_contents(sshKey() . '.pub')) : null;

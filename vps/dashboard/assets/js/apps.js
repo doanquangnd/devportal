@@ -1,6 +1,7 @@
 /* VPS Portal: tab App — danh sách app, khai báo (JSON), deploy (chuẩn bị → build local → tải lên → kích hoạt), release, log. */
 import { $, ago, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
 import { openCon, trayAdd, trayAppend, trayOpen, trayStatus } from './manage.js';
+import { visibleTypes } from './agent.js';
 
 let ctx = null;
 let apps = null;
@@ -25,6 +26,14 @@ const TEMPLATE = {
   memory_max: '400M',
   keep: 3,
 };
+
+const TYPE_KEYS = { python: ['python', 'proxy', 'health'], static: ['static', 'build', 'spa'] };
+/** Mẫu khai báo app mới, chỉ giữ khối của loại app mà agent báo hỗ trợ (đủ static + python thì y hệt TEMPLATE). */
+export function newAppTemplate(types) {
+  const t = { ...TEMPLATE };
+  for (const [type, keys] of Object.entries(TYPE_KEYS)) if (!types.includes(type)) for (const k of keys) delete t[k];
+  return t;
+}
 
 /* ---------- danh sách ---------- */
 /** Tải danh sách app; báo cho sidebar / Tổng quan qua sự kiện vps:apps. */
@@ -69,7 +78,11 @@ export async function loadApps() {
 export async function editApp(name) {
   const srv = ctx.cur();      // chụp server lúc bấm: lưu / quét sau đó vẫn tới đúng server này
   let spec = TEMPLATE, title = 'Thêm app';
-  if (name) {
+  const types = visibleTypes(ctx.status?.(), ['static', 'python']);
+  if (!name) {
+    if (!types.length) { toast('Agent trên server này không báo loại app nào hỗ trợ', 'warn'); return; }
+    spec = newAppTemplate(types);
+  } else {
     const r = await get('app', `&id=${encodeURIComponent(srv)}&app=${encodeURIComponent(name)}`);
     if (!r.ok) { toastResult(r); return; }
     spec = { ...r.spec };
@@ -85,6 +98,7 @@ export async function editApp(name) {
     <div class="muted small">Chỉ lưu khai báo trên VPS, chưa đụng hệ thống. Trường: name, user, domain, aliases, repo, branch, static, spa, proxy,
       health, python{dir,version,requirements,cmd có \${PORT},pythonpath,env_file}, shared, build{dir,cmd,out,env_files}, adopt{from,unit,vhost},
       max_body, memory_max, keep.</div>
+    ${name ? '' : `<div class="muted small">Loại app server này hỗ trợ: ${esc(types.join(', '))}</div>`}
     <div class="err" id="spec-err"></div>
     <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Đóng</button>
       <button type="button" class="primary" id="spec-save">Lưu</button></div>
