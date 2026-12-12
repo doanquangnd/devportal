@@ -352,12 +352,15 @@ class SpecLoader(unittest.TestCase):
     def test_apps_listing_tolerates_bad_specs(self):
         m = self.m
         write_spec(m, spec_copy())
+        # spec mới hơn nhưng còn đủ khóa app_summary cần: vẫn hiện trong danh sách
         write_spec(m, spec_copy(name="future", domain="future.example.com", schema=3, python=None, proxy=[]))
+        # spec mới hơn đổi hình dạng (thiếu khóa cũ) và spec hỏng JSON: vào "broken", danh sách không vỡ
+        write_spec(m, {"name": "reshaped", "schema": 3, "domain": "reshaped.example.com", "kind": "node"})
         with open(os.path.join(m.APPS_DIR, "corrupt.json"), "w") as f:
             f.write("{hỏng")
         res = m.cmd_apps([])
-        self.assertEqual([a["name"] for a in res["apps"]], ["demo"])
-        self.assertEqual(sorted(res["broken"]), ["corrupt", "future"])
+        self.assertEqual([a["name"] for a in res["apps"]], ["demo", "future"])
+        self.assertEqual(sorted(res["broken"]), ["corrupt", "reshaped"])
 
     def test_apps_empty_dir(self):
         res = self.m.cmd_apps([])
@@ -382,7 +385,8 @@ class SpecLoader(unittest.TestCase):
         self.assertEqual(names, ["alpha", "mid", "newer", "zeta"])
         self.assertNotIn("state", " ".join(names))
         res = m.cmd_apps([])
-        self.assertEqual([a["name"] for a in res["apps"]], ["alpha", "mid", "zeta"])
+        self.assertEqual([a["name"] for a in res["apps"]], ["alpha", "mid", "newer", "zeta"])
+        self.assertEqual(res["broken"], ["bad"])
 
     # ---- round trip
 

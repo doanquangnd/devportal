@@ -1372,6 +1372,9 @@ def _v(cond, msg):
 def app_validate(d, old=None):
     """Kiểm tra spec từ dashboard. Chỉ giữ các khóa biết trước; giá trị qua regex."""
     _v(isinstance(d, dict), "phải là object JSON")
+    sch = d.get("schema", 1)
+    _v(isinstance(sch, int) and not isinstance(sch, bool) and sch >= 1, "schema không hợp lệ")
+    _v(sch <= SPEC_SCHEMA, "schema %d mới hơn vpsctl (%d): cập nhật agent bằng install-remote.sh" % (sch, SPEC_SCHEMA))
     s = {}
     s["name"] = d.get("name", "")
     _v(RE_APP.match(s["name"] or ""), "name: chữ thường/số/-, 2–31 ký tự, bắt đầu bằng chữ")
@@ -1445,14 +1448,15 @@ def app_validate(d, old=None):
     else:
         s["adopt"] = None
     s["databases"] = db_validate(d.get("databases") or [])
+    s["schema"] = SPEC_SCHEMA
+    s["runtime"] = spec_runtime(s)   # luôn tính lại, không tin runtime từ đầu vào
     # cặp cổng: giữ nguyên khi sửa; app mới lấy cặp trống tiếp theo
     if old and old.get("ports"):
         s["ports"] = old["ports"]
     else:
         used = set()
-        for f in glob.glob(APPS_DIR + "/*.json"):
-            if not f.endswith(".state.json"):
-                used.update(json.loads(read(f, "{}")).get("ports") or [])
+        for o in all_specs():   # tolerant: spec hỏng bị bỏ qua, spec mới hơn vẫn giữ cổng của nó
+            used.update(o.get("ports") or [])
         p0 = PORT_FIRST
         while p0 in used or p0 + 1 in used:
             p0 += 2
@@ -1508,6 +1512,34 @@ def load_spec(name, strict=True):
 
 def app_spec(name):
     return load_spec(name, strict=True)
+
+
+def spec_names():
+    """Tên app theo thứ tự tên file (như 0.8.2). Bỏ *.state.json; *.json.v1.bak và *.tmp không khớp glob."""
+    res = []
+    for f in sorted(glob.glob(APPS_DIR + "/*.json")):
+        if not f.endswith(".state.json"):
+            res.append(os.path.basename(f)[:-len(".json")])
+    return res
+
+
+def spec_save(s):
+    """Ghi spec nguyên tử (file tạm + os.replace trong thư mục 0700) nên người đọc đồng thời thấy trọn file cũ
+    hoặc trọn file mới. Lần ghi đầu đè lên spec v1 thì giữ bản gốc ở <app>.json.v1.bak (chỉ một lần)."""
+    f = APPS_DIR + "/" + s["name"] + ".json"
+    os.makedirs(APPS_DIR, mode=0o700, exist_ok=True)
+    bak = f + ".v1.bak"
+    if os.path.isfile(f) and not os.path.exists(bak):
+        try:
+            cur = json.loads(read(f))
+        except ValueError:
+            cur = None
+        if isinstance(cur, dict) and cur.get("schema", 1) == 1:
+            shutil.copy2(f, bak)
+    tmp = f + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(s, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, f)
 
 
 def app_state(name):
@@ -1690,18 +1722,19 @@ def app_summary(s):
 
 
 def cmd_apps(args):
-    res = []
-    for f in sorted(glob.glob(APPS_DIR + "/*.json")):
-        if f.endswith(".state.json"):
-            continue
-        res.append(app_summary(json.loads(read(f))))
-    return {"apps": res}
+    res, broken = [], []
+    for name in spec_names():
+        try:
+            res.append(app_summary(load_spec(name, strict=False)))
+        except (Fail, KeyError, TypeError, ValueError, AttributeError):   # spec hỏng hoặc hình dạng mới hơn: báo, không làm hỏng cả danh sách
+            broken.append(name)
+    return {"apps": res, "broken": broken}
 
 
 def cmd_app_get(args):
     if len(args) != 1:
         raise Fail("dùng: app-get <app>")
-    s = app_spec(args[0])
+    s = load_spec(args[0], strict=False)
     pub = read(KEYS_DIR + "/" + s["name"] + ".pub").strip() or None
     res = {"spec": s, "summary": app_summary(s), "state": app_state(s["name"]), "releases": app_releases(s["name"]),
             "deploy_key": pub, "vhost": NGX_AV + "/vpsportal-" + s["name"] + ".conf", "ci": ci_status(s["name"])}
@@ -1718,19 +1751,20 @@ def cmd_app_save(args):
         raise Fail("JSON lỗi: %s" % e)
     name = d.get("name", "") if isinstance(d, dict) else ""
     f = APPS_DIR + "/" + name + ".json"
-    old = json.loads(read(f)) if RE_APP.match(name or "") and os.path.isfile(f) else None
+    # strict: spec trên đĩa mới hơn vpsctl hiểu thì từ chối, không ghi đè làm mất khóa mới
+    old = load_spec(name) if RE_APP.match(name or "") and os.path.isfile(f) else None
     s = app_validate(d, old)
     mine = {s["domain"]} | set(s["aliases"])
-    for g in glob.glob(APPS_DIR + "/*.json"):   # không trùng domain với app khác
-        if g != f and not g.endswith(".state.json"):
-            o = json.loads(read(g, "{}"))
-            if mine & ({o.get("domain")} | set(o.get("aliases") or [])):
-                raise Fail("domain đã dùng cho app " + o.get("name", "?"))
-    os.makedirs(APPS_DIR, mode=0o700, exist_ok=True)
-    tmp = f + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(s, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, f)
+    for other in spec_names():   # không trùng domain với app khác
+        if other == s["name"]:
+            continue
+        try:
+            o = load_spec(other, strict=False)
+        except Fail:
+            continue   # spec hỏng không chặn việc lưu app khác
+        if mine & ({o.get("domain")} | set(o.get("aliases") or [])):
+            raise Fail("domain đã dùng cho app " + o.get("name", "?"))
+    spec_save(s)
     return {"spec": s, "created": old is None}
 
 
@@ -2378,12 +2412,13 @@ def alert_cfg():
 
 def all_specs():
     res = []
-    for f in sorted(glob.glob(APPS_DIR + "/*.json")):
-        if not f.endswith(".state.json"):
-            try:
-                res.append(json.loads(read(f)))
-            except ValueError:
-                pass
+    for name in spec_names():
+        try:
+            d = load_spec(name, strict=False)
+        except Fail:
+            continue   # spec hỏng không làm hỏng monitor/backup-all/collect
+        if isinstance(d.get("name"), str) and isinstance(d.get("domain"), str):   # các job liệt kê dùng hai khóa này
+            res.append(d)
     return res
 
 
@@ -2836,6 +2871,10 @@ def job_monitor_install():
             raise Fail("nginx -t lỗi, đã gỡ file:\n" + out.strip())
     say("▶ 2. Cập nhật vhost các app (dùng định dạng log mới)")
     for s in all_specs():
+        if s.get("schema", 1) > SPEC_SCHEMA:   # vpsctl cũ không dựng đúng vhost cho spec mới hơn: để nguyên vhost hiện có
+            say("⚠ bỏ qua %s: khai báo schema %s mới hơn vpsctl %s hiểu (%d), cập nhật agent bằng install-remote.sh"
+                % (s["name"], s["schema"], VERSION, SPEC_SCHEMA))
+            continue
         st = app_state(s["name"])
         if st.get("active"):
             vf = NGX_AV + "/vpsportal-" + s["name"] + ".conf"
