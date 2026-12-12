@@ -41,11 +41,11 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
   3. A deliberately broken nginx or php-fpm config is caught by `nginx -t` / `php-fpm -t`, the previous file is restored, and services are reloaded, never restarted. Commands that run repo code run as the app's own user with a memory cap, never as root
   4. Starting a second deploy of the same app, or a second heavy job, shows "another operation is running". An activation with too little free memory or disk is refused with a clear message, and the old release keeps serving
   5. The dashboard shows each server's agent version and supported app types, and hides types that agent does not support. A multi-step deploy started on one server sends every step to that server, even if the owner switches servers mid-deploy
-**Plans**: 13 plans
+**Plans**: 1/13 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 01-01-PLAN.md — Golden tests chốt hành vi hiện tại (render vhost/unit, DRY activate/prepare) từ mã chưa sửa (CORE-01)
+- [x] 01-01-PLAN.md — Golden tests chốt hành vi hiện tại (render vhost/unit, DRY activate/prepare) từ mã chưa sửa (CORE-01)
 - [ ] 01-02-PLAN.md — Dashboard: giữ server id suốt chuỗi deploy, hiện phiên bản agent + loại app, ẩn loại không hỗ trợ (CORE-08, CORE-07 UI)
 
 **Wave 2** *(blocked on Wave 1 completion)*
@@ -202,7 +202,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Cleanup and agent foundation | 0/TBD | Not started | - |
+| 1. Cleanup and agent foundation | 1/13 | In Progress | - |
 | 2. Deploy history and env editing | 0/TBD | Not started | - |
 | 3. Create-app wizard | 0/TBD | Not started | - |
 | 4. Node API and workers | 0/TBD | Not started | - |

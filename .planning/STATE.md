@@ -1,18 +1,18 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 1
+current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Phase 1 context gathered
-last_updated: "2026-12-12T09:50:58.347Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-12-12T10:33:20.400Z"
 last_activity: 2026-12-12
-last_activity_desc: Roadmap created (8 phases, 55/55 v1 requirements mapped)
-state_head: e7f1c40145a17b9aa4b99ab4a1795bda81623252
+last_activity_desc: Phase 01 execution started
+state_head: acdd003b9dda0a4f1121b83e658170171399f9e6
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 0
+  completed_plans: 1
   percent: 0
 ---
 
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-12)
 
 **Core value:** Deploying and running an app on the VPS must be safe and boring: a deploy never takes a live site down (blue/green + health check, old version kept on failure), and the owner can see at a glance whether everything is fine.
-**Current focus:** Phase 1: Cleanup and agent foundation
+**Current focus:** Phase 01 — Cleanup and agent foundation
 
 ## Current Position
 
-Phase: 1 (Cleanup and agent foundation) — READY TO EXECUTE
-Plan: 0 of TBD in current phase
+Phase: 01 (Cleanup and agent foundation) — EXECUTING
+Plan: 2 of 13
 Status: Ready to execute
-Last activity: 2026-12-12 — Roadmap created (8 phases, 55/55 v1 requirements mapped)
+Last activity: 2026-12-12 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -52,6 +52,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: -
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | 8min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -65,6 +70,7 @@ Recent decisions affecting current work:
 - [Roadmap]: Agent foundation (CORE) before any new runtime; deploy history + env editing on mailchecker and the wizard shell before new types, so each type ships with its wizard card
 - [Roadmap]: Plain PHP and Laravel merged into one phase (coarse granularity); can be split with `/gsd-phase` if a checkpoint is wanted
 - [Roadmap]: CI-01 lands in Phase 4 (first runtime) so Node 24 runtime and CI build agree; ENV-04 lands in Phase 6 where build-time vars (`NEXT_PUBLIC_*`) are real
+- [Phase 01]: 01-01: golden fixtures normalize release ids and tmp root in render fixtures too; dry-* only via UPDATE_GOLDEN=1, render-* only via UPDATE_RENDER_GOLDEN=1 (pinned by render.sha256)
 
 ### Pending Todos
 
@@ -98,6 +104,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T02:25:44.853Z
-Stopped at: Phase 1 context gathered
-Resume file: .planning/phases/01-cleanup-and-agent-foundation/01-CONTEXT.md
+Last session: 2026-12-12T10:33:20.361Z
+Stopped at: Completed 01-01-PLAN.md
+Resume file: None
