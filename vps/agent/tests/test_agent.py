@@ -1502,5 +1502,168 @@ class ConfigGuard(unittest.TestCase):
             pass
 
 
+# ---- CORE-04: mã của repo luôn chạy bằng user app dưới trần RAM; root không chạy mã/cấu hình do user app kiểm soát
+
+_BUILD_TOOLS = {"uv", "npm", "npx", "pnpm", "yarn", "composer", "php", "node", "python", "python3", "pip", "wp", "artisan"}
+_BUILD_ALLOW = {("job_uv_install", "--version"), ("job_app_init", "python")}   # uv --version, uv python install: không chạy mã repo
+
+
+def _first_literal(call):
+    """Phần tử đầu của list literal làm đối số đầu tiên của lời gọi, nếu là chuỗi hằng; ngược lại None."""
+    if call.args and isinstance(call.args[0], ast.List) and call.args[0].elts:
+        first = call.args[0].elts[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            return call.args[0]
+    return None
+
+
+def _call_name(call):
+    f = call.func
+    if isinstance(f, ast.Name):
+        return f.id
+    if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "subprocess":
+        return "subprocess." + f.attr
+    return None
+
+
+def _walk_calls(source):
+    """(tên hàm bao quanh, Call) cho mọi lời gọi trong file, kể cả hàm lồng nhau."""
+    out = []
+
+    def visit(node, fn):
+        for ch in ast.iter_child_nodes(node):
+            name = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
+            if isinstance(ch, ast.Call):
+                out.append((fn, ch))
+            visit(ch, name)
+
+    visit(ast.parse(source), "<module>")
+    return out
+
+
+def raw_build_tool_calls(source):
+    """[(hàm, dòng, lệnh)] của mọi sh()/run()/subprocess.* có list bắt đầu bằng công cụ build/chạy mã repo ngoài run_capped."""
+    bad = []
+    for fn, c in _walk_calls(source):
+        if _call_name(c) not in ("sh", "run", "subprocess.run", "subprocess.Popen", "subprocess.check_call", "subprocess.check_output"):
+            continue
+        lst = _first_literal(c)
+        if lst is None:
+            continue
+        argv = [e.value if isinstance(e, ast.Constant) else None for e in lst.elts]
+        if os.path.basename(argv[0]) not in _BUILD_TOOLS:
+            continue
+        if fn == "run_capped" or (fn, argv[1] if len(argv) > 1 else None) in _BUILD_ALLOW:
+            continue
+        bad.append((fn, c.lineno, argv[0]))
+    return bad
+
+
+def _stub_capped(m, out=""):
+    """Thay run_capped bằng bộ ghi: trả (0, out) khi capture, 0 khi không."""
+    calls = []
+
+    def fake(user, argv, env=None, cwd=None, mem="600M", check=True, capture=False, timeout=600):
+        calls.append({"user": user, "argv": list(argv), "mem": mem, "capture": capture, "timeout": timeout, "cwd": cwd})
+        return (0, out) if capture else 0
+
+    m.run_capped = fake
+    return calls
+
+
+class Capped(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-capped-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = load_vpsctl(self.tmp)
+        with open(AGENT, encoding="utf-8") as f:
+            self.src = f.read()
+
+    def mkvenv(self, root, cfg):
+        """Tạo <root>/.venv/bin/python (file rỗng) và pyvenv.cfg với nội dung cfg; trả đường dẫn python."""
+        py = os.path.join(root, ".venv", "bin", "python")
+        os.makedirs(os.path.dirname(py), exist_ok=True)
+        open(py, "w").close()
+        if cfg is not None:
+            with open(os.path.join(root, ".venv", "pyvenv.cfg"), "w") as f:
+                f.write(cfg)
+        return py
+
+    # -- cổng AST công cụ build
+
+    def test_capped_build_tool_guard_clean_on_vpsctl(self):
+        bad = raw_build_tool_calls(self.src)
+        self.assertEqual([], ["%s:%d %s" % (AGENT, ln, fn) for fn, ln, _ in bad], "công cụ build/chạy mã repo phải đi qua run_capped")
+
+    def test_capped_build_tool_guard_has_teeth(self):
+        snippet = ('def f(s):\n    sh(["/usr/local/bin/uv", "pip", "install", "x"])\n    run(["npm", "ci"])\n'
+                   '    run(["/usr/local/bin/uv", "pip", "freeze"])\n    sh(["systemctl", "restart", "x"])\n')
+        self.assertEqual(["uv", "npm", "uv"], [os.path.basename(t) for _, _, t in raw_build_tool_calls(snippet)])
+        ok = 'def job_uv_install():\n    sh(["/usr/local/bin/uv", "--version"])\ndef job_app_init():\n    sh(["/usr/local/bin/uv", "python", "install"])\n'
+        self.assertEqual([], raw_build_tool_calls(ok))
+        moved = 'def other():\n    sh(["/usr/local/bin/uv", "--version"])\n'
+        self.assertEqual(1, len(raw_build_tool_calls(moved)))
+
+    # -- py_freeze / venv_version / app-pydiff
+
+    def test_capped_py_freeze_runs_as_app_user(self):
+        calls = _stub_capped(self.m, "Flask==3.0.0\nrequests==2.31.0\n")
+        py = self.mkvenv(os.path.join(self.tmp, "v"), None)
+        res = self.m.py_freeze(py, "app-demo")
+        self.assertEqual({"flask": "3.0.0", "requests": "2.31.0"}, res)
+        self.assertEqual(1, len(calls))
+        self.assertEqual("app-demo", calls[0]["user"])
+        self.assertTrue(calls[0]["capture"])
+        self.assertEqual(["/usr/local/bin/uv", "pip", "freeze", "--python", py], calls[0]["argv"])
+        self.assertEqual([], self.m.run_calls, "root không được chạy uv pip freeze")
+
+    def test_capped_py_freeze_missing_python_is_none_without_commands(self):
+        calls = _stub_capped(self.m)
+        self.assertIsNone(self.m.py_freeze(os.path.join(self.tmp, "none", "python"), "app-demo"))
+        self.assertEqual([], calls)
+
+    def test_capped_venv_version_reads_cfg_without_running_anything(self):
+        uv = self.mkvenv(os.path.join(self.tmp, "a"), "home = /opt/uv/python/x/bin\nversion_info = 3.11.9\n")
+        std = self.mkvenv(os.path.join(self.tmp, "b"), "home = /usr/bin\nversion = 3.10.12\n")
+        both = self.mkvenv(os.path.join(self.tmp, "c"), "version = 3.9.1\nversion_info = 3.12.2\n")
+        self.assertEqual("Python 3.11.9", self.m.venv_version(uv))
+        self.assertEqual("Python 3.10.12", self.m.venv_version(std))
+        self.assertEqual("Python 3.12.2", self.m.venv_version(both))
+        self.assertEqual([], self.m.run_calls)
+
+    def test_capped_venv_version_missing_or_unreadable_is_none(self):
+        nocfg = self.mkvenv(os.path.join(self.tmp, "d"), None)
+        empty = self.mkvenv(os.path.join(self.tmp, "e"), "home = /x\n")
+        self.assertIsNone(self.m.venv_version(nocfg))
+        self.assertIsNone(self.m.venv_version(empty))
+        self.assertIsNone(self.m.venv_version(os.path.join(self.tmp, "nope", ".venv", "bin", "python")))
+
+    def test_capped_pydiff_uses_cfg_and_app_user_never_runs_venv_python(self):
+        m = self.m
+        m.DRY = False
+        write_spec(m, spec_copy(), {"active": "20261210-090000-1111111", "port": 8100, "previous": None, "history": []})
+        old_root = os.path.join(m.APPS_ROOT, "demo", "releases", "20261210-090000-1111111", "backend")
+        new_root = os.path.join(m.APPS_ROOT, "demo", "releases", "20261211-120000-2222222", "backend")
+        old = self.mkvenv(old_root, "version_info = 3.11.4\n")
+        new = self.mkvenv(new_root, "version_info = 3.11.9\n")
+        freeze = {old: "flask==2.0.0\nrequests==1.0.0\n", new: "flask==3.0.0\nclick==8.0.0\n"}
+        calls = []
+
+        def fake(user, argv, env=None, cwd=None, mem="600M", check=True, capture=False, timeout=600):
+            calls.append((user, list(argv)))
+            return 0, freeze[argv[-1]]
+
+        m.run_capped = fake
+        res = m.cmd_app_pydiff(["demo", "20261211-120000-2222222"])
+        self.assertEqual("Python 3.11.4", res["python_old"])
+        self.assertEqual("Python 3.11.9", res["python_new"])
+        self.assertEqual(["requests==1.0.0"], res["missing"])
+        self.assertEqual(["click==8.0.0"], res["added"])
+        self.assertEqual(["flask 2.0.0 → 3.0.0"], res["changed"])
+        self.assertEqual({"app-demo"}, {u for u, _ in calls})
+        self.assertEqual(2, len(calls))
+        self.assertFalse([a for a in m.run_calls if a and a[0] in (old, new)], "root không được chạy interpreter của venv")
+
+
 if __name__ == "__main__":
     unittest.main()
