@@ -4646,9 +4646,10 @@ def cmd_leftovers(args):
     return {"items": _left_sort(items), "trash_free": free}
 
 
-def trash_put(item, reason):
+def trash_put(item, reason, remove=True):
     """Nén item["path"] vào thùng rác (tar.gz + manifest 0600), kiểm tra lại bản nén rồi mới xóa nguồn. Trả id thùng rác.
-    Lỗi trước lần os.replace cuối thì chỉ xóa file .part, nguồn còn nguyên. Không ghi tên tệp bên trong ra log."""
+    Lỗi trước lần os.replace cuối thì chỉ xóa file .part, nguồn còn nguyên. Không ghi tên tệp bên trong ra log.
+    remove=False: chỉ nén và ghi manifest, không xóa nguồn (vhost: người gọi gỡ file qua giao dịch nginx)."""
     path = item["path"]
     parent, base = os.path.dirname(path), os.path.basename(path)
     st = os.lstat(path)
@@ -4717,8 +4718,9 @@ def trash_put(item, reason):
             except OSError:
                 pass
         raise
-    say("▸ bản nén %s (%s), kiểm tra xong: xóa nguồn" % (tid, fmt_b(os.path.getsize(arc))))
-    sh(["nice", "-n", "19", "ionice", "-c3", "rm", "-rf", "--one-file-system", "--", path])
+    say("▸ bản nén %s (%s), kiểm tra xong%s" % (tid, fmt_b(os.path.getsize(arc)), ": xóa nguồn" if remove else ""))
+    if remove:
+        sh(["nice", "-n", "19", "ionice", "-c3", "rm", "-rf", "--one-file-system", "--", path])
     return tid
 
 
@@ -4744,14 +4746,15 @@ def cmd_trash_list(args):
     return {"items": items, "free": trash_free()}
 
 
-LEFT_ID_RE = {"unit": RE_LEFT_UNIT, "dir": RE_APP, "backup": RE_APP}
+LEFT_ID_RE = {"unit": RE_LEFT_UNIT, "vhost": RE_LEFT_VHOST, "dir": RE_APP, "backup": RE_APP}
+RE_CONFIRM = re.compile(r"^[A-Za-z0-9@._-]{1,64}$")   # tên gõ để xác nhận xoá vĩnh viễn
 LEFT_SPEC_FIELD = {"unit-adopted": "adopt.unit", "adopt-dir": "adopt.from", "vhost-adopted": "adopt.vhost"}
 PROBE_SETTLE = 2   # giây chờ trước khi đo lại site sau khi dọn (test đặt 0)
 
 
 def _leftover_args(p):
     if len(p) != 2 or p[0] not in LEFT_ID_RE or not LEFT_ID_RE[p[0]].match(p[1]):
-        raise Fail("tham số: <unit|dir|backup> <id>")
+        raise Fail("tham số: <unit|vhost|dir|backup> <id>")
     return p
 
 
@@ -4852,6 +4855,41 @@ def _left_after(item, owner, key):
         say("▸ spec %s: đã xoá adopt.%s" % (owner, key))
 
 
+def vhost_move(src, dst, msg):
+    """Chuyển file vhost nginx (gỡ ra stage hoặc đưa từ stage về) qua ConfigTxn dưới config_lock: nginx -t rồi reload (không
+    restart); lỗi thì file về chỗ cũ và nginx được kiểm tra lại. Fail từ apply() đã trả lại rồi, ở đây chỉ ném tiếp.
+    Người gọi đo site và tự khôi phục SAU khi hàm này trả về, nên config_lock không bao giờ bị lồng."""
+    with config_lock():
+        txn = ConfigTxn(nginx_test, "nginx")
+        txn.move_aside(src, dst, msg)
+        txn.apply()
+
+
+def _stage_dir(name):
+    """Thư mục tạm 0700 trong thùng rác (STATE_DIR/trash/.stage/<name>) cho file vhost đang đi qua giao dịch nginx."""
+    root = TRASH_DIR + "/.stage"
+    os.makedirs(TRASH_DIR, mode=0o700, exist_ok=True)
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    d = root + "/" + name
+    shutil.rmtree(d, ignore_errors=True)
+    os.mkdir(d, 0o700)
+    return d
+
+
+def _trash_discard(tid):
+    for ext in (".tar.gz", ".tar.gz.part", ".json", ".json.tmp"):
+        try:
+            os.unlink(TRASH_DIR + "/" + tid + ext)
+        except OSError:
+            pass
+
+
+def _vhost_fail(e, why):
+    """Fail báo gỡ vhost lỗi: nginx đã được trả lại như cũ. Kèm dòng cuối của nginx (tên file, không phải nội dung)."""
+    last = (str(e).strip().splitlines() or [""])[-1][:200]
+    return Fail("nginx báo lỗi sau khi gỡ vhost: đã trả lại, %s (%s)" % (why, last))
+
+
 def job_leftover_trash(typ, ident):
     """Chuyển một mục còn sót vào thùng rác: chạy lại phát hiện, hàng rào, đo site, nén, xóa nguồn, xoá trường spec,
     đo lại site (site xấu đi thì khôi phục từ bản nén vừa làm)."""
@@ -4864,7 +4902,17 @@ def job_leftover_trash(typ, ident):
         return
     before = _site_codes()
     say("▶ Site đang chạy (đo trước): " + (", ".join("%s=%s" % kv for kv in before.items()) or "không có"))
-    tid = trash_put(item, "Còn sót sau khi chuyển app (%s)" % item["rule"])
+    tid = trash_put(item, "Còn sót sau khi chuyển app (%s)" % item["rule"], remove=typ != "vhost")
+    if typ == "vhost":
+        stage = _stage_dir(tid)
+        try:
+            vhost_move(item["path"], stage + "/" + os.path.basename(item["path"]), "▸ gỡ vhost cũ %s" % item["path"])
+        except Fail as e:
+            shutil.rmtree(stage, ignore_errors=True)
+            if os.path.lexists(item["path"]):   # file đã về chỗ cũ: bỏ mục vừa tạo; chưa về thì giữ bản nén để khôi phục tay
+                _trash_discard(tid)
+            raise _vhost_fail(e, "không dọn")
+        shutil.rmtree(stage, ignore_errors=True)
     _left_after(item, owner, key)
     worse = _site_worse(before)
     if worse:
@@ -4873,6 +4921,49 @@ def job_leftover_trash(typ, ident):
         trash_restore_entry(tid)
         raise Fail("Site %s đổi từ %s sang %s sau khi dọn: đã khôi phục lại" % (d, b, a))
     say("✔ đã chuyển vào thùng rác: %s (giữ 7 ngày)" % tid)
+
+
+def _leftover_delete_args(p):
+    if len(p) != 3 or p[0] not in LEFT_ID_RE or not LEFT_ID_RE[p[0]].match(p[1]) or not RE_CONFIRM.match(p[2]):
+        raise Fail("tham số: <unit|vhost|dir|backup> <id> <tên xác nhận>")
+    return p
+
+
+JOB_KINDS["leftover-delete"] = (_leftover_delete_args, "Xoá vĩnh viễn: {0} {1}", True)
+
+
+def job_leftover_delete(typ, ident, name):
+    """D-02: xoá vĩnh viễn một mục còn sót, CHỈ khi thùng rác không còn chỗ cho nó và tên gõ vào đúng đoạn cuối đường dẫn
+    do chính agent suy ra. Cùng hàng rào, chặn cứng, đo site, nạp lại unit và xoá trường spec như khi chuyển vào thùng rác."""
+    say("▶ Xoá vĩnh viễn: %s %s" % (typ, ident))
+    item, owner, key = _left_prepare(typ, ident)
+    path = item["path"]
+    if name != os.path.basename(path.rstrip("/")):
+        raise Fail("tên xác nhận không khớp: không xoá")
+    need = (_left_size(path) or 0) + TRASH_MARGIN
+    if trash_free() >= need:
+        raise Fail("Thùng rác còn đủ chỗ: dùng \"Chuyển vào thùng rác\" (khôi phục được trong 7 ngày)")
+    if DRY:
+        say("$ %s (DRY: không làm gì)" % ("nginx -t + reload qua ConfigTxn" if typ == "vhost" else "rm -rf --one-file-system -- " + path))
+        return
+    before = _site_codes()
+    say("▶ Site đang chạy (đo trước): " + (", ".join("%s=%s" % kv for kv in before.items()) or "không có"))
+    if typ == "vhost":
+        stage = _stage_dir("del-" + time.strftime("%Y%m%d-%H%M%S") + "-" + re.sub(r"[^A-Za-z0-9._-]", "_", ident)[:48])
+        try:
+            vhost_move(path, stage + "/" + os.path.basename(path), "▸ xoá vhost %s" % path)
+        except Fail as e:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise _vhost_fail(e, "không xoá")
+        shutil.rmtree(stage, ignore_errors=True)
+    else:
+        sh(["nice", "-n", "19", "ionice", "-c3", "rm", "-rf", "--one-file-system", "--", path])
+    _left_after(item, owner, key)
+    worse = _site_worse(before)
+    if worse:
+        d, b, a = worse[0]
+        raise Fail("Site %s đổi từ %s sang %s sau khi xoá vĩnh viễn: không còn bản để khôi phục, kiểm tra ngay" % (d, b, a))
+    say("✔ đã xoá vĩnh viễn %s (không qua thùng rác)" % path)
 
 
 def trash_manifest(tid):
@@ -4940,7 +5031,17 @@ def trash_restore_entry(tid):
     if not os.path.isdir(parent):
         raise Fail("thư mục cha %s không còn: không khôi phục" % parent)
     say("▸ khôi phục %s về %s" % (tid, path))
-    sh(["tar", "--numeric-owner", "--xattrs", "--acls", "-xpzf", arc, "-C", parent])
+    if typ == "vhost":   # file nginx: giải nén ra stage rồi đưa vào qua giao dịch nginx (nginx -t, reload)
+        stage = _stage_dir(tid)
+        try:
+            sh(["tar", "--numeric-owner", "--xattrs", "--acls", "-xpzf", arc, "-C", stage])
+            if not os.path.lexists(stage + "/" + base):
+                raise Fail("giải nén xong mà không thấy %s: mục vẫn còn trong thùng rác" % base)
+            vhost_move(stage + "/" + base, path, "▸ khôi phục vhost %s" % path)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    else:
+        sh(["tar", "--numeric-owner", "--xattrs", "--acls", "-xpzf", arc, "-C", parent])
     if not os.path.lexists(path):
         raise Fail("giải nén xong mà %s không xuất hiện: mục vẫn còn trong thùng rác" % path)
     if typ == "unit":
@@ -4971,6 +5072,24 @@ def _left_reset_spec(man, path):
         say("⚠ không đặt lại được adopt.%s của %s: %s" % (key, app, e))
 
 
+def _trash_restore_args(p):
+    if len(p) != 1 or not RE_TRASH_ID.match(p[0]):
+        raise Fail("tham số: <mã thùng rác>")
+    return p
+
+
+JOB_KINDS["trash-restore"] = (_trash_restore_args, "Khôi phục từ thùng rác: {0}", True)
+
+
+def job_trash_restore(tid):
+    say("▶ Khôi phục từ thùng rác: %s" % tid)
+    if DRY:
+        say("$ tar --numeric-owner --xattrs --acls -xpzf %s/%s.tar.gz -C <thư mục cha> (DRY: không làm gì)" % (TRASH_DIR, tid))
+        return
+    man = trash_restore_entry(tid)
+    say("✔ đã khôi phục %s" % man["original_path"])
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -4982,7 +5101,7 @@ JOB_FUNCS = {
     "monitor-install": job_monitor_install, "monitor-remove": job_monitor_remove,
     "app-db-create": job_app_db_create, "app-backup": job_app_backup, "app-restore": job_app_restore,
     "backup-all": job_backup_all, "app-ci-deploy": job_app_ci_deploy, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
-    "leftover-trash": job_leftover_trash,
+    "leftover-trash": job_leftover_trash, "leftover-delete": job_leftover_delete, "trash-restore": job_trash_restore,
 }
 
 

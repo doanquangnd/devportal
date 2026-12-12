@@ -22,6 +22,11 @@ import unittest.mock
 from vpsctl_harness import load_vpsctl, spec_copy, write_spec
 
 
+def slurp(path, mode="rb"):
+    with open(path, mode) as fh:
+        return fh.read()
+
+
 def put(path, text="x", mode=0o644):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
@@ -828,7 +833,7 @@ class RemovalBase(LeftoverBase):
             m.run = run2
 
     def nginx_calls(self):
-        return len(open(self.nginx_log).read().splitlines()) if os.path.exists(self.nginx_log) else 0
+        return len(slurp(self.nginx_log, "r").splitlines()) if os.path.exists(self.nginx_log) else 0
 
     def systemctl_calls(self):
         return [c for c in self.sh_calls if c[0] == "systemctl"]
@@ -1166,7 +1171,7 @@ class Removal(RemovalBase):
         st1 = os.stat(self.old)
         self.assertEqual((stat.S_IMODE(st1.st_mode), st1.st_uid, st1.st_gid), (0o750, st0.st_uid, st0.st_gid))
         f = os.path.join(self.old, "backend", "main.py")
-        self.assertEqual((open(f).read(), stat.S_IMODE(os.stat(f).st_mode)), ("print(1)\n", 0o640))
+        self.assertEqual((slurp(f, "r"), stat.S_IMODE(os.stat(f).st_mode)), ("print(1)\n", 0o640))
         self.assertEqual(self.adopt_block()["from"], self.old)
         self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
 
@@ -1182,7 +1187,7 @@ class Removal(RemovalBase):
         self.assertEqual(code, 1, out)
         self.assertIn("đã có lại", out)
         self.assertEqual(os.listdir(self.old), ["marker"])
-        self.assertEqual(open(marker).read(), "new")
+        self.assertEqual(slurp(marker, "r"), "new")
         self.assertEqual(self.entries(), [tid + ".json"])
 
     def test_restore_of_a_unit_only_reloads_systemd_and_never_enables_or_starts(self):
@@ -1269,7 +1274,7 @@ class Vhost(RemovalBase):
     def test_vhost_trash_goes_through_the_transaction_with_one_reload(self):
         m = self.m
         f = self.vhost()
-        body = open(f, "rb").read()
+        body = slurp(f)
         self.fake_nginx()
         code, out = self.run_job("vhost", "old.conf")
         self.assertEqual(code, 0, out)
@@ -1287,13 +1292,13 @@ class Vhost(RemovalBase):
     def test_vhost_trash_rolls_back_when_nginx_fails_after_the_file_is_gone(self):
         m = self.m
         f = self.vhost()
-        body = open(f, "rb").read()
+        body = slurp(f)
         mode = stat.S_IMODE(os.stat(f).st_mode)
         self.fake_nginx("missing", f)
         code, out = self.run_job("vhost", "old.conf")
         self.assertEqual(code, 1, out)
         self.assertIn("nginx báo lỗi sau khi gỡ vhost", out)
-        self.assertEqual((open(f, "rb").read(), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
+        self.assertEqual((slurp(f), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
         self.assertEqual(self.nginx_calls(), 2, "kiểm tra, rồi kiểm tra lại sau khi trả file")
         self.assertEqual(self.entries() + self.entries(".tar.gz") + self.entries(".part"), [])
         self.assertEqual(self.stage_left(), [])
@@ -1314,14 +1319,14 @@ class Vhost(RemovalBase):
 
     def test_vhost_restore_goes_through_the_transaction(self):
         f = self.vhost()
-        body = open(f, "rb").read()
+        body = slurp(f)
         mode = stat.S_IMODE(os.stat(f).st_mode)
         self.fake_nginx()
         self.assertEqual(self.run_job("vhost", "old.conf")[0], 0)
         self.sh_calls.clear()
         code, out = self.run_job(self.entries()[0][:-5], kind="trash-restore")
         self.assertEqual(code, 0, out)
-        self.assertEqual((open(f, "rb").read(), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
+        self.assertEqual((slurp(f), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
         self.assertEqual(self.systemctl_calls(), [["systemctl", "reload", "nginx"]])
         self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
         self.assertEqual(self.stage_left(), [])
@@ -1354,12 +1359,12 @@ class Vhost(RemovalBase):
 
     def test_vhost_permanent_delete_rolls_back_when_nginx_fails(self):
         f = self.vhost()
-        body = open(f, "rb").read()
+        body = slurp(f)
         self.fake_nginx("missing", f)
         self.m.trash_free = lambda: 1 << 20
         code, out = self.run_job("vhost", "old.conf", "old.conf", kind="leftover-delete")
         self.assertEqual(code, 1, out)
-        self.assertEqual(open(f, "rb").read(), body)
+        self.assertEqual(slurp(f), body)
         self.assertEqual(self.stage_left(), [])
         self.assertEqual(self.entries(), [])
 
