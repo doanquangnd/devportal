@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 from vpsctl_harness import AGENT, MAILCHECKER_LIKE, load_vpsctl, spec_copy, write_spec
 
@@ -1194,6 +1195,144 @@ class ConfigGuard(unittest.TestCase):
         self.m.job_php_tune("8.2")
         self.assertTrue(os.path.isfile(etc + "/8.2/fpm/pool.d/zz-vpsportal.conf"))
         self.assertEqual(self.sh_calls, [])
+
+    # -- job_app_activate / job_app_ssl qua giao dịch (không DRY, mọi lệnh ngoài bị chặn)
+
+    REL_OLD, REL_NEW = "20260101-000000-aaaaaaa", "20260102-000000-bbbbbbb"
+
+    def prep_activate(self, probes, spec=None, active=True):
+        m = self.m
+        spec = spec or spec_copy()
+        write_spec(m, spec, {"active": self.REL_OLD, "port": 8100, "previous": None, "history": []} if active else None)
+        rdir = m.app_dir("demo", "releases", self.REL_NEW)
+        os.makedirs(os.path.join(rdir, spec["static"]))
+        with open(os.path.join(rdir, spec["static"], "index.html"), "w") as f:
+            f.write("<html></html>")
+        real_write = m.write_file
+
+        def write_file(path, content, mode=0o644):   # unit systemd ghi vào thư mục tạm thay vì /etc
+            if path.startswith("/etc/systemd/"):
+                path = os.path.join(self.tmp, "systemd", os.path.basename(path))
+            return real_write(path, content, mode)
+
+        m.write_file = write_file
+        m.wait_health = lambda port, path, secs=60: "200"
+        seq = list(probes)
+        m.site_probe = lambda s: seq.pop(0)
+        p = unittest.mock.patch.object(m.time, "sleep", lambda secs: None)
+        p.start()
+        self.addCleanup(p.stop)
+        self.vf = os.path.join(m.NGX_AV, "vpsportal-demo.conf")
+        self.ve = os.path.join(m.NGX_EN, "vpsportal-demo.conf")
+        self.new_unit = "app-demo@%s.service" % self.REL_NEW
+        return spec
+
+    def nginx_fails_unless_vhost_is(self, good, calls):
+        def test():
+            calls.append(1)
+            if not os.path.exists(self.vf) or _bytes(self.vf) != good:
+                raise self.m.Fail("nginx -t báo lỗi, không làm tiếp:\nnginx: [emerg] giả")
+        return test
+
+    OK_PROBE = {"/": "200", "/health": "200"}
+
+    def test_activate_nginx_test_failure_restores_vhost_and_stops_new_unit(self):
+        self.prep_activate([self.OK_PROBE])
+        old = b"# vhost cu\n"
+        with open(self.vf, "wb") as f:
+            f.write(old)
+        calls = []
+        self.m.nginx_test = self.nginx_fails_unless_vhost_is(old, calls)
+        with self.assertRaises(self.m.Fail) as cm:
+            self.m.job_app_activate("demo", self.REL_NEW)
+        self.assertEqual(str(cm.exception), "cấu hình nginx sinh ra bị lỗi: đã trả lại")
+        self.assertEqual(_bytes(self.vf), old)
+        self.assertFalse(os.path.lexists(self.ve), "link sites-enabled tạo trong giao dịch phải bị gỡ")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(["systemctl", "stop", self.new_unit], self.m.run_calls)
+        self.assertNotIn(["systemctl", "reload", "nginx"], self.sh_calls)
+        bak = [d for d in os.listdir(self.m.BACKUP_DIR) if d.startswith("app-demo-")]
+        self.assertTrue(bak and os.path.isfile(os.path.join(self.m.BACKUP_DIR, bak[0], "vhost.conf")), "bản sao lịch sử vẫn có")
+
+    def test_activate_failure_moves_adopted_vhost_files_back(self):
+        av = os.path.join(self.m.NGX_AV, "old.conf")
+        en = os.path.join(self.m.NGX_EN, "old.conf")
+        with open(av, "w") as f:
+            f.write("# vhost app cũ\n")
+        os.symlink(av, en)
+        self.prep_activate([self.OK_PROBE], spec=spec_copy(adopt={"vhost": av}), active=False)
+        calls = []
+        self.m.nginx_test = self.nginx_fails_unless_vhost_is(b"never", calls)   # luôn lỗi khi vhost mới được cài
+        with self.assertRaises(self.m.Fail):
+            self.m.job_app_activate("demo", self.REL_NEW)
+        self.assertEqual(_bytes(av), "# vhost app cũ\n".encode())
+        self.assertTrue(os.path.islink(en) and os.readlink(en) == av)
+        self.assertFalse(os.path.lexists(self.vf), "vhost mới chưa từng có thì bị gỡ")
+        self.assertFalse(os.path.lexists(self.ve))
+
+    def test_activate_probe_worse_rolls_back_reloads_again_and_stops_new_unit(self):
+        self.prep_activate([self.OK_PROBE, {"/": "502", "/health": "200"}])
+        old = b"# vhost cu\n"
+        with open(self.vf, "wb") as f:
+            f.write(old)
+        calls = []
+        # kiểm tra luôn qua: việc xấu đi chỉ lộ ra ở lần đo site sau reload
+        self.m.nginx_test = lambda: calls.append(1)
+        with self.assertRaises(self.m.Fail) as cm:
+            self.m.job_app_activate("demo", self.REL_NEW)
+        self.assertEqual(str(cm.exception), "đã trả lại bản cũ")
+        self.assertEqual(_bytes(self.vf), old)
+        self.assertFalse(os.path.lexists(self.ve))
+        self.assertEqual(len(calls), 2)                                   # test trước reload + test lại cây đã trả
+        reloads = [c for c in self.sh_calls if c == ["systemctl", "reload", "nginx"]]
+        self.assertEqual(len(reloads), 2)                                 # reload mới, rồi reload lại bản cũ
+        self.assertIn(["systemctl", "stop", self.new_unit], self.m.run_calls)
+        self.assertNotIn("restart", self.systemctl_verbs())
+
+    def test_activate_holds_config_lock_until_probe_done(self):
+        import fcntl
+        self.prep_activate([self.OK_PROBE, self.OK_PROBE])
+        seen = []
+
+        def probe(s):
+            if not seen_calls:           # lần đo trước: chưa vào giao dịch
+                seen_calls.append(1)
+                return self.OK_PROBE
+            held = self.m._lock_open("config")
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+            except OSError:
+                seen.append("held")
+            finally:
+                held.close()
+            return self.OK_PROBE
+
+        seen_calls = []
+        self.m.site_probe = probe
+        self.m.nginx_test = lambda: None
+        self.m.job_app_activate("demo", self.REL_NEW)
+        self.assertEqual(seen, ["held"])
+
+    def test_ssl_failure_restores_previous_vhost(self):
+        self.prep_activate([])
+        old = b"# vhost http\n"
+        with open(self.vf, "wb") as f:
+            f.write(old)
+        self.m.nginx_test = self.nginx_fails_unless_vhost_is(old, [])
+        self.m.has_cert = lambda d: True
+        with self.assertRaises(self.m.Fail):
+            self.m.job_app_ssl("demo")
+        self.assertEqual(_bytes(self.vf), old)
+        self.assertNotIn(["systemctl", "reload", "nginx"], self.sh_calls)
+
+    def test_ssl_failure_without_previous_vhost_removes_the_new_file(self):
+        self.prep_activate([])
+        self.m.nginx_test = self.nginx_fails_unless_vhost_is(b"never", [])
+        self.m.has_cert = lambda d: True
+        with self.assertRaises(self.m.Fail):
+            self.m.job_app_ssl("demo")
+        self.assertFalse(os.path.lexists(self.vf))
 
     # -- khóa cấu hình
 
