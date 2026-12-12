@@ -15,12 +15,14 @@ import fnmatch
 import glob
 import json
 import os
+import pwd
 import re
 import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 VERSION = "0.9.0"
@@ -2389,18 +2391,89 @@ def job_app_init(name):
     say("Xong khởi tạo. Bước tiếp: dán deploy key vào repo (nếu repo riêng tư), rồi Deploy.")
 
 
+# Mọi lệnh git của agent bắt đầu từ GIT: tắt hook và fsmonitor để cấu hình/hook trong repo không thành đường chạy mã bằng root.
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+
+def repo_git(repo):
+    """Tiền tố git để root chạy trong repo.git của app: GIT + ["-C", repo], sau khi kiểm tra repo còn do agent sở hữu.
+
+    Điều kiện đang đúng ở job_app_init: thư mục app tạo bằng root, mode 0755; repo.git do `git init --bare` của root tạo;
+    chỉ shared/, .cache/ và releases/<rel> được chown cho user app. Vì vậy root chỉ được chạy git bên trong repo.git,
+    và chỉ khi các điều kiện đó còn đúng: thư mục app, repo.git, repo.git/config và repo.git/hooks phải thuộc uid của
+    agent, không là symlink, không ai khác ghi được (mode 0o022). Sai một điều là dừng trước khi chạy bất kỳ lệnh git nào.
+    Bỏ qua kiểm tra khi DRY hoặc repo.git chưa tồn tại (sắp được `git init --bare` tạo)."""
+    if not DRY and os.path.lexists(repo):
+        me = os.geteuid()
+        for p in (os.path.dirname(repo), repo, repo + "/config", repo + "/hooks"):
+            try:
+                st = os.lstat(p)
+            except FileNotFoundError:
+                if p in (repo + "/config", repo + "/hooks"):
+                    continue
+                st = None
+            except OSError:
+                st = None
+            if st is None or stat.S_ISLNK(st.st_mode) or st.st_uid != me or st.st_mode & 0o022:
+                raise Fail("repo.git của app không do agent sở hữu hoặc ai cũng ghi được: không chạy git bằng root (%s)" % p)
+    return GIT + ["-C", repo]
+
+
+def _owner_of(path):
+    """(uid, tên user) của chủ path; tên là None nếu uid không có trong passwd."""
+    uid = os.stat(path).st_uid
+    try:
+        return uid, pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return uid, None
+
+
+def adopt_fetch(repo, src, ok):
+    """Lấy commit từ repo cũ `src` (của user khác) vào repo.git: chủ thư mục tự tạo bundle (run_capped), root chỉ fetch file bundle.
+    Trả True nếu đã fetch. Không bao giờ chạy git của root bên trong src."""
+    uid, owner = _owner_of(os.path.join(src, ".git"))
+    if owner is None or owner in PROTECTED_USERS:
+        say("⚠ bỏ qua bản cũ của user được bảo vệ: " + src)
+        return False
+    bdir = "/var/tmp/vpsctl-bundle-DRY"
+    if not DRY:
+        bdir = tempfile.mkdtemp(prefix="vpsctl-bundle-", dir="/var/tmp")
+    try:
+        bundle = bdir + "/local.bundle"
+        if not DRY:
+            os.chown(bdir, uid, -1)
+        code = run_capped(owner, GIT + ["-C", src, "bundle", "create", bundle, "--branches", "HEAD"], mem="256M", timeout=600, check=not ok)
+        if code != 0:
+            say("⚠ không tạo được bundle từ bản cũ: " + src)
+            return False
+        if not DRY:
+            try:
+                st = os.lstat(bundle)
+            except OSError:
+                st = None
+            if st is None or not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                say("⚠ bundle từ bản cũ không hợp lệ (không phải file thường của chủ thư mục): bỏ qua " + src)
+                return False
+        sh(repo_git(repo) + ["fetch", "--prune", bundle, "+refs/heads/*:refs/remotes/local/*", "+HEAD:refs/remotes/local/HEAD"],
+           env={"GIT_TERMINAL_PROMPT": "0"}, check=not ok)
+        return True
+    finally:
+        if not DRY:
+            shutil.rmtree(bdir, ignore_errors=True)
+
+
 def git_fetch(s):
     name = s["name"]
     repo = app_dir(name, "repo.git")
     if not os.path.isdir(repo):
-        sh(["git", "init", "-q", "--bare", repo])
+        sh(GIT + ["init", "-q", "--bare", repo])
         if s["repo"]:
-            sh(["git", "-C", repo, "remote", "add", "origin", s["repo"]])
+            sh(repo_git(repo) + ["remote", "add", "origin", s["repo"]])
     elif s["repo"]:
-        sh(["git", "-C", repo, "remote", "set-url", "origin", s["repo"]], check=False)
+        sh(repo_git(repo) + ["remote", "set-url", "origin", s["repo"]], check=False)
     ok = False
     if s["repo"]:
-        code = sh(["git", "-C", repo, "fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
+        code = sh(repo_git(repo) + ["fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
                   env=git_env(name), check=False)
         ok = code == 0
         if not ok:
@@ -2408,27 +2481,21 @@ def git_fetch(s):
     src = (s.get("adopt") or {}).get("from")
     if src and os.path.isdir(os.path.join(src, ".git")) and not (ok and app_state(name).get("adopted")):
         say("▸ lấy thêm commit từ bản cũ trên máy: " + src)
-        # repo cũ thuộc user khác: git (upload-pack) chỉ nhận safe.directory từ cấu hình global → file global tạm
-        gcfg = STATE_DIR + "/gitconfig-safe"
-        if not DRY and not os.path.exists(gcfg):
-            with open(gcfg, "w") as f:
-                f.write("[safe]\n\tdirectory = *\n")
-        sh(["git", "-C", repo, "fetch", "--prune", src, "+refs/heads/*:refs/remotes/local/*", "+HEAD:refs/remotes/local/HEAD"],
-           env={"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": gcfg}, check=not ok)
-        ok = True
+        ok = adopt_fetch(repo, src, ok) or ok
     if not ok:
         raise Fail("không lấy được mã nguồn")
     return repo
 
 
 def git_resolve(repo, ref, branch):
+    g = repo_git(repo)
     cands = [ref] if ref else []
     for r in ([ref] if ref else []) + [branch]:
         cands += ["refs/remotes/origin/" + r, "refs/remotes/local/" + r]
     for c in cands:
         if DRY:
             return "0123456789abcdef0123456789abcdef01234567"
-        code, out = run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", c + "^{commit}"])
+        code, out = run(g + ["rev-parse", "--verify", "--quiet", c + "^{commit}"])
         if code == 0 and out.strip():
             return out.strip()
     raise Fail("không tìm thấy ref %s" % (ref or branch))
@@ -2442,14 +2509,14 @@ def job_app_prepare(name, ref="-", opt="-"):
     say("▶ 1. Lấy mã nguồn")
     repo = git_fetch(s)
     sha = git_resolve(repo, ref, s["branch"])
-    subj = run(["git", "-C", repo, "log", "-1", "--format=%s", sha])[1].strip()[:200]
+    subj = run(repo_git(repo) + ["log", "-1", "--format=%s", sha])[1].strip()[:200]
     say("  commit %s  %s" % (sha[:10], subj))
     rel = time.strftime("%Y%m%d-%H%M%S") + "-" + sha[:7]
     rdir = app_dir(name, "releases", rel)
     say("▶ 2. Tạo release " + rel)
     if not DRY:
         os.makedirs(rdir, mode=0o755)
-        ga = subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", sha], stdout=subprocess.PIPE)
+        ga = subprocess.Popen(repo_git(repo) + ["archive", "--format=tar", sha], stdout=subprocess.PIPE)
         tx = subprocess.run(["tar", "-x", "-C", rdir, "--no-same-owner"], stdin=ga.stdout)
         ga.stdout.close()
         if ga.wait() != 0 or tx.returncode != 0:
@@ -3841,14 +3908,15 @@ def ci_scan(s):
     if not s.get("build") or not os.path.isdir(repo):
         return res
     ref = None
+    g = repo_git(repo)
     for c in ("refs/remotes/origin/" + s["branch"], "refs/remotes/local/" + s["branch"]):
-        if run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", c])[0] == 0:
+        if run(g + ["rev-parse", "--verify", "--quiet", c])[0] == 0:
             ref = c
             break
     if not ref:
         return res
     d = s["build"]["dir"].strip("/")
-    has = lambda f: run(["git", "-C", repo, "cat-file", "-e", "%s:%s" % (ref, (d + "/" + f) if d not in ("", ".") else f)])[0] == 0
+    has = lambda f: run(g + ["cat-file", "-e", "%s:%s" % (ref, (d + "/" + f) if d not in ("", ".") else f)])[0] == 0
     for lock, f in (("pnpm", "pnpm-lock.yaml"), ("npm", "package-lock.json"), ("yarn", "yarn.lock")):
         if has(f):
             res["lock"] = lock
@@ -4011,7 +4079,7 @@ def job_app_ci_deploy(name, sha):
     try:
         if not DRY:
             repo = git_fetch(s)
-            if run(["git", "-C", repo, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/" + s["branch"]])[0] != 0:
+            if run(repo_git(repo) + ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/" + s["branch"]])[0] != 0:
                 raise Fail("commit %s không nằm trên nhánh %s của repo: không deploy" % (sha[:10], s["branch"]))
         opt = "copy-static" if s["static"] and not s.get("build") else "-"
         rel = job_app_prepare(name, sha, opt)
@@ -4087,24 +4155,38 @@ def _redact_url(u):
 
 
 def git_info(d):
-    g = ["git", "-c", "safe.directory=*", "-C", d]
-    code, top = run(g + ["rev-parse", "--show-toplevel"])
+    """Thông tin git của một thư mục dự án (app-scan, chỉ đọc). Git chạy bằng chủ thư mục, không bằng root:
+    thư mục root-owned chạy trực tiếp, thư mục của user khác qua run_capped; user được bảo vệ thì bỏ qua."""
+    uid, owner = _owner_of(d)
+    if owner is None or owner in PROTECTED_USERS:
+        return {"root": d, "skipped": "thư mục của user được bảo vệ: không chạy git"}
+
+    def go(base, args, timeout=20):
+        if uid == os.geteuid():
+            return run(base + args, timeout=timeout)
+        return run_capped(owner, base + args, capture=True, mem="256M", timeout=timeout)
+
+    base = GIT + ["--no-optional-locks", "-C", d]
+    code, top = go(base, ["rev-parse", "--show-toplevel"])
     if code != 0:
         return None
     top = top.strip()
-    g = ["git", "-c", "safe.directory=*", "-C", top]
+    if top != d:
+        if _owner_of(top)[0] != uid:
+            return None
+        base = GIT + ["--no-optional-locks", "-C", top]
     info = {"root": top}
-    info["remotes"] = sorted({_redact_url(l.split()[1]) for l in run(g + ["remote", "-v"])[1].splitlines() if len(l.split()) > 1})
-    info["branch"] = run(g + ["rev-parse", "--abbrev-ref", "HEAD"])[1].strip()
-    info["head"] = run(g + ["log", "-1", "--format=%h %ci %s"])[1].strip()[:200]
-    st = run(g + ["status", "--porcelain", "--untracked-files=normal"], timeout=30)[1].splitlines()
+    info["remotes"] = sorted({_redact_url(l.split()[1]) for l in go(base, ["remote", "-v"])[1].splitlines() if len(l.split()) > 1})
+    info["branch"] = go(base, ["rev-parse", "--abbrev-ref", "HEAD"])[1].strip()
+    info["head"] = go(base, ["log", "-1", "--format=%h %ci %s"])[1].strip()[:200]
+    st = go(base, ["status", "--porcelain", "--untracked-files=normal"], 30)[1].splitlines()
     info["dirty"] = len(st)
     info["dirty_sample"] = [l[:120] for l in st[:15]]
-    info["upstream"] = run(g + ["rev-parse", "--abbrev-ref", "@{u}"])[1].strip() or None
-    ign = run(g + ["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], timeout=30)[1].splitlines()
+    info["upstream"] = go(base, ["rev-parse", "--abbrev-ref", "@{u}"])[1].strip() or None
+    ign = go(base, ["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], 30)[1].splitlines()
     big = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", "dist/")
     info["ignored"] = [l[3:][:160] for l in ign if l.startswith("!! ") and not any(b in l for b in big)][:60]
-    info["ssh_cmd"] = run(g + ["config", "--get", "core.sshCommand"])[1].strip() or None
+    info["ssh_cmd"] = go(base, ["config", "--get", "core.sshCommand"])[1].strip() or None
     return info
 
 

@@ -1,7 +1,7 @@
 ▶ 1. Lấy mã nguồn
-$ git init -q --bare <ROOT>/srv/site/repo.git
-$ git -C <ROOT>/srv/site/repo.git remote add origin git@github.com:example/site.git
-$ git -C <ROOT>/srv/site/repo.git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+$ git -c core.hooksPath=/dev/null -c core.fsmonitor=false init -q --bare <ROOT>/srv/site/repo.git
+$ git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C <ROOT>/srv/site/repo.git remote add origin git@github.com:example/site.git
+$ git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C <ROOT>/srv/site/repo.git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
   commit 0123456789  
 ▶ 2. Tạo release <TS>-0123456
 ▶ 3. Nối dữ liệu dùng chung
