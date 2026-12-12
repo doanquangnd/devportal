@@ -2,16 +2,16 @@
 gsd_state_version: "1.0"
 current_phase: 1
 current_phase_name: Cleanup and agent foundation
-status: planning
+status: executing
 stopped_at: Phase 1 context gathered
-last_updated: "2026-12-12T02:25:44.883Z"
+last_updated: "2026-12-12T09:50:58.347Z"
 last_activity: 2026-12-12
 last_activity_desc: Roadmap created (8 phases, 55/55 v1 requirements mapped)
-state_head: 0d26127e2331a6d01cae66e8069974df0aeec679
+state_head: e7f1c40145a17b9aa4b99ab4a1795bda81623252
 progress:
   total_phases: 9
   completed_phases: 0
-  total_plans: 0
+  total_plans: 13
   completed_plans: 0
   percent: 0
 ---
@@ -27,9 +27,9 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 
 ## Current Position
 
-Phase: 1 of 8 (Cleanup and agent foundation)
+Phase: 1 (Cleanup and agent foundation) — READY TO EXECUTE
 Plan: 0 of TBD in current phase
-Status: Ready to plan
+Status: Ready to execute
 Last activity: 2026-12-12 — Roadmap created (8 phases, 55/55 v1 requirements mapped)
 
 Progress: [░░░░░░░░░░] 0%
@@ -79,6 +79,10 @@ None yet.
 - [Phases 4–7]: No sample apps exist yet; each runtime phase needs one small fixture app as its validation target
 - [Phase 8]: Owner's UX pain points are unspecified; capture hard-to-use spots as todos during Phases 1–7
 - [Milestone]: Ubuntu 22.04 standard support ends May 2027 (v2 OS-01); plan the OS upgrade for H1 2027
+- [Phase 1, plan-checker override 2026-12-12]: Owner accepted plans after max iterations with 2 open blockers. Executor/verifier must handle them:
+  - 01-12: clearing/restoring `adopt.*` must pass the loaded spec as `old` to `app_validate` (without it ports are reallocated, e.g. mailchecker [8100,8101] → [8102,8103]); add a test asserting ports unchanged.
+  - CORE-05: owner decided the per-app deploy lock must cover the whole chain (prepare → local build → upload → activate) in Phase 1, not Phase 2 as 01-04 "Known limit" says; 01-09 step 4 must also test a second deploy during build/upload.
+  - Open warnings: 01-03 AST gate misses pathlib reads; 01-11 branch A should judge CLEAN-03 on FlashPanel-era items + panel footprint only.
 
 ### Roadmap Evolution
 

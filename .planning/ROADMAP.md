@@ -44,18 +44,39 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
 **Plans**: 13 plans
 
 Plans:
+**Wave 1**
 - [ ] 01-01-PLAN.md — Golden tests chốt hành vi hiện tại (render vhost/unit, DRY activate/prepare) từ mã chưa sửa (CORE-01)
 - [ ] 01-02-PLAN.md — Dashboard: giữ server id suốt chuỗi deploy, hiện phiên bản agent + loại app, ẩn loại không hỗ trợ (CORE-08, CORE-07 UI)
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 01-03-PLAN.md — Spec loader một chỗ (schema 2, nâng cấp trong bộ nhớ, từ chối spec mới hơn), `version` trả schema/types (CORE-02, CORE-07)
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01-04-PLAN.md — Khoá flock: một việc nặng + một job mỗi app, CI kiểm tra khoá trước khi ghi upload (CORE-05)
+
+**Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 01-05-PLAN.md — ConfigTxn: ghi → `nginx -t`/`php-fpm -t` → khôi phục khi lỗi → chỉ reload (CORE-03)
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 01-06-PLAN.md — `run_capped` chạy mã repo bằng user app có MemoryMax; git không chạy bằng root trên repo do app kiểm soát (repo.git cứng hoá, fallback adopt qua bundle) (CORE-04)
+
+**Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 01-07-PLAN.md — Agent: phát hiện đồ còn sót theo quy tắc chung D-04 + rule gán app, guard không gắn cờ, chặn khi đang dùng, thùng rác cho backup (CLEAN-01, CLEAN-02)
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 01-12-PLAN.md — Agent: gỡ unit/thư mục/vhost vào thùng rác (vhost qua ConfigTxn), khôi phục, "Xoá ngay" chỉ khi thùng rác hết chỗ + agent kiểm lại tên gõ, tự xoá sau 7 ngày (CLEAN-01, CLEAN-02)
+
+**Wave 8** *(blocked on Wave 7 completion)*
 - [ ] 01-13-PLAN.md — Kiểm tra RAM/đĩa trước khi kích hoạt và trước prepare theo công thức chủ máy đã duyệt (CORE-06)
 - [ ] 01-08-PLAN.md — Dashboard: mục "Còn sót" và "Thùng rác" trong Kiểm kê, xác nhận có danh sách ảnh hưởng, "Xoá ngay" phải gõ tên (CLEAN-01, CLEAN-02)
+
+**Wave 9** *(blocked on Wave 8 completion)*
 - [ ] 01-09-PLAN.md — Cập nhật vpsctl lên VPS, chủ máy cùng xem deploy/rollback mailchecker, gỡ unit `mail-checker-api` (CLEAN-01, xác nhận live)
+
+**Wave 10** *(blocked on Wave 9 completion)*
 - [ ] 01-10-PLAN.md — Gỡ thư mục mailchecker cũ (~900 MB) sau quyết định của chủ máy (CLEAN-02)
+
+**Wave 11** *(blocked on Wave 10 completion)*
 - [ ] 01-11-PLAN.md — Gỡ backup `baktest`, kiểm tra không còn đồ sót, PROJECT.md ghi đã chuyển xong (CLEAN-02, CLEAN-03)
 **VPS changes**: Each cleanup removal (unit, source dir, `baktest` backups) needs the owner's explicit confirmation. Redeploying vpsctl via `install-remote.sh` is pre-approved.
 
