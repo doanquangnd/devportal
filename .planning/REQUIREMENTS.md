@@ -43,7 +43,7 @@
 - [ ] **CORE-05**: Only one heavy job and one deploy per app run at a time; a second request shows "another operation is running"
 - [ ] **CORE-06**: Activation refuses to start when free memory or disk is too low for the new release, with a clear message, and the old release keeps serving
 - [ ] **CORE-07**: Dashboard shows the agent version and supported app types per server, and hides app types the agent on that server does not support
-- [ ] **CORE-08**: A multi-step deploy started on one server keeps sending every step to that server even if the owner switches servers mid-deploy
+- [x] **CORE-08**: A multi-step deploy started on one server keeps sending every step to that server even if the owner switches servers mid-deploy
 
 ### Deploy experience (DEPL)
 
@@ -158,7 +158,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CORE-05 | Phase 1 | Pending |
 | CORE-06 | Phase 1 | Pending |
 | CORE-07 | Phase 1 | Pending |
-| CORE-08 | Phase 1 | Pending |
+| CORE-08 | Phase 1 | Complete |
 | DEPL-01 | Phase 2 | Pending |
 | DEPL-02 | Phase 2 | Pending |
 | DEPL-03 | Phase 2 | Pending |

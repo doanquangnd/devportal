@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-12-12T10:33:20.400Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-12-12T13:08:14.330Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: acdd003b9dda0a4f1121b83e658170171399f9e6
+state_head: 033bfb7bce777a2f49335090e982c31612392478
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 2 of 13
+Plan: 3 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -57,6 +57,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P01 | 8min | 2 tasks | 18 files |
+| Phase 01 P02 | 40 min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -71,6 +72,8 @@ Recent decisions affecting current work:
 - [Roadmap]: Plain PHP and Laravel merged into one phase (coarse granularity); can be split with `/gsd-phase` if a checkpoint is wanted
 - [Roadmap]: CI-01 lands in Phase 4 (first runtime) so Node 24 runtime and CI build agree; ENV-04 lands in Phase 6 where build-time vars (`NEXT_PUBLIC_*`) are real
 - [Phase 01]: 01-01: golden fixtures normalize release ids and tmp root in render fixtures too; dry-* only via UPDATE_GOLDEN=1, render-* only via UPDATE_RENDER_GOLDEN=1 (pinned by render.sha256)
+- [Phase 01]: 01-02: visibleTypes giữ nguyên mọi loại khi chưa có status; agent cũ lùi về static + python, chỉ cảnh báo không chặn
+- [Phase 01]: 01-02: chụp server một lần lúc bấm (const srv = ctx.cur() trước await đầu tiên) cho mọi thao tác theo server; refresh chỉ khi srv === ctx.cur()
 
 ### Pending Todos
 
@@ -104,6 +107,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T10:33:20.361Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-12-12T13:08:14.290Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
