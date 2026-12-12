@@ -95,6 +95,10 @@ if ($part !== '') {
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['audit'], 60));
 
+        case 'leftovers':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['leftovers'], 150));   // du thư mục cũ ~900 MB có thể chậm
+
         case 'jobs':
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['jobs'], 20));
@@ -485,6 +489,7 @@ if ($act !== '') {
   <div class="contents" data-pane="security" hidden>
     <section class="card wide" id="c-security"><h2>Tình trạng bảo mật</h2><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-audit"><h2>Kiểm tra bất thường</h2><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-left"><h2>Còn sót sau khi chuyển</h2><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-inv"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="jobs" hidden>

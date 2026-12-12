@@ -1,9 +1,13 @@
 /* VPS Portal: trang của một server — dịch vụ (thao tác, log), cài phần mềm, kiểm kê, job; console + khay việc. */
 import { $, $$, ago, ask, esc, fmtBytes, get, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
+import { LEFTOVER_LABEL, askTrash, canTrash, oldAgent } from './leftovers.js';
 
 let ctx = null;          // { cur(), status(), reload() } do app.js cung cấp
 let sub = 'overview';
 let inv = null;
+let left = null;         // { srv, r }: kết quả ?part=leftovers của server đang chọn
+let leftSeq = 0;         // chỉ lần tải mới nhất được vẽ
+const leftoverJobs = new Set();   // job dọn đồ do trang này bắt đầu: xong thì tải lại danh sách
 
 const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
 const PHP_EXT = ['mbstring', 'xml', 'curl', 'zip', 'mysql', 'pgsql', 'sqlite3', 'gd', 'intl', 'bcmath', 'opcache', 'redis',
@@ -25,12 +29,12 @@ export function showSub(name, app = null, tab = null) {
   });
   $$('#tab-server [data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== sub));
   if (sub === 'install') renderInstall();
-  if (sub === 'security' && !inv) loadInventory();
+  if (sub === 'security') { if (!inv) loadInventory(); if (!left) loadLeftovers(); }
   if (sub === 'jobs') loadJobs();
   document.dispatchEvent(new CustomEvent('vps:sub', { detail: { sub, app, tab } }));
 }
 export const currentSub = () => sub;
-export function resetServer() { inv = null; }
+export function resetServer() { inv = null; left = null; }
 
 /* ---------- console + khay việc ----------
  * Mỗi việc dài (job VPS, chuỗi deploy) là một mục trong khay góc dưới: giữ log + trạng thái,
@@ -309,6 +313,64 @@ async function loadInventory() {
   if (id === ctx.cur()) renderAudit(a);
 }
 
+/* ---------- Còn sót sau khi chuyển (D-03) ---------- */
+const LEFT_TITLE = '<h2>Còn sót sau khi chuyển</h2>';
+async function loadLeftovers() {
+  const box = $('#c-left');
+  if (!box) return;
+  const srv = ctx.cur();      // chụp trước await: chọn server khác trong lúc đo thì bỏ kết quả
+  const seq = ++leftSeq;
+  box.innerHTML = LEFT_TITLE + '<div class="muted">đang tìm đồ còn sót (đo dung lượng thư mục cũ có thể mất vài chục giây)…</div>';
+  const r = await get('leftovers', '&id=' + encodeURIComponent(srv)).catch((e) => ({ ok: false, error: e.message }));
+  if (srv !== ctx.cur() || seq !== leftSeq) return;
+  left = { srv, r };
+  renderLeftovers(r, srv);
+}
+
+/** Một dòng đồ còn sót. Mọi chuỗi từ agent (đường dẫn, chủ, refs, cảnh báo, lý do chặn) đi qua esc(). */
+function leftoverRow(x) {
+  const blocked = (x.blocks || []).length > 0;
+  const lines = [
+    `${fmtBytes(x.size)} · chủ ${esc(x.owner ?? 'không rõ')}${x.app ? ` · app <b>${esc(x.app)}</b>` : ''}`,
+    ...(x.points_to || []).filter((p) => p !== x.path).map((p) => `Trỏ tới: <span class="mono">${esc(p)}</span>`),
+    ...(x.refs || []).map((ref) => `Được nhắc tới: <span class="mono">${esc(ref)}</span>`),
+    ...(x.warn ? [esc(x.warn)] : []),
+    ...(x.blocks || []).map((b) => `<span class="err">${esc(b)}</span>`),
+  ];
+  const btn = !blocked && canTrash(x)
+    ? `<button type="button" class="sm" data-left-trash="1" data-left-type="${esc(x.type)}" data-left-id="${esc(x.id)}">Chuyển vào thùng rác</button>`
+    : '';
+  const title = `${tag('', LEFTOVER_LABEL[x.type] || x.type)} <span class="mono">${esc(x.path)}</span>${blocked ? ' ' + tag('bad', 'đang dùng') : ''}`;
+  return row(title, lines.map((l) => `<div>${l}</div>`).join(''), btn);
+}
+
+function renderLeftovers(r, srv) {
+  const box = $('#c-left');
+  if (!box || srv !== ctx.cur()) return;
+  const head = `<div class="chart-head">${LEFT_TITLE}<button type="button" class="sm" id="left-reload">Tải lại</button></div>`;
+  if (oldAgent(r)) {
+    box.innerHTML = head + '<div class="note">Agent trên server này chưa có lệnh dọn đồ còn sót. Cập nhật vpsctl bằng install-remote.sh (xem cảnh báo ở đầu trang).</div>';
+    return;
+  }
+  if (!r.ok) { box.innerHTML = head + `<div class="err">${esc(r.error || r.out || 'không tải được')}</div>`; return; }
+  const items = r.items || [];
+  const free = r.trash_free != null ? `<span class="muted small">thùng rác còn ${fmtBytes(r.trash_free)}</span>` : '';
+  box.innerHTML = head + sec('Còn sót', items.length, items.length ? tag('warn', `${items.length} mục`) : tag('ok', 'sạch'),
+    items.length ? `<ul class="rows">${items.map(leftoverRow).join('')}</ul>` : '<div class="muted">Không còn gì sót lại.</div>', items.length > 0) + free;
+}
+
+/** Bấm "Chuyển vào thùng rác": hộp xác nhận liệt kê đúng những gì sẽ chuyển, rồi job leftover-trash trên server đã chụp lúc bấm. */
+async function leftTrash(type, id) {
+  const srv = ctx.cur();      // chụp trước await ask()
+  const item = (left?.r?.items || []).find((x) => x.type === type && x.id === id);
+  if (!item) { toast('Danh sách đã đổi, bấm Tải lại rồi thử lại', 'warn'); return; }
+  if (!(await ask(askTrash(item, fmtBytes)))) return;
+  const r = await post('job', { id: srv, kind: 'leftover-trash', params: [type, id] });
+  if (!r.ok) { toastResult(r); return; }
+  leftoverJobs.add(r.job);
+  followJob(r.job, r.title, true, srv);
+}
+
 /* nhóm thu gọn: tiêu đề + số lượng + trạng thái; mở sẵn khi có điều cần xem */
 const sec = (title, count, status, html, open = false) => `<details class="sec"${open ? ' open' : ''}><summary><span class="sec-t">${title}</span>${count != null ? `<span class="muted small">${count}</span>` : ''}<span class="sec-s">${status || ''}</span></summary><div class="sec-b">${html}</div></details>`;
 function renderAudit(a) {
@@ -399,6 +461,8 @@ async function loadJobs() {
 /* ---------- sự kiện ---------- */
 export function initManage(c) {
   ctx = c;
+  // job dọn đồ xong (phát khi đúng server đang chọn): tải lại danh sách, kể cả khi job lỗi
+  document.addEventListener('vps:job-done', (e) => { if (leftoverJobs.delete(e.detail?.job)) loadLeftovers(); });
   $('#tab-server').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -407,6 +471,8 @@ export function initManage(c) {
     else if (b.dataset.logFile) showLogs('file', b.dataset.logFile, 'Log ' + b.dataset.logFile);
     else if (b.dataset.openjob) followJob(b.dataset.openjob, b.dataset.title);
     else if (b.id === 'inv-reload') loadInventory();
+    else if (b.id === 'left-reload') loadLeftovers();
+    else if (b.dataset.leftTrash) leftTrash(b.dataset.leftType, b.dataset.leftId);
     else if (b.id === 'jobs-reload') loadJobs();
     else if (b.dataset.job) {
       const k = b.dataset.job;

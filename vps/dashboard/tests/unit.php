@@ -235,6 +235,35 @@ $dry = (string) shell_exec("$env VPSCTL_DRYRUN=1 python3 $agent _run 20261211-12
 check('dry-run xóa app: giữ backup', str_contains($dry, "rm -rf $tmp/srv/bk") && !str_contains($dry, "rm -rf $tmp/bak") && str_contains($dry, 'vẫn giữ'), $dry);
 putenv('VPSCTL_BACKUP_ROOT');
 
+echo "▶ Dọn đồ còn sót\n";
+putenv("VPSCTL_BACKUP_ROOT=$tmp/bak");
+putenv("VPSCTL_UNIT_DIR=$tmp/units");
+putenv("VPSCTL_LEFTOVER_ROOTS=$tmp/home");
+@mkdir("$tmp/units", 0755, true);
+@mkdir("$tmp/home", 0755, true);
+$env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv VPSCTL_BACKUP_ROOT=$tmp/bak VPSCTL_UNIT_DIR=$tmp/units VPSCTL_LEFTOVER_ROOTS=$tmp/home";
+check('procEnv chuyển tiếp VPSCTL_UNIT_DIR và VPSCTL_LEFTOVER_ROOTS cho test', ($pe = procEnv()) && ($pe['VPSCTL_UNIT_DIR'] ?? '') === "$tmp/units" && ($pe['VPSCTL_LEFTOVER_ROOTS'] ?? '') === "$tmp/home", json_encode($pe));
+@mkdir("$tmp/bak/baktest", 0755, true);
+file_put_contents("$tmp/bak/baktest/baktest-20261201-000000.tar", str_repeat('x', 2048));
+$r = vpsctl($s, ['leftovers'], 150);
+$lf = ['backup' => [], 'all' => []];
+foreach ($r['items'] ?? [] as $it) {
+    $lf['all'][] = $it['type'] . ':' . $it['id'];
+    if ($it['type'] === 'backup') {
+        $lf['backup'][$it['id']] = $it;
+    }
+}
+check('leftovers: backup mồ côi baktest (orphan-backup), không có backup của app bk còn spec', $r['ok'] && ($lf['backup']['baktest']['rule'] ?? '') === 'orphan-backup'
+    && !isset($lf['backup']['bk']) && array_key_exists('fits_trash', $lf['backup']['baktest']) && is_array($lf['backup']['baktest']['blocks'] ?? null), json_encode($r));
+$o = (string) shell_exec("$env python3 $agent _run 20261212-090000-1f01 leftover-trash backup baktest 2>&1");
+check('leftover-trash backup baktest: thư mục đã vào thùng rác', !is_dir("$tmp/bak/baktest") && (glob("$tmp/vstate/trash/*-backup-baktest*.tar.gz") ?: glob("$tmp/vstate/trash/*.tar.gz")) !== [], $o);
+$r = vpsctl($s, ['leftovers'], 150);
+$still = array_filter($r['items'] ?? [], static fn ($i) => $i['type'] === 'backup' && $i['id'] === 'baktest');
+check('leftovers: baktest không còn trong danh sách sau khi dọn', $r['ok'] && !$still, json_encode($r));
+putenv('VPSCTL_UNIT_DIR');
+putenv('VPSCTL_LEFTOVER_ROOTS');
+putenv('VPSCTL_BACKUP_ROOT');
+
 echo "▶ Push-to-deploy (GitHub Actions)\n";
 $ak = "$tmp/authorized_keys";
 putenv("VPSCTL_CI_AK=$ak");
