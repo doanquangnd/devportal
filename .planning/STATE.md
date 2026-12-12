@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-12-12T13:14:18.628Z"
+stopped_at: Completed 01-04-PLAN.md
+last_updated: "2026-12-12T13:34:29.275Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: 559b4c710ca5c2a46d5d2322cbd8e9460dfdcdb4
+state_head: 38b1cdb6b7b4701c014eb29f09101c5eb88b1402
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 3
+  completed_plans: 4
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 4 of 13
+Plan: 5 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -59,6 +59,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P01 | 8min | 2 tasks | 18 files |
 | Phase 01 P02 | 40 min | 3 tasks | 9 files |
 | Phase 01 P03 | 5 min | 2 tasks | 2 files |
+| Phase 01 P04 | 15 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -77,6 +78,8 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-02: chụp server một lần lúc bấm (const srv = ctx.cur() trước await đầu tiên) cho mọi thao tác theo server; refresh chỉ khi srv === ctx.cur()
 - [Phase 01]: [01-03] SPEC_SCHEMA = 2 chỉ mang schema + runtime; load_spec là nơi duy nhất đọc spec (strict cho đường ghi, tolerant cho danh sách)
 - [Phase 01]: [01-03] app-save từ chối ghi đè spec trên đĩa có schema mới hơn; spec_save ghi nguyên tử và giữ .v1.bak một lần; 01-12 phải dùng spec_save và truyền old vào app_validate
+- [Phase 01]: [01-04] CORE-05 phủ cả chuỗi deploy trong Phase 1 bằng dấu deploy theo app (file locks/deploy-<app>.json, token @dc.<hex16>, TTL 2400s); deploy-hold chạy đầu mọi chuỗi dashboard, deploy-release khi chuỗi dừng giữa chừng
+- [Phase 01]: [01-04] cmd__run nhả flock và làm mới/nhả dấu trước khi ghi .exit; khóa app/heavy chỉ lấy trong cmd__run (không reentrant), heavy trước app
 
 ### Pending Todos
 
@@ -93,7 +96,7 @@ None yet.
 - [Milestone]: Ubuntu 22.04 standard support ends May 2027 (v2 OS-01); plan the OS upgrade for H1 2027
 - [Phase 1, plan-checker override 2026-12-12]: Owner accepted plans after max iterations with 2 open blockers. Executor/verifier must handle them:
   - 01-12: clearing/restoring `adopt.*` must pass the loaded spec as `old` to `app_validate` (without it ports are reallocated, e.g. mailchecker [8100,8101] → [8102,8103]); add a test asserting ports unchanged.
-  - CORE-05: owner decided the per-app deploy lock must cover the whole chain (prepare → local build → upload → activate) in Phase 1, not Phase 2 as 01-04 "Known limit" says; 01-09 step 4 must also test a second deploy during build/upload.
+  - CORE-05: RESOLVED by 01-04 (2026-12-12): per-app deploy marker covers the whole chain (prepare → local build → upload → activate), proven by unit tests only. Still open for 01-09 step 4: live-test a second deploy during build/upload (see 01-04-SUMMARY "For the 01-09 executor").
   - Open warnings: 01-03 AST gate misses pathlib reads; 01-11 branch A should judge CLEAN-03 on FlashPanel-era items + panel footprint only.
 
 ### Roadmap Evolution
@@ -110,6 +113,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T13:14:18.583Z
-Stopped at: Completed 01-03-PLAN.md
+Last session: 2026-12-12T13:34:29.229Z
+Stopped at: Completed 01-04-PLAN.md
 Resume file: None

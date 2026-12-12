@@ -40,7 +40,7 @@
 - [x] **CORE-02**: Agent reads every app spec through one loader that upgrades old specs in memory and refuses to save a spec newer than it understands
 - [ ] **CORE-03**: A broken nginx or php-fpm config is never left installed: every config write is tested (`nginx -t` / `php-fpm -t`), restored on failure, and applied with reload (never restart)
 - [ ] **CORE-04**: Commands that run repo code (composer, artisan, npm, wp-cli, app hooks) run as the app's own Linux user with a memory cap, never as root
-- [ ] **CORE-05**: Only one heavy job and one deploy per app run at a time; a second request shows "another operation is running"
+- [x] **CORE-05**: Only one heavy job and one deploy per app run at a time; a second request shows "another operation is running"
 - [ ] **CORE-06**: Activation refuses to start when free memory or disk is too low for the new release, with a clear message, and the old release keeps serving
 - [ ] **CORE-07**: Dashboard shows the agent version and supported app types per server, and hides app types the agent on that server does not support
 - [x] **CORE-08**: A multi-step deploy started on one server keeps sending every step to that server even if the owner switches servers mid-deploy
@@ -155,7 +155,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CORE-02 | Phase 1 | Complete |
 | CORE-03 | Phase 1 | Pending |
 | CORE-04 | Phase 1 | Pending |
-| CORE-05 | Phase 1 | Pending |
+| CORE-05 | Phase 1 | Complete |
 | CORE-06 | Phase 1 | Pending |
 | CORE-07 | Phase 1 | Pending |
 | CORE-08 | Phase 1 | Complete |

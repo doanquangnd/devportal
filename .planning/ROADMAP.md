@@ -41,7 +41,7 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
   3. A deliberately broken nginx or php-fpm config is caught by `nginx -t` / `php-fpm -t`, the previous file is restored, and services are reloaded, never restarted. Commands that run repo code run as the app's own user with a memory cap, never as root
   4. Starting a second deploy of the same app, or a second heavy job, shows "another operation is running". An activation with too little free memory or disk is refused with a clear message, and the old release keeps serving
   5. The dashboard shows each server's agent version and supported app types, and hides types that agent does not support. A multi-step deploy started on one server sends every step to that server, even if the owner switches servers mid-deploy
-**Plans**: 3/13 plans executed
+**Plans**: 4/13 plans executed
 
 Plans:
 **Wave 1**
@@ -52,7 +52,7 @@ Plans:
 - [x] 01-03-PLAN.md — Spec loader một chỗ (schema 2, nâng cấp trong bộ nhớ, từ chối spec mới hơn), `version` trả schema/types (CORE-02, CORE-07)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 01-04-PLAN.md — Khoá flock: một việc nặng + một job mỗi app, CI kiểm tra khoá trước khi ghi upload (CORE-05)
+- [x] 01-04-PLAN.md — Khoá flock: một việc nặng + một job mỗi app, CI kiểm tra khoá trước khi ghi upload (CORE-05)
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 01-05-PLAN.md — ConfigTxn: ghi → `nginx -t`/`php-fpm -t` → khôi phục khi lỗi → chỉ reload (CORE-03)
@@ -202,7 +202,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Cleanup and agent foundation | 3/13 | In Progress | - |
+| 1. Cleanup and agent foundation | 4/13 | In Progress | - |
 | 2. Deploy history and env editing | 0/TBD | Not started | - |
 | 3. Create-app wizard | 0/TBD | Not started | - |
 | 4. Node API and workers | 0/TBD | Not started | - |
