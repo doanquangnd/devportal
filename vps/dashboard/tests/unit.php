@@ -255,11 +255,41 @@ foreach ($r['items'] ?? [] as $it) {
 }
 check('leftovers: backup mồ côi baktest (orphan-backup), không có backup của app bk còn spec', $r['ok'] && ($lf['backup']['baktest']['rule'] ?? '') === 'orphan-backup'
     && !isset($lf['backup']['bk']) && array_key_exists('fits_trash', $lf['backup']['baktest']) && is_array($lf['backup']['baktest']['blocks'] ?? null), json_encode($r));
+$trashId = static function (array $srv, string $itemId): ?string {
+    foreach (vpsctl($srv, ['trash-list'])['items'] ?? [] as $i) {
+        if (($i['item_id'] ?? '') === $itemId) {
+            return $i['id'];
+        }
+    }
+    return null;
+};
 $o = (string) shell_exec("$env python3 $agent _run 20261212-090000-1f01 leftover-trash backup baktest 2>&1");
-check('leftover-trash backup baktest: thư mục đã vào thùng rác', !is_dir("$tmp/bak/baktest") && (glob("$tmp/vstate/trash/*-backup-baktest*.tar.gz") ?: glob("$tmp/vstate/trash/*.tar.gz")) !== [], $o);
+$tid = $trashId($s, 'baktest');
+check('leftover-trash backup baktest: thư mục đã vào thùng rác, có trong trash-list', !is_dir("$tmp/bak/baktest") && $tid !== null && is_file("$tmp/vstate/trash/$tid.tar.gz"), $o);
+$tl = vpsctl($s, ['trash-list']);
+$te = array_values(array_filter($tl['items'] ?? [], static fn ($i) => ($i['item_id'] ?? '') === 'baktest'))[0] ?? [];
+check('trash-list: đường dẫn gốc, dung lượng, hạn 7 ngày và chỗ trống', $tl['ok'] && ($te['original_path'] ?? '') === "$tmp/bak/baktest" && ($te['type'] ?? '') === 'backup'
+    && ($te['expires_at'] ?? 0) - ($te['time'] ?? 0) === 7 * 86400 && ($tl['free'] ?? 0) > 0, json_encode($tl));
 $r = vpsctl($s, ['leftovers'], 150);
 $still = array_filter($r['items'] ?? [], static fn ($i) => $i['type'] === 'backup' && $i['id'] === 'baktest');
 check('leftovers: baktest không còn trong danh sách sau khi dọn', $r['ok'] && !$still, json_encode($r));
+
+$o = (string) shell_exec("$env python3 $agent _run 20261212-090100-1f02 trash-restore $tid 2>&1");
+check('trash-restore: baktest trở lại đúng chỗ cũ, mục thùng rác biến mất', is_file("$tmp/bak/baktest/baktest-20261201-000000.tar") && $trashId($s, 'baktest') === null, $o);
+$o = (string) shell_exec("$env python3 $agent _run 20261212-090200-1f03 leftover-delete backup baktest baktest 2>&1");
+check('leftover-delete bị từ chối khi thùng rác còn đủ chỗ, baktest còn nguyên', str_contains($o, 'còn đủ chỗ') && is_dir("$tmp/bak/baktest"), $o);
+
+shell_exec("$env python3 $agent _run 20261212-090300-1f04 leftover-trash backup baktest 2>&1");
+$tid = $trashId($s, 'baktest');
+check('trash lại baktest lần nữa', $tid !== null && !is_dir("$tmp/bak/baktest"));
+$o = (string) shell_exec("$env python3 $agent _run 20261212-090400-1f05 trash-purge $tid wrongname 2>&1");
+check('trash-purge tên sai bị từ chối, bản lưu còn nguyên', str_contains($o, 'tên xác nhận không khớp') && is_file("$tmp/vstate/trash/$tid.tar.gz") && $trashId($s, 'baktest') === $tid, $o);
+$o = (string) shell_exec("$env python3 $agent _run 20261212-090500-1f06 trash-purge $tid baktest 2>&1");
+check('trash-purge đúng tên: xoá bản nén và manifest', !is_file("$tmp/vstate/trash/$tid.tar.gz") && !is_file("$tmp/vstate/trash/$tid.json") && $trashId($s, 'baktest') === null, $o);
+
+check('trash-restore với ../x bị chặn ở route job (RE_ARG) và ở vpsctl (mã thùng rác)', preg_match(RE_ARG, '../x') === 0
+    && !vpsctl($s, ['job-start', 'trash-restore', '../x'])['ok'] && !vpsctl($s, ['job-start', 'trash-purge', '../x', 'baktest'])['ok']);
+check('leftover-delete: tên xác nhận lạ bị chặn bởi vpsctl', !vpsctl($s, ['job-start', 'leftover-delete', 'backup', 'baktest', 'a/b'])['ok']);
 putenv('VPSCTL_UNIT_DIR');
 putenv('VPSCTL_LEFTOVER_ROOTS');
 putenv('VPSCTL_BACKUP_ROOT');

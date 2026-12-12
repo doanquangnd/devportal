@@ -99,6 +99,10 @@ if ($part !== '') {
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['leftovers'], 150));   // du thư mục cũ ~900 MB có thể chậm
 
+        case 'trash':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['trash-list'], 30));
+
         case 'jobs':
             $s = needServer((string) ($_GET['id'] ?? ''));
             out(vpsctl($s, ['jobs'], 20));

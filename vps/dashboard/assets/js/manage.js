@@ -1,13 +1,13 @@
 /* VPS Portal: trang của một server — dịch vụ (thao tác, log), cài phần mềm, kiểm kê, job; console + khay việc. */
 import { $, $$, ago, ask, esc, fmtBytes, get, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
-import { LEFTOVER_LABEL, askTrash, canTrash, oldAgent } from './leftovers.js';
+import { LEFTOVER_LABEL, askDelete, askPurge, askRestore, askTrash, canDelete, canTrash, deleteParams, oldAgent, purgeParams } from './leftovers.js';
 
 let ctx = null;          // { cur(), status(), reload() } do app.js cung cấp
 let sub = 'overview';
 let inv = null;
-let left = null;         // { srv, r }: kết quả ?part=leftovers của server đang chọn
+let left = null;         // { srv, r, t }: kết quả ?part=leftovers và ?part=trash của server đang chọn
 let leftSeq = 0;         // chỉ lần tải mới nhất được vẽ
-const leftoverJobs = new Set();   // job dọn đồ do trang này bắt đầu: xong thì tải lại danh sách
+const leftoverJobs = new Set();   // job dọn / khôi phục / xoá do trang này bắt đầu: xong thì tải lại cả hai danh sách
 
 const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
 const PHP_EXT = ['mbstring', 'xml', 'curl', 'zip', 'mysql', 'pgsql', 'sqlite3', 'gd', 'intl', 'bcmath', 'opcache', 'redis',
@@ -321,10 +321,12 @@ async function loadLeftovers() {
   const srv = ctx.cur();      // chụp trước await: chọn server khác trong lúc đo thì bỏ kết quả
   const seq = ++leftSeq;
   box.innerHTML = LEFT_TITLE + '<div class="muted">đang tìm đồ còn sót (đo dung lượng thư mục cũ có thể mất vài chục giây)…</div>';
-  const r = await get('leftovers', '&id=' + encodeURIComponent(srv)).catch((e) => ({ ok: false, error: e.message }));
+  const fail = (e) => ({ ok: false, error: e.message });
+  const id = '&id=' + encodeURIComponent(srv);
+  const [r, t] = await Promise.all([get('leftovers', id).catch(fail), get('trash', id).catch(fail)]);
   if (srv !== ctx.cur() || seq !== leftSeq) return;
-  left = { srv, r };
-  renderLeftovers(r, srv);
+  left = { srv, r, t };
+  renderLeftovers(r, t, srv);
 }
 
 /** Một dòng đồ còn sót. Mọi chuỗi từ agent (đường dẫn, chủ, refs, cảnh báo, lý do chặn) đi qua esc(). */
@@ -337,38 +339,98 @@ function leftoverRow(x) {
     ...(x.warn ? [esc(x.warn)] : []),
     ...(x.blocks || []).map((b) => `<span class="err">${esc(b)}</span>`),
   ];
-  const btn = !blocked && canTrash(x)
-    ? `<button type="button" class="sm" data-left-trash="1" data-left-type="${esc(x.type)}" data-left-id="${esc(x.id)}">Chuyển vào thùng rác</button>`
-    : '';
+  // D-02: "Xoá ngay" thay cho nút thùng rác, chỉ khi thùng rác không đủ chỗ; mục vừa thùng rác chỉ có nút thùng rác
+  const at = `data-left-type="${esc(x.type)}" data-left-id="${esc(x.id)}"`;
+  let btn = '';
+  if (canTrash(x)) btn = `<button type="button" class="sm" data-left-trash="1" ${at}>Chuyển vào thùng rác</button>`;
+  else if (canDelete(x)) btn = `<button type="button" class="danger sm" data-left-delete="1" ${at}>Xoá ngay</button>`;
+  if (!blocked && x.fits_trash === false) lines.push('<span class="muted">Thùng rác không đủ chỗ</span>');
   const title = `${tag('', LEFTOVER_LABEL[x.type] || x.type)} <span class="mono">${esc(x.path)}</span>${blocked ? ' ' + tag('bad', 'đang dùng') : ''}`;
   return row(title, lines.map((l) => `<div>${l}</div>`).join(''), btn);
 }
 
-function renderLeftovers(r, srv) {
+/** Một mục trong thùng rác: loại, chỗ cũ, dung lượng, lúc dọn, còn mấy ngày, Khôi phục / Xoá ngay. */
+function trashRow(x) {
+  const days = x.expires_at ? Math.max(0, Math.ceil((x.expires_at * 1000 - Date.now()) / 864e5)) : null;
+  const lines = [
+    `${fmtBytes(x.size)} · dọn ${x.time ? esc(ago(x.time)) : 'không rõ lúc nào'} · ${days == null ? 'không rõ hạn' : days ? `còn ${days} ngày` : 'sắp bị xoá'}`,
+    ...(x.app ? [`app <b>${esc(x.app)}</b>`] : []),
+  ];
+  const at = `data-tid="${esc(x.id)}"`;
+  const btns = `<button type="button" class="sm" data-trash-restore="1" ${at}>Khôi phục</button>
+    <button type="button" class="danger sm" data-trash-purge="1" ${at}>Xoá ngay</button>`;
+  return row(`${tag('', LEFTOVER_LABEL[x.type] || x.type || 'Mục')} <span class="mono">${esc(x.original_path)}</span>`, lines.map((l) => `<div>${l}</div>`).join(''), btns);
+}
+
+function renderTrash(t) {
+  if (!t.ok) return sec('Thùng rác', null, tag('bad', 'lỗi đọc'), `<div class="err">${esc(t.error || t.out || 'không tải được')}</div>`);
+  const items = t.items || [];
+  const used = items.reduce((n, x) => n + (x.archive_size || 0), 0);
+  const info = `<p class="note">Giữ ${items.length} mục, chiếm ${fmtBytes(used)}; chỗ trống còn ${fmtBytes(t.free)}. Mục quá 7 ngày được dọn tự động.</p>`;
+  return sec('Thùng rác', items.length, '', items.length ? `<ul class="rows">${items.map(trashRow).join('')}</ul>${info}` : '<div class="muted">Thùng rác trống.</div>', items.length > 0);
+}
+
+function renderLeftovers(r, t, srv) {
   const box = $('#c-left');
   if (!box || srv !== ctx.cur()) return;
   const head = `<div class="chart-head">${LEFT_TITLE}<button type="button" class="sm" id="left-reload">Tải lại</button></div>`;
-  if (oldAgent(r)) {
+  if (oldAgent(r) || oldAgent(t)) {
     box.innerHTML = head + '<div class="note">Agent trên server này chưa có lệnh dọn đồ còn sót. Cập nhật vpsctl bằng install-remote.sh (xem cảnh báo ở đầu trang).</div>';
     return;
   }
-  if (!r.ok) { box.innerHTML = head + `<div class="err">${esc(r.error || r.out || 'không tải được')}</div>`; return; }
   const items = r.items || [];
-  const free = r.trash_free != null ? `<span class="muted small">thùng rác còn ${fmtBytes(r.trash_free)}</span>` : '';
-  box.innerHTML = head + sec('Còn sót', items.length, items.length ? tag('warn', `${items.length} mục`) : tag('ok', 'sạch'),
-    items.length ? `<ul class="rows">${items.map(leftoverRow).join('')}</ul>` : '<div class="muted">Không còn gì sót lại.</div>', items.length > 0) + free;
+  const leftHtml = !r.ok ? `<div class="err">${esc(r.error || r.out || 'không tải được')}</div>`
+    : items.length ? `<ul class="rows">${items.map(leftoverRow).join('')}</ul>` : '<div class="muted">Không còn gì sót lại.</div>';
+  box.innerHTML = head + sec('Còn sót', r.ok ? items.length : null, !r.ok ? tag('bad', 'lỗi đọc') : items.length ? tag('warn', `${items.length} mục`) : tag('ok', 'sạch'), leftHtml, !r.ok || items.length > 0)
+    + renderTrash(t);
 }
 
-/** Bấm "Chuyển vào thùng rác": hộp xác nhận liệt kê đúng những gì sẽ chuyển, rồi job leftover-trash trên server đã chụp lúc bấm. */
-async function leftTrash(type, id) {
-  const srv = ctx.cur();      // chụp trước await ask()
-  const item = (left?.r?.items || []).find((x) => x.type === type && x.id === id);
-  if (!item) { toast('Danh sách đã đổi, bấm Tải lại rồi thử lại', 'warn'); return; }
-  if (!(await ask(askTrash(item, fmtBytes)))) return;
-  const r = await post('job', { id: srv, kind: 'leftover-trash', params: [type, id] });
+/** Gửi job trên server đã chụp lúc bấm, nhớ job để tải lại danh sách khi xong. */
+async function leftJob(srv, job) {
+  const r = await post('job', { id: srv, ...job });
   if (!r.ok) { toastResult(r); return; }
   leftoverJobs.add(r.job);
   followJob(r.job, r.title, true, srv);
+}
+
+const STALE = 'Danh sách đã đổi, bấm Tải lại rồi thử lại';
+const leftItem = (type, id) => (left?.r?.items || []).find((x) => x.type === type && x.id === id);
+const trashItem = (tid) => (left?.t?.items || []).find((x) => x.id === tid);
+
+/** Chuyển vào thùng rác: hộp xác nhận liệt kê đúng những gì sẽ chuyển, rồi job leftover-trash. */
+async function leftTrash(type, id) {
+  const srv = ctx.cur();      // chụp trước await ask()
+  const item = leftItem(type, id);
+  if (!item) { toast(STALE, 'warn'); return; }
+  if (!(await ask(askTrash(item, fmtBytes)))) return;
+  await leftJob(srv, { kind: 'leftover-trash', params: [type, id] });
+}
+
+/** Xoá ngay một mục còn sót (thùng rác không đủ chỗ): gõ tên rồi job leftover-delete [loại, id, tên]; agent kiểm lại tên và điều kiện. */
+async function leftDelete(type, id) {
+  const srv = ctx.cur();
+  const item = leftItem(type, id);
+  const params = item && canDelete(item) ? deleteParams(item) : null;
+  if (!params) { toast(STALE, 'warn'); return; }
+  if (!(await ask(askDelete(item, fmtBytes)))) return;
+  await leftJob(srv, { kind: 'leftover-delete', params });
+}
+
+async function trashRestore(tid) {
+  const srv = ctx.cur();
+  const entry = trashItem(tid);
+  if (!entry) { toast(STALE, 'warn'); return; }
+  if (!(await ask(askRestore(entry, fmtBytes)))) return;
+  await leftJob(srv, { kind: 'trash-restore', params: [entry.id] });
+}
+
+async function trashPurge(tid) {
+  const srv = ctx.cur();
+  const entry = trashItem(tid);
+  const params = entry ? purgeParams(entry) : null;
+  if (!params) { toast(STALE, 'warn'); return; }
+  if (!(await ask(askPurge(entry, fmtBytes)))) return;
+  await leftJob(srv, { kind: 'trash-purge', params });
 }
 
 /* nhóm thu gọn: tiêu đề + số lượng + trạng thái; mở sẵn khi có điều cần xem */
@@ -473,6 +535,9 @@ export function initManage(c) {
     else if (b.id === 'inv-reload') loadInventory();
     else if (b.id === 'left-reload') loadLeftovers();
     else if (b.dataset.leftTrash) leftTrash(b.dataset.leftType, b.dataset.leftId);
+    else if (b.dataset.leftDelete) leftDelete(b.dataset.leftType, b.dataset.leftId);
+    else if (b.dataset.trashRestore) trashRestore(b.dataset.tid);
+    else if (b.dataset.trashPurge) trashPurge(b.dataset.tid);
     else if (b.id === 'jobs-reload') loadJobs();
     else if (b.dataset.job) {
       const k = b.dataset.job;
