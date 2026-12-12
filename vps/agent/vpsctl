@@ -4099,6 +4099,282 @@ JOB_KINDS.update({
     "app-ci-deploy": (_ci_deploy_args, "App {0}: deploy từ GitHub ({1:.7})", True),
 })
 
+# ---------------------------------------------------------------- dọn đồ còn sót (CLEAN-01, CLEAN-02)
+#
+# Phát hiện theo luật (D-04), không theo tên cố định; việc còn dùng thì từ chối cứng (D-05); đồ dọn đi nằm trong
+# thùng rác STATE_DIR/trash 7 ngày dưới dạng tar.gz kèm manifest (D-01). Dashboard chỉ gửi (loại, id); agent tự
+# chạy lại phát hiện và tự suy ra đường dẫn, nên không có đường dẫn nào đi từ trình duyệt vào lệnh root.
+# Không bao giờ ghi nội dung file (unit, vhost, tệp trong thư mục dọn) vào đầu ra, manifest hay log: chỉ tên file,
+# đường dẫn, kích thước, chủ sở hữu.
+TRASH_DIR = STATE_DIR + "/trash"
+TRASH_KEEP = 7 * 86400
+TRASH_MARGIN = 200 << 20   # chỗ trống phải còn dư ngoài kích thước nguồn (tar.gz xấu nhất không nén được)
+RE_TRASH_ID = re.compile(r"^\d{8}-\d{6}-[A-Za-z0-9._-]{1,48}$")
+UNIT_DIR = os.environ.get("VPSCTL_UNIT_DIR", "/etc/systemd/system")   # đổi được khi test (sudo env_reset xóa biến này)
+NGX_CONFD = "/etc/nginx/conf.d"
+LEFTOVER_ROOTS = tuple(p for p in os.environ.get("VPSCTL_LEFTOVER_ROOTS", "").split(":") if p) or ("/home", "/srv", "/var/www", "/opt")
+LEFTOVER_TYPES = ("unit", "vhost", "dir", "backup")
+RE_LEFT_UNIT = re.compile(r"^[A-Za-z0-9@._-]{1,56}\.service$")
+RE_LEFT_VHOST = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+
+
+def _under(p, root):
+    """p là root hoặc nằm trong root; so khớp theo ranh giới '/', không theo tiền tố chuỗi (/a/b2 không nằm trong /a/b)."""
+    r = root.rstrip("/")
+    return p.rstrip("/") == r or p.startswith(r + "/")
+
+
+def _uid_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def _protected_homes():
+    homes = []
+    for u in PROTECTED_USERS:
+        try:
+            homes.append(pwd.getpwnam(u).pw_dir)
+        except KeyError:
+            pass
+    return homes
+
+
+def leftover_guard(typ, path):
+    """Các lý do từ chối đụng vào path (rỗng = được phép). Là hàng rào cuối: phát hiện chỉ liệt kê mục qua được hàng
+    rào này, và job dọn chạy lại nó trên đường dẫn do chính agent suy ra."""
+    if typ not in LEFTOVER_TYPES or not isinstance(path, str) or not path.startswith("/"):
+        return ["loại hoặc đường dẫn không hợp lệ"]
+    why = []
+    if os.path.realpath(path) != path:
+        why.append("đường dẫn không chuẩn (chứa symlink hoặc '..')")
+    if os.path.islink(path):
+        why.append("là symlink")
+    elif os.path.ismount(path):
+        why.append("là điểm mount")
+    if _under(path, APPS_ROOT):
+        why.append("nằm trong thư mục app đang chạy (%s)" % APPS_ROOT)
+    roots = {"unit": [UNIT_DIR], "vhost": [NGX_AV, NGX_EN, NGX_CONFD], "dir": list(LEFTOVER_ROOTS), "backup": [BAK_ROOT]}[typ]
+    if not any(_under(path, r) and path.rstrip("/") != r.rstrip("/") for r in roots):
+        why.append("ngoài vùng được phép của loại %s" % typ)
+    for pw in pwd.getpwall():
+        if pw.pw_dir and pw.pw_dir.rstrip("/") == path.rstrip("/"):
+            why.append("là thư mục home của user %s" % pw.pw_name)
+            break
+    try:
+        owner = _uid_name(os.lstat(path).st_uid)
+        if owner in PROTECTED_USERS:
+            why.append("thuộc user được bảo vệ (%s)" % owner)
+    except OSError:
+        why.append("không đọc được thông tin của đường dẫn")
+    if any(_under(path, h) for h in _protected_homes()):
+        why.append("nằm trong thư mục home của user được bảo vệ")
+    if run(["dpkg", "-S", path], timeout=15)[0] == 0:
+        why.append("thuộc một gói hệ thống (dpkg)")
+    return why
+
+
+def _left_backups():
+    """Luật 3 (orphan-backup): BAK_ROOT/<tên> là thư mục thật mà không có app nào đúng tên đó."""
+    res = []
+    if not os.path.isdir(BAK_ROOT):
+        return res
+    apps = set(spec_names())
+    for name in sorted(os.listdir(BAK_ROOT)):
+        p = os.path.join(BAK_ROOT, name)
+        if RE_APP.match(name) and name not in apps and os.path.isdir(p) and not os.path.islink(p):
+            res.append({"type": "backup", "id": name, "rule": "orphan-backup", "app": None, "path": p, "points_to": [p]})
+    return res
+
+
+def _left_sort(items):
+    return sorted(items, key=lambda c: (LEFTOVER_TYPES.index(c["type"]), c["id"]))
+
+
+def leftover_detect(keep_guarded=False):
+    """Mục còn sót theo D-04: [{type, id, rule, app, path, points_to}] đã qua hàng rào an toàn, sắp theo loại rồi id.
+    keep_guarded=True (job dọn): giữ cả mục bị hàng rào từ chối, kèm khóa 'guard' liệt kê lý do."""
+    res = []
+    for c in _left_backups():
+        g = leftover_guard(c["type"], c["path"])
+        if g and not keep_guarded:
+            continue
+        if keep_guarded:
+            c["guard"] = g
+        res.append(c)
+    return _left_sort(res)
+
+
+def trash_free():
+    """Byte còn trống của hệ thống file chứa STATE_DIR (nơi đặt thùng rác)."""
+    p = TRASH_DIR
+    while p != "/" and not os.path.exists(p):
+        p = os.path.dirname(p)
+    st = os.statvfs(p)
+    return st.f_bavail * st.f_frsize
+
+
+def _left_warn(c):
+    if c["rule"] != "orphan-backup":
+        return None
+    n, newest = 0, 0
+    for root, dirs, files in os.walk(c["path"], followlinks=False):
+        for f in files:
+            n += 1
+            try:
+                newest = max(newest, int(os.lstat(os.path.join(root, f)).st_mtime))
+            except OSError:
+                pass
+    when = time.strftime("%Y-%m-%d", time.localtime(newest)) if newest else "—"
+    return "bản backup cuối của app đã xoá: %d tệp, mới nhất %s" % (n, when)
+
+
+def cmd_leftovers(args):
+    """leftovers: đồ còn sót (chỉ đọc). Mỗi mục: type, id, rule, app, path, points_to, size, owner, mtime, refs, blocks,
+    warn, fits_trash. Không trả nội dung file."""
+    free = trash_free()
+    items = []
+    for c in leftover_detect():
+        it = dict(c)
+        it["size"] = du(c["path"], timeout=120)
+        try:
+            st = os.lstat(c["path"])
+            it["owner"], it["mtime"] = _uid_name(st.st_uid), int(st.st_mtime)
+        except OSError:
+            it["owner"], it["mtime"] = None, None
+        it["refs"], it["blocks"] = [], []
+        it["warn"] = _left_warn(c)
+        it["fits_trash"] = None if it["size"] is None else free >= it["size"] + TRASH_MARGIN
+        items.append(it)
+    return {"items": _left_sort(items), "trash_free": free}
+
+
+def trash_put(item, reason):
+    """Nén item["path"] vào thùng rác (tar.gz + manifest 0600), kiểm tra lại bản nén rồi mới xóa nguồn. Trả id thùng rác.
+    Lỗi trước lần os.replace cuối thì chỉ xóa file .part, nguồn còn nguyên. Không ghi tên tệp bên trong ra log."""
+    path = item["path"]
+    parent, base = os.path.dirname(path), os.path.basename(path)
+    st = os.lstat(path)
+    size = item.get("size")
+    if size is None:
+        size = du(path, timeout=120) or 0
+    free = trash_free()
+    if free < size + TRASH_MARGIN:
+        raise Fail("Không đủ chỗ trống để nén vào thùng rác (trống ~%d MB, cần ~%d MB). Dùng \"Xoá ngay\" nếu chắc chắn."
+                   % (free >> 20, (size + TRASH_MARGIN) >> 20))
+    os.makedirs(TRASH_DIR, mode=0o700, exist_ok=True)
+    os.chmod(TRASH_DIR, 0o700)
+    now = int(time.time())
+    tid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + "-" + re.sub(r"[^A-Za-z0-9._-]", "_", "%s-%s" % (item["type"], item["id"]))[:48]
+    arc, part, man = (TRASH_DIR + "/" + tid + ".tar.gz"), (TRASH_DIR + "/" + tid + ".tar.gz.part"), (TRASH_DIR + "/" + tid + ".json")
+    if os.path.lexists(arc) or os.path.lexists(man):
+        raise Fail("thùng rác đã có mục %s: thử lại sau ít giây" % tid)
+    env = {"PATH": RUN_PATH, "LC_ALL": "C.UTF-8"}
+    say("▸ nén %s (%s) vào thùng rác" % (path, fmt_b(size)))
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            p1 = subprocess.Popen(["tar", "--numeric-owner", "--xattrs", "--acls", "-C", parent, "-cf", "-", base],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env)
+            p2 = subprocess.Popen(["nice", "-n", "19", "ionice", "-c3", "gzip", "-1"], stdin=p1.stdout, stdout=out,
+                                  stderr=subprocess.PIPE, env=env)
+            p1.stdout.close()
+            p1.stderr.read()   # lời nhắn của tar có thể chứa tên tệp: đọc cho cạn rồi bỏ, không ghi log
+            p1.stderr.close()
+            r1 = p1.wait()
+            p2.communicate()
+            r2 = p2.returncode
+        if r1 != 0 or r2 != 0:
+            raise Fail("nén lỗi (tar %d, gzip %d): thùng rác không đổi, nguồn còn nguyên" % (r1, r2))
+        if run(["gzip", "-t", part], timeout=1800)[0] != 0:
+            raise Fail("bản nén không qua kiểm tra gzip -t: nguồn còn nguyên")
+        members = 0
+        t = subprocess.Popen(["tar", "-tzf", part], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             env=env, text=True, errors="replace")
+        for ln in t.stdout:
+            ln = ln.rstrip("\n")
+            if ln != base and not ln.startswith(base + "/"):
+                members = -1
+                break
+            members += 1
+        t.stdout.close()
+        if members < 1:
+            t.kill()
+        if t.wait() != 0 and members >= 1:
+            members = -1
+        if members < 1:
+            raise Fail("bản nén không đọc lại được hoặc sai nội dung: nguồn còn nguyên")
+        meta = {"id": tid, "type": item["type"], "item_id": item["id"], "rule": item["rule"], "app": item.get("app"),
+                "original_path": path, "uid": st.st_uid, "gid": st.st_gid, "mode": stat.S_IMODE(st.st_mode), "size": size,
+                "time": now, "expires_at": now + TRASH_KEEP, "reason": reason, "spec_field": item.get("spec_field")}
+        tmp = man + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, man)
+        os.replace(part, arc)
+    except BaseException:
+        for p in (part, man + ".tmp", man):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        raise
+    say("▸ bản nén %s (%s), kiểm tra xong: xóa nguồn" % (tid, fmt_b(os.path.getsize(arc))))
+    sh(["nice", "-n", "19", "ionice", "-c3", "rm", "-rf", "--one-file-system", "--", path])
+    return tid
+
+
+def cmd_trash_list(args):
+    """trash-list: các mục trong thùng rác (manifest), mới nhất trước."""
+    items = []
+    for f in glob.glob(TRASH_DIR + "/*.json"):
+        tid = os.path.basename(f)[:-5]
+        if not RE_TRASH_ID.match(tid):
+            continue
+        try:
+            m = json.loads(read(f))
+        except ValueError:
+            continue
+        if not isinstance(m, dict):
+            continue
+        arc = TRASH_DIR + "/" + tid + ".tar.gz"
+        row = {k: m.get(k) for k in ("type", "item_id", "rule", "app", "original_path", "size", "time", "expires_at")}
+        row["id"] = tid
+        row["archive_size"] = os.path.getsize(arc) if os.path.isfile(arc) else None
+        items.append(row)
+    items.sort(key=lambda r: (r["time"] or 0, r["id"]), reverse=True)
+    return {"items": items, "free": trash_free()}
+
+
+def _leftover_args(p):
+    if len(p) != 2 or p[0] != "backup" or not RE_APP.match(p[1]):
+        raise Fail("tham số: backup <tên thư mục backup>")
+    return p
+
+
+JOB_KINDS["leftover-trash"] = (_leftover_args, "Dọn đồ còn sót: {0} {1}", True)
+
+
+def job_leftover_trash(typ, ident):
+    """Chuyển một mục còn sót vào thùng rác: chạy lại phát hiện, hàng rào, rồi mới nén và xóa nguồn."""
+    say("▶ Dọn đồ còn sót: %s %s" % (typ, ident))
+    item = next((c for c in leftover_detect(keep_guarded=True) if c["type"] == typ and c["id"] == ident), None)
+    if item is None:
+        raise Fail("không còn là mục còn sót: %s %s" % (typ, ident))
+    refused = item.pop("guard")
+    if refused:
+        raise Fail("hàng rào an toàn từ chối %s %s: %s" % (typ, ident, "; ".join(refused)))
+    say("  đường dẫn: %s" % item["path"])
+    if DRY:
+        say("$ tar --numeric-owner --xattrs --acls -C %s -cf - %s | nice -n 19 ionice -c3 gzip -1 > %s/<id>.tar.gz.part"
+            % (os.path.dirname(item["path"]), os.path.basename(item["path"]), TRASH_DIR))
+        say("$ gzip -t, tar -tzf, ghi manifest, đổi tên .part, rồi rm -rf --one-file-system (DRY: không làm gì)")
+        return
+    tid = trash_put(item, "Còn sót sau khi chuyển app (%s)" % item["rule"])
+    say("✔ đã chuyển vào thùng rác: %s (giữ 7 ngày)" % tid)
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -4110,6 +4386,7 @@ JOB_FUNCS = {
     "monitor-install": job_monitor_install, "monitor-remove": job_monitor_remove,
     "app-db-create": job_app_db_create, "app-backup": job_app_backup, "app-restore": job_app_restore,
     "backup-all": job_backup_all, "app-ci-deploy": job_app_ci_deploy, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
+    "leftover-trash": job_leftover_trash,
 }
 
 
@@ -4216,8 +4493,8 @@ def dir_listing(d, depth=2, limit=120):
     return res
 
 
-def du(path):
-    code, out = run(["du", "-sb", path], timeout=30)
+def du(path, timeout=30):
+    code, out = run(["du", "-sb", path], timeout=timeout)
     return int(out.split()[0]) if code == 0 and out.split() else None
 
 
@@ -4332,6 +4609,8 @@ COMMANDS = {
     "app-pydiff": (cmd_app_pydiff, "app-pydiff <app> <release>: so gói Python với bản đang chạy"),
     "app-power": (cmd_app_power, "app-power <app> <start|stop>"),
     "app-scan": (cmd_app_scan, "app-scan <unit>: quét app đang chạy (chỉ đọc, không trả giá trị bí mật)"),
+    "leftovers": (cmd_leftovers, "leftovers: đồ còn sót sau khi chuyển app (chỉ đọc, không trả nội dung file)"),
+    "trash-list": (cmd_trash_list, "trash-list: thùng rác (giữ 7 ngày)"),
     "_run": (cmd__run, "(nội bộ) chạy job bên trong unit systemd"),
 }
 
