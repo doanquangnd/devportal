@@ -4112,6 +4112,8 @@ TRASH_MARGIN = 200 << 20   # chỗ trống phải còn dư ngoài kích thước
 RE_TRASH_ID = re.compile(r"^\d{8}-\d{6}-[A-Za-z0-9._-]{1,48}$")
 UNIT_DIR = os.environ.get("VPSCTL_UNIT_DIR", "/etc/systemd/system")   # đổi được khi test (sudo env_reset xóa biến này)
 NGX_CONFD = "/etc/nginx/conf.d"
+NGX_MAIN = "/etc/nginx/nginx.conf"
+LEFT_REF_GLOBS = ("/etc/crontab", "/etc/cron.d/*", "/var/spool/cron/crontabs/*", "/etc/supervisor/conf.d/*")   # nơi khác có thể nhắc tới đường dẫn
 LEFTOVER_ROOTS = tuple(p for p in os.environ.get("VPSCTL_LEFTOVER_ROOTS", "").split(":") if p) or ("/home", "/srv", "/var/www", "/opt")
 LEFTOVER_TYPES = ("unit", "vhost", "dir", "backup")
 RE_LEFT_UNIT = re.compile(r"^[A-Za-z0-9@._-]{1,56}\.service$")
@@ -4369,6 +4371,214 @@ def leftover_detect(keep_guarded=False):
     return _left_sort(res)
 
 
+def _unit_state(name):
+    """(ActiveState, UnitFileState) của một unit; chuỗi rỗng nếu không đọc được."""
+    code, out = run(["systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", name])
+    kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l) if code == 0 else {}
+    return kv.get("ActiveState", ""), kv.get("UnitFileState", "")
+
+
+def _proc_paths():
+    """[(pid, tên tiến trình, cách dùng, đường dẫn)] cho cwd/exe/root, tệp đang mở và vùng nhớ ánh xạ của mọi tiến trình."""
+    res = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        base = "/proc/" + pid
+        comm = read(base + "/comm").strip()[:30]
+        found = []
+        for k, label in (("cwd", "thư mục làm việc"), ("exe", "file chạy"), ("root", "thư mục gốc")):
+            try:
+                found.append((label, os.readlink(base + "/" + k)))
+            except OSError:
+                pass
+        try:
+            for fd in os.listdir(base + "/fd"):
+                try:
+                    found.append(("tệp đang mở", os.readlink(base + "/fd/" + fd)))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        for line in read(base + "/maps").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) == 6 and parts[5].startswith("/"):
+                found.append(("vùng nhớ ánh xạ", parts[5]))
+        for label, path in found:
+            if path.startswith("/"):
+                res.append((int(pid), comm, label, path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path))
+    return res
+
+
+def _read_files(paths):
+    return {f: read(f) for f in paths if os.path.isfile(f)}
+
+
+def _left_ctx():
+    """Mọi nguồn tham chiếu của D-05, đọc MỘT lần cho cả lượt liệt kê (nginx, unit, cron, supervisor, spec, tiến trình)."""
+    ctx = {"nginx": {}, "nginx_dump": False}
+    code, text = run(["nginx", "-T"], timeout=15, merge=True)
+    if code == 0:
+        ctx["nginx_dump"] = True
+        cur = "nginx -T"
+        lines = {}
+        for ln in text.splitlines():
+            m = re.match(r"^# configuration file (.+):$", ln)
+            if m:
+                cur = m.group(1)
+                continue
+            lines.setdefault(cur, []).append(ln)
+        ctx["nginx"] = {f: "\n".join(v) for f, v in lines.items()}
+    else:
+        # nginx -T hỏng (không có nginx, hoặc không đủ quyền): đọc thẳng file cấu hình, để nó không che mất tham chiếu
+        # mà cũng không tự nó chặn.
+        names = [NGX_MAIN]
+        for d in (NGX_CONFD, NGX_EN):
+            if os.path.isdir(d):
+                names += [os.path.join(d, n) for n in sorted(os.listdir(d))]
+        ctx["nginx"] = _read_files(names)
+    units = {}
+    if os.path.isdir(UNIT_DIR):
+        for n in sorted(os.listdir(UNIT_DIR)):
+            f = os.path.join(UNIT_DIR, n)
+            if os.path.islink(f):
+                continue
+            if os.path.isfile(f):
+                units[f] = read(f)
+            elif n.endswith(".d") and os.path.isdir(f):
+                units.update(_read_files(sorted(glob.glob(f + "/*.conf"))))
+    ctx["units"] = units
+    ctx["misc"] = _read_files(sorted(f for g in LEFT_REF_GLOBS for f in glob.glob(g)))
+    specs = []
+    for name in spec_names():
+        try:
+            specs.append((name, load_spec(name, strict=False)))
+        except Fail:
+            pass
+    ctx["specs"] = specs
+    ctx["procs"] = _proc_paths()
+    return ctx
+
+
+def _link_target(link):
+    t = os.readlink(link)
+    return os.path.normpath(t if os.path.isabs(t) else os.path.join(os.path.dirname(link), t))
+
+
+def _app_symlinks(name):
+    """Symlink dưới thư mục app: các mục cấp trên cùng, shared/ và release đang chạy (không đi theo symlink)."""
+    top = app_dir(name)
+    found = []
+    try:
+        found += [os.path.join(top, e) for e in os.listdir(top) if os.path.islink(os.path.join(top, e))]
+    except OSError:
+        pass
+    try:
+        active = app_state(name).get("active")
+    except ValueError:
+        active = None
+    roots = [app_dir(name, "shared")] + ([app_dir(name, "releases", active)] if isinstance(active, str) and RE_REL.match(active) else [])
+    for r in roots:
+        for d, dirs, files in os.walk(r, followlinks=False):
+            found += [os.path.join(d, e) for e in dirs + files if os.path.islink(os.path.join(d, e))]
+    return found
+
+
+def leftover_blocks(item, refs=None, ctx=None):
+    """Mọi lý do mục này còn đang dùng (D-05), tiếng Việt, chỉ nêu tên file và đường dẫn, không trích dòng nào.
+    refs (danh sách, tùy chọn) nhận đường dẫn các file tham chiếu. Rỗng nghĩa là không có gì chặn."""
+    ctx = ctx or _left_ctx()
+    refs = [] if refs is None else refs
+    path, typ, ident = item["path"], item["type"], item["id"]
+    why = []
+
+    def ref(f):
+        if f.startswith("/") and f not in refs:
+            refs.append(f)
+
+    if typ == "unit":
+        act, fil = _unit_state(ident)
+        if act in ("active", "activating", "reloading"):
+            why.append("unit %s đang chạy (%s)" % (ident, act))
+        if fil.startswith("enabled"):
+            why.append("unit %s đang được bật (%s)" % (ident, fil))
+        own = [UNIT_DIR + "/" + ident]
+        pat = re.compile(r"(?<![\w@.-])" + re.escape(ident) + r"(?![\w@.-])")
+    else:
+        own = []
+        pat = re.compile(r"(?<![A-Za-z0-9._/-])" + re.escape(path) + r"(?=$|[/\s\"';:])")
+    # tiến trình đang dùng
+    pids = set()
+    for pid, comm, label, p in ctx["procs"]:
+        if pid not in pids and _under(p, path):
+            pids.add(pid)
+            why.append("tiến trình %d (%s) đang dùng %s trong đường dẫn này" % (pid, comm, label))
+    # nginx
+    for f, text in ctx["nginx"].items():
+        if typ == "vhost" and f == path:
+            why.append("vhost đang được nginx nạp")
+        if pat.search(text):
+            ref(f)
+            why.append("nginx đang nạp cấu hình nhắc tới mục này (%s)" % f)
+    # unit khác (kể cả drop-in), cron, supervisor
+    for f, text in ctx["units"].items():
+        if f in own or (own and f.startswith(own[0] + ".d/")) or not pat.search(text):
+            continue
+        ref(f)
+        state = ""
+        if f.endswith(".service") and os.path.dirname(f) == UNIT_DIR:
+            act, fil = _unit_state(os.path.basename(f))
+            state = " (đang chạy)" if act in ("active", "activating", "reloading") else (" (đang được bật)" if fil.startswith("enabled") else "")
+        why.append("unit %s nhắc tới mục này%s" % (f, state))
+    for f, text in ctx["misc"].items():
+        if pat.search(text):
+            ref(f)
+            why.append("%s %s nhắc tới mục này" % ("supervisor" if "supervisor" in f else "cron", f))
+    # spec của app quản lý, trừ khối adopt của chính app chủ sở hữu (Pitfall 10)
+    for name, d in ctx["specs"]:
+        if name == item.get("app"):
+            d = {k: v for k, v in d.items() if k != "adopt"}
+        if pat.search(json.dumps(d, ensure_ascii=False)):
+            ref(APPS_DIR + "/" + name + ".json")
+            why.append("app %s còn khai báo mục này trong spec" % name)
+    # symlink trỏ vào
+    for name in spec_names():
+        for link in _app_symlinks(name):
+            try:
+                hit = _under(_link_target(link), path)
+            except OSError:
+                hit = False
+            if hit:
+                ref(link)
+                why.append("symlink %s trỏ vào mục này" % link)
+    if typ == "vhost" and os.path.isdir(NGX_EN):
+        for n in sorted(os.listdir(NGX_EN)):
+            link = os.path.join(NGX_EN, n)
+            try:
+                if os.path.islink(link) and _link_target(link) == path:
+                    ref(link)
+                    why.append("%s trong sites-enabled đang trỏ tới vhost này" % link)
+            except OSError:
+                pass
+    # adopt-dir: app phải đã chạy bằng release riêng và repo.git phải lấy được mã, nếu không deploy rơi về thư mục cũ
+    if item["rule"] == "adopt-dir":
+        name = item["app"]
+        try:
+            active = app_state(name).get("active")
+        except ValueError:
+            active = None
+        if not active:
+            why.append("app chưa chạy bằng release riêng: xoá thư mục cũ sẽ làm app mất mã")
+        try:
+            code, out = run(repo_git(app_dir(name, "repo.git")) + ["for-each-ref", "--count=1", "refs/remotes/origin/"])
+        except Fail as e:
+            code, out = 1, ""
+            why.append("repo.git không an toàn để kiểm tra: %s" % e)
+        if code != 0 or not out.strip():
+            why.append("repo.git chưa lấy được mã từ GitHub (deploy key?): xoá thư mục cũ sẽ làm deploy hỏng")
+    return list(dict.fromkeys(why))
+
+
 def trash_free():
     """Byte còn trống của hệ thống file chứa STATE_DIR (nơi đặt thùng rác)."""
     p = TRASH_DIR
@@ -4405,7 +4615,9 @@ def cmd_leftovers(args):
     warn, fits_trash. Không trả nội dung file."""
     free = trash_free()
     items = []
-    for c in leftover_detect():
+    cands = leftover_detect()
+    ctx = _left_ctx() if cands else None
+    for c in cands:
         it = dict(c)
         it["size"] = _left_size(c["path"])
         try:
@@ -4413,7 +4625,8 @@ def cmd_leftovers(args):
             it["owner"], it["mtime"] = _uid_name(st.st_uid), int(st.st_mtime)
         except OSError:
             it["owner"], it["mtime"] = None, None
-        it["refs"], it["blocks"] = [], []
+        it["refs"] = []
+        it["blocks"] = leftover_blocks(c, it["refs"], ctx)
         it["warn"] = _left_warn(c)
         it["fits_trash"] = None if it["size"] is None else free >= it["size"] + TRASH_MARGIN
         items.append(it)
@@ -4536,6 +4749,9 @@ def job_leftover_trash(typ, ident):
     if refused:
         raise Fail("hàng rào an toàn từ chối %s %s: %s" % (typ, ident, "; ".join(refused)))
     say("  đường dẫn: %s" % item["path"])
+    blocks = leftover_blocks(item)
+    if blocks:
+        raise Fail("còn đang dùng, không dọn: " + "; ".join(blocks))
     if DRY:
         say("$ tar --numeric-owner --xattrs --acls -C %s -cf - %s | nice -n 19 ionice -c3 gzip -1 > %s/<id>.tar.gz.part"
             % (os.path.dirname(item["path"]), os.path.basename(item["path"]), TRASH_DIR))
