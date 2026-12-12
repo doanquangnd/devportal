@@ -100,10 +100,10 @@ $r = vpsctl($s, ['jobs']);
 check('jobs: liệt kê', $r['ok'] && ($r['jobs'][0]['id'] ?? '') === $jid);
 putenv('VPSCTL_STATE');
 $agent = escapeshellarg(__DIR__ . '/../../agent/vpsctl');
-$dry = (string) shell_exec("VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd php-install 8.3 2>&1");
+$dry = (string) shell_exec("VPSCTL_STATE=$st VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd php-install 8.3 2>&1");
 check('dry-run cài PHP: giữ cấu hình cũ (confold), không Apache, pool ondemand',
     str_contains($dry, 'force-confold') && str_contains($dry, 'php8.3-fpm') && !preg_match('/^\$ apt-get install.*apache/mi', $dry) && str_contains($dry, 'pm = ondemand'), $dry);
-$dry = (string) shell_exec("VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd mysql-tune 2>&1");
+$dry = (string) shell_exec("VPSCTL_STATE=$st VPSCTL_DRYRUN=1 python3 $agent _run 20261211-120000-abcd mysql-tune 2>&1");
 check('dry-run MySQL: chỉ ghi file, không restart', str_contains($dry, 'zz-vpsportal.cnf') && !str_contains($dry, 'systemctl restart'), $dry);
 check('RE_ARG chặn khoảng trắng / dấu chấm phẩy', !preg_match(RE_ARG, 'a b') && !preg_match(RE_ARG, 'a;b') && preg_match(RE_ARG, 'php8.3-fpm.service') === 1);
 

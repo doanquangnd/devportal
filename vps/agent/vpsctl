@@ -8,6 +8,8 @@ Nguyên tắc (giống devctl của Dev Portal WSL):
 - đầu ra luôn là MỘT object JSON trên stdout: {"ok": true, ...} hoặc {"ok": false, "error": "..."};
 - chỉ dùng thư viện chuẩn của Python 3.10 (Ubuntu 22.04), không cài thêm gì.
 """
+import errno
+import fcntl
 import fnmatch
 import glob
 import json
@@ -889,21 +891,69 @@ def running_jobs():
     return res
 
 
+# ---- khóa (CORE-05): flock trên file, kernel tự nhả khi tiến trình chết (SIGKILL, OOM, reboot)
+#
+# Hai họ khóa trong STATE_DIR/locks/ (0700): heavy.lock (việc nặng) và app-<tên>.lock (một job mỗi app).
+# Thứ tự cố định heavy → app. Khóa CHỈ được lấy trong cmd__run (tiến trình job) và giữ tới khi thoát;
+# cmd_job_start / cmd_ci chỉ thăm dò rồi nhả (lock_precheck) để từ chối sớm, không tạo job thất bại.
+# KHÔNG BAO GIỜ lấy khóa app/heavy trong hàm job: flock không reentrant, lần mở+khóa thứ hai trong cùng
+# tiến trình sẽ chờ mãi (job_app_ci_deploy → job_app_prepare → job_app_activate gọi lồng nhau).
+LOCK_DIR = STATE_DIR + "/locks"
+
+
+class Busy(Fail):
+    pass
+
+
+def lock_label(name):
+    if name == "heavy":
+        return "việc nặng: cài đặt / build / backup"
+    if name.startswith("app-"):
+        return "app " + name[4:]
+    return name
+
+
+def _lock_open(name):
+    os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+    return open(LOCK_DIR + "/" + name + ".lock", "a+")
+
+
+def try_lock(name):
+    """Lấy khóa độc quyền không chờ. Trả file đang giữ khóa (nhả khi đóng file hoặc tiến trình thoát)."""
+    f = _lock_open(name)
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        f.close()
+        if e.errno in (errno.EAGAIN, errno.EACCES):
+            raise Busy("Đang có thao tác khác chạy (%s): đợi xong rồi thử lại" % lock_label(name))
+        raise
+    return f
+
+
+def lock_names(kind, params):
+    """Khóa mà job cần, theo thứ tự lấy: heavy rồi app-<tên>."""
+    names = []
+    if JOB_KINDS[kind][2]:
+        names.append("heavy")
+    if kind.startswith("app-"):
+        names.append("app-" + params[0])
+    return names
+
+
+def lock_precheck(kind, params):
+    """Thăm dò (LOCK_NB rồi nhả ngay): Busy nếu job loại này không chạy được lúc này."""
+    for n in lock_names(kind, params):
+        try_lock(n).close()
+
+
 def cmd_job_start(args):
     if not args or args[0] not in JOB_KINDS:
         raise Fail("job không hợp lệ. Có: " + ", ".join(JOB_KINDS))
     kind = args[0]
-    check, title, apt = JOB_KINDS[kind]
+    check, title, heavy = JOB_KINDS[kind]
     params = check(list(args[1:]))
-    if kind.startswith("app-"):
-        for j in running_jobs():
-            m = json.loads(read(job_paths(j)[1], "{}"))
-            if m.get("kind", "").startswith("app-") and (m.get("params") or [None])[0] == params[0]:
-                raise Fail("app %s đang có job chạy (%s): đợi xong" % (params[0], j))
-    if apt:
-        busy = [j for j in running_jobs() if JOB_KINDS.get(json.loads(read(job_paths(j)[1], "{}")).get("kind", ""), (0, 0, False))[2]]
-        if busy:
-            raise Fail("đang có job dùng apt chạy (%s): đợi xong rồi chạy tiếp" % busy[0])
+    lock_precheck(kind, params)
     os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
     jid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
     log, meta, ex = job_paths(jid)
@@ -3649,7 +3699,9 @@ def cmd__run(args):
     params = JOB_KINDS[kind][0](list(args[2:]))
     code = 0
     t0 = time.monotonic()
+    held = []   # giữ tham chiếu tới hết sys.exit: đóng file là nhả khóa
     try:
+        held = [try_lock(n) for n in lock_names(kind, params)]
         JOB_FUNCS[kind](*params)
         say("\n✔ Xong (%ds)" % (time.monotonic() - t0))
     except Fail as e:

@@ -409,5 +409,58 @@ class SpecLoader(unittest.TestCase):
         self.assertEqual(m.spec_upgrade(after), after)
 
 
+# ---- khóa heavy / app (CORE-05)
+
+REL_LOCK = "20261211-120000-abc1234"
+
+
+def _cli_dry(tmp, *argv):
+    """Chạy `python3 vpsctl <argv>` như tiến trình job thật (DRY): trả (mã thoát, stdout+stderr)."""
+    env = dict(os.environ)
+    env.update({"VPSCTL_STATE": os.path.join(tmp, "st"), "VPSCTL_APPS_ROOT": os.path.join(tmp, "srv"),
+                "VPSCTL_BACKUP_ROOT": os.path.join(tmp, "bak"), "VPSCTL_DRYRUN": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    p = subprocess.run([sys.executable, AGENT] + list(argv), env=env, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+class Locks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-locks-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.m = load_vpsctl(self.tmp)
+        write_spec(self.m, spec_copy())
+
+    def jobs(self):
+        return sorted(glob_jobs(self.m.JOBS_DIR))
+
+    def test_second_job_for_busy_app_is_refused_at_job_start(self):
+        m = self.m
+        held = m.try_lock("app-demo")
+        res = m.main(["job-start", "app-activate", "demo", REL_LOCK])
+        self.assertFalse(res["ok"], res)
+        self.assertIn("Đang có thao tác khác chạy (app demo)", res["error"])
+        self.assertEqual(self.jobs(), [], "bị từ chối thì không được tạo file job")
+        held.close()
+        res = m.main(["job-start", "app-activate", "demo", REL_LOCK])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_run_refuses_across_processes_and_runs_after_release(self):
+        m = self.m
+        jid = "20261212-000000-abcd"
+        held = m.try_lock("app-demo")
+        code, out = _cli_dry(self.tmp, "_run", jid, "app-activate", "demo", REL_LOCK)
+        self.assertEqual(code, 1, out)
+        self.assertIn("✘ Đang có thao tác khác chạy (app demo)", out)
+        held.close()
+        code, out = _cli_dry(self.tmp, "_run", jid, "app-activate", "demo", REL_LOCK)
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ Xong", out)
+
+
+def glob_jobs(d):
+    return [f for f in os.listdir(d) if f.endswith(".json")] if os.path.isdir(d) else []
+
+
 if __name__ == "__main__":
     unittest.main()
