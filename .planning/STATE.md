@@ -1,8 +1,15 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: "1.0"
+current_phase: 1
+current_phase_name: Cleanup and agent foundation
 status: planning
+stopped_at: Roadmap and STATE.md created; awaiting owner approval of the roadmap
+last_updated: "2026-12-12T02:15:26.291Z"
+last_activity: 2026-12-12
+last_activity_desc: Roadmap created (8 phases, 55/55 v1 requirements mapped)
+state_head: 8dd163398aaa5e06d837c31badbd405ed26e7233
 progress:
-  total_phases: 8
+  total_phases: 9
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -72,6 +79,10 @@ None yet.
 - [Phases 4–7]: No sample apps exist yet; each runtime phase needs one small fixture app as its validation target
 - [Phase 8]: Owner's UX pain points are unspecified; capture hard-to-use spots as todos during Phases 1–7
 - [Milestone]: Ubuntu 22.04 standard support ends May 2027 (v2 OS-01); plan the OS upgrade for H1 2027
+
+### Roadmap Evolution
+
+- Phase 01.1 inserted after Phase 1: Làm lại UI theo đặc tả docs/VPS Portal — Đặc tả UI UX.md (giao diện + bố cục bắt buộc)
 
 ## Deferred Items
 

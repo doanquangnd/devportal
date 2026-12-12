@@ -11,6 +11,29 @@
 - [ ] **CLEAN-02**: Owner can remove the old mailchecker source directory and the leftover `baktest` backups, each after confirmation
 - [ ] **CLEAN-03**: Inventory no longer reports FlashPanel-era leftovers, and PROJECT.md marks the migration done
 
+### UI per spec (UI / AGLOG / MON) — source: `docs/VPS Portal — Đặc tả UI UX.md`
+
+- [ ] **UI-01**: Every page uses the spec's visual system (tokens, dark menu, Inter + JetBrains Mono served locally, 40/36px buttons, SVG icons, table style, icon + label status, contrast ≥ 4.5:1); dark mode still works
+- [ ] **UI-02**: Navigation splits into "Toàn bộ" and "Server đang chọn" with a server switcher, Ctrl K entry and the security-model footer; content max 1180px, page header with title, description and primary action; responsive layout
+- [ ] **UI-03**: Tổng quan shows one card per server (CPU/RAM/disk bars with 70%/85% thresholds, app count, agent version, SSH latency; disconnected = dimmed with last-seen), a cross-server "Cần chú ý" list sorted by severity with an action per row, apps on all servers, and recent jobs with progress
+- [ ] **UI-04**: Máy chủ & kết nối shows the command-path strip, the server table (status, latency, agent, OS, reason on failure, "cũ" agent tag), connection details with 4 checks, connection actions, and the agent allowlist grouped
+- [ ] **UI-05**: Website & app shows server RAM split by component, search and type filters, the app table per spec (type, status, RAM, SSL days left, release sha, Deploy), and unmanaged sites from inventory with "Nhận quản lý"
+- [ ] **UI-06**: App page follows the spec: header (status, domain, runtime, port, slice), tabs Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt, releases table with Rollback, right column with Git, deploy key and push-to-deploy
+- [ ] **UI-07**: Giám sát follows the spec: range buttons, 6 KPI tiles with coloured remark, charts, services table (version, RAM, restarts 24h, ports, actions), app 1-hour table
+- [ ] **UI-08**: Ctrl K palette jumps to any screen, server or app
+- [ ] **UI-09**: Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) and confirm dialogs use the same system
+- [ ] **UI-10**: Spec mock data is replaced by real data from each server; nothing in the UI is hard-coded sample data
+- [ ] **AGLOG-01**: Agent records each call (time, OK / refused, command, refusal reason) and the dashboard shows recent calls on Máy chủ & kết nối
+- [ ] **MON-01**: Collector records RAM per component/cgroup (system, MySQL, nginx + PHP-FPM, each app, cache) for the Website & app RAM bar and the Giám sát chart
+- [ ] **MON-02**: Alert rules (site down 3×, RAM > 90% 5 min, disk > 85%, service stopped, SSL < 14 days, deploy failed/rolled back) each have an on/off switch, plus "Gửi thử tin nhắn"
+
+### App power & deploy UX from spec (APP / DEPL / SRV)
+
+- [ ] **APP-01**: Owner can turn an app off/on; the panel shows estimated RAM before turning on, starts the services the app needs, and stops services no remaining app uses
+- [ ] **DEPL-04**: Live step-by-step progress (done / running / waiting, per-step duration) with live log during deploy
+- [ ] **DEPL-05**: "Hủy và giữ bản cũ" cancels a running deploy and the old release keeps serving
+- [ ] **SRV-01**: "Thêm server" wizard in 4 steps (address, pin host key, one-time agent install with temporary root and step log, reconnect check as panel@)
+
 ### Foundation (CORE)
 
 - [ ] **CORE-01**: Existing apps (static + Python) deploy, activate and roll back exactly as before after the agent refactor (golden tests for rendered vhost/unit and DRYRUN activate/prepare logs pass, live mailchecker unchanged)
@@ -97,7 +120,6 @@
 
 Deferred. Tracked but not in current roadmap.
 
-- **DEPL-04**: Live step-by-step progress (stepper with per-step duration) during deploy
 - **SSL-01**: DNS check (A/AAAA of domain and aliases vs server IP, port 80) before issuing SSL
 - **SSL-02**: ACME reachability probe from the local dashboard
 - **PKG-01**: Move PHP installs from frozen `ppa:ondrej/php` to `packages.sury.org`; version-aware extension list (no opcache package for 8.5+) — needed before PHP 8.5+ or Ubuntu 24.04
@@ -181,10 +203,27 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MULTI-03 | Phase 8 | Pending |
 | MULTI-04 | Phase 8 | Pending |
 | UX-01 | Phase 8 | Pending |
+| UI-01 | Phase 01.1 | Pending |
+| UI-02 | Phase 01.1 | Pending |
+| UI-03 | Phase 01.1 | Pending |
+| UI-04 | Phase 01.1 | Pending |
+| UI-05 | Phase 01.1 | Pending |
+| UI-06 | Phase 01.1 | Pending |
+| UI-07 | Phase 01.1 | Pending |
+| UI-08 | Phase 01.1 | Pending |
+| UI-09 | Phase 01.1 | Pending |
+| UI-10 | Phase 01.1 | Pending |
+| AGLOG-01 | Phase 01.1 | Pending |
+| MON-01 | Phase 01.1 | Pending |
+| MON-02 | Phase 01.1 | Pending |
+| APP-01 | Phase 2 | Pending |
+| DEPL-04 | Phase 2 | Pending |
+| DEPL-05 | Phase 2 | Pending |
+| SRV-01 | Phase 8 | Pending |
 
 **Coverage:**
-- v1 requirements: 55 total
-- Mapped to phases: 55
+- v1 requirements: 72 total
+- Mapped to phases: 72
 - Unmapped: 0 ✓
 
 **Placement notes:**

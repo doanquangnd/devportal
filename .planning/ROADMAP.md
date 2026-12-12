@@ -20,6 +20,7 @@ Rules that hold for every phase:
 Decimal phases appear between their surrounding integers in numeric order. Phases 0–5 and the UI redesign shipped before GSD was set up; they are recorded as Validated in PROJECT.md and are not renumbered here.
 
 - [ ] **Phase 1: Cleanup and agent foundation** - Remove FlashPanel leftovers and give the agent the shared safety machinery every new app type needs, with no change to existing apps
+- [ ] **Phase 01.1: UI redesign per docs spec** (INSERTED) - Visual system, two-group navigation and the five screens from the UI/UX spec, applied to existing features
 - [ ] **Phase 2: Deploy history and env editing** - Deploy history with failures, per-deploy logs, rollback from history and safe env editing on the existing mailchecker app
 - [ ] **Phase 3: Create-app wizard** - Type cards with agent-served presets and validation, a review step, and JSON kept as "Nâng cao"
 - [ ] **Phase 4: Node API and workers** - Node APIs, workers and scheduled tasks with blue/green or graceful restart, memory caps, alerts, and updated CI workflows
@@ -43,16 +44,32 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
 **Plans**: TBD
 **VPS changes**: Each cleanup removal (unit, source dir, `baktest` backups) needs the owner's explicit confirmation. Redeploying vpsctl via `install-remote.sh` is pre-approved.
 
+### Phase 01.1: UI redesign per docs spec (INSERTED)
+**Goal**: The dashboard follows `docs/VPS Portal — Đặc tả UI UX.md`: its visual system, the two-group navigation (all servers / selected server), and the layout of the five screens, applied to every feature that already exists. The small additions the screens need (agent call log, RAM by component, alert rule toggles, Ctrl K) come with it.
+**Depends on**: Phase 1
+**Requirements**: UI-01, UI-02, UI-03, UI-04, UI-05, UI-06, UI-07, UI-08, UI-09, UI-10, AGLOG-01, MON-01, MON-02
+**Success Criteria** (what must be TRUE):
+  1. Every page uses the spec's tokens (neutral page, white surfaces, one blue action colour, dark menu, Inter + JetBrains Mono served locally), buttons, icons and table style. Status is always icon + label. Dark mode still works
+  2. The menu splits into "Toàn bộ" (Tổng quan, Máy chủ, Cảnh báo, Job) and "Server đang chọn" (switcher + Website & app, Git & deploy, Giám sát, Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê). Tổng quan shows one card per server (CPU/RAM/disk bars, app count, agent version, SSH latency; a disconnected server is dimmed with "lần cuối …"), a cross-server "Cần chú ý" list sorted by severity, apps on all servers and recent jobs
+  3. Máy chủ & kết nối shows the command-path strip, the server table, connection details with the 4 checks, and the agent allowlist by group. The agent call log lists recent calls with OK / TỪ CHỐI and a reason for refusals
+  4. Website & app shows the server RAM bar split by component, search + type filters, the app table per spec, and unmanaged sites from inventory with "Nhận quản lý" (existing adopt). The app page has the spec's header, tabs (Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt) and right-hand Git / deploy key / push-to-deploy column, using features that exist today
+  5. Giám sát has range buttons, 6 KPI tiles, CPU/load and RAM-by-cgroup charts, the services table, the app 1-hour table and alert rules with on/off switches and "Gửi thử tin nhắn". Ctrl K opens a palette that jumps to any screen, server or app. Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) use the same system
+**Plans**: TBD
+**UI hint**: yes
+**Note**: Layout and visuals are mandatory; data in the spec mock-up (staging-02, build-03, shop-demo…) is illustrative. Features in the spec that need new backend behaviour are placed in later phases: app on/off with service auto start/stop (APP-01) and the live deploy stepper with "Hủy và giữ bản cũ" (DEPL-04, DEPL-05) in Phase 2; the 4-step add-server wizard (SRV-01) in Phase 8. Screens show those controls only once their phase lands. "Build frontend on the VPS" in the spec conflicts with Out of Scope and is not built; "Terminal" means copying the SSH command, not a web terminal.
+
 ### Phase 2: Deploy history and env editing
 **Goal**: On the existing mailchecker app, the owner can see every deploy (failures included), open any deploy's log, roll back from history, and edit environment variables without SSH and without risk to the live site.
 **Depends on**: Phase 1
-**Requirements**: DEPL-01, DEPL-02, DEPL-03, ENV-01, ENV-02, ENV-03
+**Requirements**: DEPL-01, DEPL-02, DEPL-03, DEPL-04, DEPL-05, ENV-01, ENV-02, ENV-03, APP-01
 **Success Criteria** (what must be TRUE):
   1. The app's deploy history lists successful and failed deploys, each with commit, trigger, start time, duration, result and release id
   2. Owner opens the full log of any past deploy from the history, even after many other jobs have run since
   3. Owner rolls back to a previous release from the history through a confirm dialog. For an app whose spec declares migrations, the dialog states that the database is not rolled back
   4. The env tab shows variables masked by default and reveals one at a time. Adding, editing and deleting write the file atomically with mode 0640, and no value ever appears in a job log
   5. "Save" only stores changes. "Save and apply" re-activates the current release through blue/green + health check, and a failing health check leaves the old release serving
+  6. A running deploy shows each step (done / running / waiting, with duration) and a live log; "Hủy và giữ bản cũ" stops it and the old release keeps serving
+  7. Owner turns an app off/on from Website & app; before turning on, the panel shows the estimated RAM and whether it fits. Turning on starts the services the app needs; turning off stops services no other app uses, never touching services the live mailchecker needs
 **Plans**: TBD
 **UI hint**: yes
 **Note**: Decide the env file format for each runtime here (open research question). Phases 4–7 rely on it. mailchecker has no migrations, so the migration warning in criterion 3 is checked with a test spec here and on a real app in Phase 5.
@@ -130,13 +147,14 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
 ### Phase 8: Multi-server hardening and UX pass
 **Goal**: Working with 2–3 servers is unambiguous and safe: every action lands on the intended, trusted server running a compatible agent. The hard-to-use spots found while building the sample apps are fixed.
 **Depends on**: Phase 6, Phase 7
-**Requirements**: MULTI-01, MULTI-02, MULTI-03, MULTI-04, UX-01
+**Requirements**: MULTI-01, MULTI-02, MULTI-03, MULTI-04, SRV-01, UX-01
 **Success Criteria** (what must be TRUE):
   1. Each server has a stable id used for local state, known_hosts, backups and job tracking. Every action carries it, and the dashboard rejects any response that comes from a different server
   2. Adding a server requires confirming its host key fingerprint, and a changed host key blocks every action on that server until the owner confirms
   3. Every confirm dialog for a destructive action shows the server name
   4. A server whose agent is older than the dashboard expects shows a banner with the update command
-  5. The hard-to-use spots collected while building and using the sample apps in Phases 1–7 are listed in one place and fixed in this pass
+  5. "Thêm server" runs the spec's 4 steps (address → pin host key → install agent once with temporary root, step-by-step log → reconnect as panel@), touching nothing already running on that server
+  6. The hard-to-use spots collected while building and using the sample apps in Phases 1–7 are listed in one place and fixed in this pass
 **Plans**: TBD
 **UI hint**: yes
 **Research flag**: Host-key confirmation flow, and migrating existing local state (state dirs, known_hosts, backups, job ids) to the new `server_id`.

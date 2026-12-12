@@ -32,6 +32,7 @@ Deploying and running an app on the VPS must be safe and boring: a deploy never 
 - [ ] Plain PHP / WordPress sites: PHP-FPM pool, writable dirs, database, wp-cli friendly
 - [ ] Create-app form/wizard per app type instead of hand-written JSON (JSON stays as an "advanced" option)
 - [ ] UX pass on remaining hard-to-use spots (to be identified from real use; owner flagged "còn chỗ khó dùng" without specifics yet)
+- [ ] Redo the UI to follow `docs/VPS Portal — Đặc tả UI UX.md` (visual system + layout mandatory; new features from it added as requirements) — Phase 01.1
 - [ ] Multi-server stays solid for 2–3 machines (server switcher already exists; no fleet features needed)
 
 ### Out of Scope
