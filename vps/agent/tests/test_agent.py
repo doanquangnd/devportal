@@ -1665,5 +1665,282 @@ class Capped(unittest.TestCase):
         self.assertFalse([a for a in m.run_calls if a and a[0] in (old, new)], "root không được chạy interpreter của venv")
 
 
+# ---- cổng AST git: chỉ hằng GIT và versions() được viết list literal bắt đầu bằng "git"
+
+def raw_git_lists(source):
+    """[(hàm, dòng)] của mọi list literal có phần tử đầu là "git" ngoài phép gán GIT ở module và versions()."""
+    tree = ast.parse(source)
+    allowed = set()
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "GIT" for t in n.targets):
+            allowed.update(id(x) for x in ast.walk(n.value))
+    bad = []
+
+    def visit(node, fn):
+        for ch in ast.iter_child_nodes(node):
+            name = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
+            if isinstance(ch, ast.List) and ch.elts and isinstance(ch.elts[0], ast.Constant) and ch.elts[0].value == "git":
+                if id(ch) not in allowed and fn != "versions":
+                    bad.append((fn, ch.lineno))
+            visit(ch, name)
+
+    visit(tree, "<module>")
+    return bad
+
+
+GIT_PREFIX = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+
+def _git(cwd, *args):
+    env = dict(os.environ, HOME=cwd, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    return subprocess.run(["git"] + list(args), cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout
+
+
+class CappedGit(unittest.TestCase):
+    """Hành vi git của CORE-04 (tên lớp chứa "Capped" để cổng verify đếm được)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-cgit-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = load_vpsctl(self.tmp)
+        with open(AGENT, encoding="utf-8") as f:
+            self.src = f.read()
+        self._umask = os.umask(0o022)
+        self.addCleanup(os.umask, self._umask)
+        self.root = os.path.join(self.m.APPS_ROOT, "demo")
+        os.makedirs(self.root)
+        os.chmod(self.root, 0o755)
+        self.repo = os.path.join(self.root, "repo.git")
+
+    def bare(self):
+        _git(self.tmp, "init", "-q", "--bare", self.repo)
+        return self.repo
+
+    # -- repo_git
+
+    def test_capped_git_constant_is_hardened_prefix(self):
+        self.assertEqual(GIT_PREFIX, self.m.GIT)
+
+    def test_capped_repo_git_returns_prefix_for_agent_owned_repo(self):
+        self.m.DRY = False
+        self.assertEqual(GIT_PREFIX + ["-C", self.bare()], self.m.repo_git(self.repo))
+
+    def test_capped_repo_git_refuses_loose_config_symlinked_hooks_open_root_and_foreign_owner(self):
+        self.m.DRY = False
+        self.bare()
+        cfg = os.path.join(self.repo, "config")
+        os.chmod(cfg, 0o666)
+        with self.assertRaises(self.m.Fail):
+            self.m.repo_git(self.repo)
+        os.chmod(cfg, 0o644)
+        self.m.repo_git(self.repo)   # sạch lại thì qua
+        hooks = os.path.join(self.repo, "hooks")
+        moved = os.path.join(self.tmp, "hooks-away")
+        os.rename(hooks, moved)
+        os.symlink(moved, hooks)
+        with self.assertRaises(self.m.Fail):
+            self.m.repo_git(self.repo)
+        os.unlink(hooks)
+        os.rename(moved, hooks)
+        os.chmod(self.root, 0o775)
+        with self.assertRaises(self.m.Fail) as cm:
+            self.m.repo_git(self.repo)
+        self.assertIn(self.root, str(cm.exception))
+        os.chmod(self.root, 0o755)
+        self.m.repo_git(self.repo)
+        with unittest.mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaises(self.m.Fail):
+                self.m.repo_git(self.repo)
+
+    def test_capped_repo_git_refusal_stops_every_root_git_caller_before_running_git(self):
+        self.m.DRY = False
+        self.bare()
+        os.chmod(os.path.join(self.repo, "config"), 0o666)
+        spec = spec_copy(build={"where": "local", "dir": "frontend", "cmd": "x", "out": "frontend/dist", "env_files": []})
+        for call in (lambda: self.m.git_resolve(self.repo, None, "main"), lambda: self.m.ci_scan(spec)):
+            with self.assertRaises(self.m.Fail):
+                call()
+        self.assertEqual([], self.m.run_calls, "refuse trước khi chạy bất kỳ lệnh git nào")
+
+    def test_capped_repo_git_skips_checks_in_dry_or_when_repo_missing(self):
+        self.m.DRY = True
+        self.bare()
+        os.chmod(os.path.join(self.repo, "config"), 0o666)
+        self.assertEqual(GIT_PREFIX + ["-C", self.repo], self.m.repo_git(self.repo))
+        self.m.DRY = False
+        missing = os.path.join(self.root, "chua-co.git")
+        self.assertEqual(GIT_PREFIX + ["-C", missing], self.m.repo_git(missing))
+
+    # -- cổng AST + golden
+
+    def test_capped_git_ast_guard_clean_on_vpsctl(self):
+        self.assertEqual([], raw_git_lists(self.src))
+
+    def test_capped_git_ast_guard_has_teeth(self):
+        bad = 'def f(x):\n    run(["git", "-C", x, "log"])\n'
+        self.assertEqual([("f", 2)], raw_git_lists(bad))
+        ok = 'GIT = ["git", "-c", "a=b"]\ndef versions():\n    return run(["git", "--version"])\n'
+        self.assertEqual([], raw_git_lists(ok))
+
+    def test_capped_golden_git_lines_carry_hardened_prefix(self):
+        golden = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
+        seen = 0
+        for name in sorted(os.listdir(golden)):
+            if not name.startswith("dry-"):
+                continue
+            for line in _bytes(os.path.join(golden, name)).decode().splitlines():
+                if line.startswith("$ git "):
+                    seen += 1
+                    self.assertTrue(line.startswith("$ " + " ".join(GIT_PREFIX) + " "), "%s: %s" % (name, line))
+        self.assertGreater(seen, 0)
+
+    # -- adopt.from: bundle do chủ thư mục tạo
+
+    def adopt_setup(self):
+        m = self.m
+        m.DRY = False
+        self.srcdir = os.path.join(self.tmp, "old")
+        os.makedirs(self.srcdir)
+        _git(self.srcdir, "init", "-q", "-b", "main")
+        _git(self.srcdir, "commit", "-q", "--allow-empty", "-m", "bản cũ")
+        self.bare()
+        self.sh_calls, self.capped = [], []
+
+        def fake_sh(argv, check=True, env=None, cwd=None):
+            self.sh_calls.append({"argv": list(argv), "env": dict(env or {})})
+            if "origin" in argv and "fetch" in argv:
+                return 1   # ép fetch từ origin hỏng
+            e = dict(os.environ, HOME=self.tmp)
+            e.update(env or {})
+            p = subprocess.run(argv, capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL)
+            if check and p.returncode != 0:
+                raise m.Fail("lệnh lỗi: %s" % p.stderr)
+            return p.returncode
+
+        def fake_capped(user, argv, env=None, cwd=None, mem="600M", check=True, capture=False, timeout=600):
+            self.capped.append({"user": user, "argv": list(argv), "mem": mem})
+            p = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, HOME=self.tmp), stdin=subprocess.DEVNULL)
+            if check and p.returncode != 0:
+                raise m.Fail("bundle lỗi: %s" % p.stderr)
+            return p.returncode
+
+        m.sh = fake_sh
+        m.run_capped = fake_capped
+        return spec_copy(repo="git@github.com:example/demo.git", adopt={"from": self.srcdir, "unit": None, "vhost": None})
+
+    def test_capped_adopt_fallback_fetches_owner_built_bundle_and_cleans_up(self):
+        import pwd
+        s = self.adopt_setup()
+        owner = pwd.getpwuid(os.stat(os.path.join(self.srcdir, ".git")).st_uid).pw_name
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.m.git_fetch(s)
+        self.assertEqual(1, len(self.capped))
+        c = self.capped[0]
+        self.assertEqual(owner, c["user"])
+        self.assertEqual(self.m.GIT + ["-C", self.srcdir, "bundle", "create"], c["argv"][:len(self.m.GIT) + 4])
+        refs = _git(self.repo, "for-each-ref", "--format=%(refname)").split()
+        self.assertIn("refs/remotes/local/main", refs)
+        self.assertIn("refs/remotes/local/HEAD", refs)
+        for call in self.sh_calls:
+            a = call["argv"]
+            self.assertFalse("-C" in a and a[a.index("-C") + 1] == self.srcdir, "root không được chạy git trong repo cũ: %s" % a)
+            self.assertFalse([k for k in call["env"] if k.startswith("GIT_CONFIG")], call["env"])
+        for a in self.m.run_calls:
+            self.assertNotIn(self.srcdir, a)
+        bundle = c["argv"][len(self.m.GIT) + 4]
+        self.assertTrue(bundle.endswith("/local.bundle"))
+        self.assertFalse(os.path.exists(os.path.dirname(bundle)), "thư mục bundle tạm phải bị xóa")
+        self.assertFalse(os.path.exists(self.m.STATE_DIR + "/gitconfig-safe"))
+
+    def test_capped_adopt_fallback_skips_protected_owner(self):
+        import pwd
+        s = self.adopt_setup()
+        owner = pwd.getpwuid(os.stat(os.path.join(self.srcdir, ".git")).st_uid).pw_name
+        self.m.PROTECTED_USERS = (owner,)
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(self.m.Fail) as cm:
+                self.m.git_fetch(s)
+        self.assertIn("không lấy được mã nguồn", str(cm.exception))
+        self.assertEqual([], self.capped)
+        for call in self.sh_calls:
+            self.assertNotIn(self.srcdir, call["argv"])
+
+    # -- git_info (app-scan)
+
+    def info_setup(self):
+        m = self.m
+        self.d = os.path.join(self.tmp, "proj")
+        os.makedirs(self.d)
+        self.rcalls, self.ccalls = [], []
+
+        def fake_run(argv, timeout=20, check=False, merge=False):
+            self.rcalls.append(list(argv))
+            return (0, self.d + "\n") if "--show-toplevel" in argv else (0, "")
+
+        def fake_capped(user, argv, env=None, cwd=None, mem="600M", check=True, capture=False, timeout=600):
+            self.ccalls.append({"user": user, "argv": list(argv), "capture": capture})
+            return (0, self.d + "\n") if "--show-toplevel" in argv else (0, "")
+
+        m.run = fake_run
+        m.run_capped = fake_capped
+        import pwd
+        return pwd.getpwuid(os.stat(self.d).st_uid).pw_name
+
+    def test_capped_git_info_owner_is_agent_runs_directly_without_ownership_bypass(self):
+        self.info_setup()
+        info = self.m.git_info(self.d)
+        self.assertEqual({"root", "remotes", "branch", "head", "dirty", "dirty_sample", "upstream", "ignored", "ssh_cmd"}, set(info))
+        self.assertEqual([], self.ccalls)
+        base = self.m.GIT + ["--no-optional-locks", "-C"]
+        self.assertTrue(self.rcalls and all(a[:len(base)] == base for a in self.rcalls), self.rcalls[:2])
+        self.assertFalse([a for a in self.rcalls if "safe.directory=*" in a])
+
+    def test_capped_git_info_other_owner_runs_as_that_owner_under_cap(self):
+        name = self.info_setup()
+        with unittest.mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            info = self.m.git_info(self.d)
+        self.assertEqual(self.d, info["root"])
+        self.assertEqual([], self.rcalls)
+        self.assertTrue(self.ccalls)
+        base = self.m.GIT + ["--no-optional-locks", "-C"]
+        for c in self.ccalls:
+            self.assertEqual(name, c["user"])
+            self.assertTrue(c["capture"])
+            self.assertEqual(base, c["argv"][:len(base)])
+
+    def test_capped_git_info_protected_owner_is_skipped_without_git(self):
+        name = self.info_setup()
+        self.m.PROTECTED_USERS = (name,)
+        with unittest.mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            info = self.m.git_info(self.d)
+        self.assertEqual(self.d, info["root"])
+        self.assertIn("skipped", info)
+        self.assertEqual([], self.rcalls)
+        self.assertEqual([], self.ccalls)
+
+    # -- run_capped
+
+    def test_capped_run_capped_builds_cgroup_unit_and_validates_inputs(self):
+        m = self.m
+        m.DRY = False
+        seen = []
+        m.sh = lambda argv, check=True, env=None, cwd=None: seen.append(list(argv)) or 0
+        m.run_capped("app-demo", ["/usr/local/bin/uv", "venv"], env={"HOME": "/srv/apps/demo", "X": "1"}, cwd="/srv/apps/demo/r")
+        cmd = seen[0]
+        self.assertEqual(["systemd-run", "--wait", "--pipe", "--collect"], cmd[:4])
+        for want in ("User=app-demo", "MemoryMax=600M", "MemorySwapMax=0", "CPUWeight=20", "Nice=10", "OOMScoreAdjust=500",
+                     "WorkingDirectory=/srv/apps/demo/r"):
+            self.assertIn(want, cmd)
+        self.assertEqual(["--", "env", "-i"], cmd[cmd.index("--"):cmd.index("--") + 3])
+        self.assertIn("HOME=/srv/apps/demo", cmd)
+        self.assertNotIn("--quiet", cmd[:cmd.index("--")])
+        self.assertNotIn("runuser", cmd)
+        for bad in ({"user": "root; id"}, {"user": "App"}, {"mem": "600"}, {"mem": "6G"}, {"mem": "1M"}):
+            kw = dict({"user": "app-demo", "mem": "600M"}, **bad)
+            with self.assertRaises(m.Fail):
+                m.run_capped(kw["user"], ["/bin/true"], mem=kw["mem"])
+
+
 if __name__ == "__main__":
     unittest.main()
