@@ -1,0 +1,88 @@
+---
+gsd_state_version: '1.0'
+status: planning
+progress:
+  total_phases: 8
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
+---
+
+# Project State
+
+## Project Reference
+
+See: .planning/PROJECT.md (updated 2026-12-12)
+
+**Core value:** Deploying and running an app on the VPS must be safe and boring: a deploy never takes a live site down (blue/green + health check, old version kept on failure), and the owner can see at a glance whether everything is fine.
+**Current focus:** Phase 1: Cleanup and agent foundation
+
+## Current Position
+
+Phase: 1 of 8 (Cleanup and agent foundation)
+Plan: 0 of TBD in current phase
+Status: Ready to plan
+Last activity: 2026-12-12 — Roadmap created (8 phases, 55/55 v1 requirements mapped)
+
+Progress: [░░░░░░░░░░] 0%
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 0
+- Average duration: -
+- Total execution time: 0.0 hours
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| - | - | - | - |
+
+**Recent Trend:**
+- Last 5 plans: -
+- Trend: -
+
+*Updated after each plan completion*
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table.
+Recent decisions affecting current work:
+
+- [Roadmap]: Runtime order is Node API/worker → plain PHP → Laravel → Node SSR → WordPress; SSR may swap ahead of PHP/Laravel if an SSR app is needed first
+- [Roadmap]: WordPress is git-managed with the release model (not in-place); classic in-place mode deferred to v2 (WP-05)
+- [Roadmap]: Agent foundation (CORE) before any new runtime; deploy history + env editing on mailchecker and the wizard shell before new types, so each type ships with its wizard card
+- [Roadmap]: Plain PHP and Laravel merged into one phase (coarse granularity); can be split with `/gsd-phase` if a checkpoint is wanted
+- [Roadmap]: CI-01 lands in Phase 4 (first runtime) so Node 24 runtime and CI build agree; ENV-04 lands in Phase 6 where build-time vars (`NEXT_PUBLIC_*`) are real
+
+### Pending Todos
+
+None yet.
+
+### Blockers/Concerns
+
+- [All phases]: Every live-VPS change except redeploying vpsctl via `install-remote.sh` needs the owner's confirmation, one change at a time; user `bibabibo` is never touched
+- [Phase 2]: Env file format per runtime is still open; decide here because Phases 4–7 depend on it
+- [Phase 5]: `ppa:ondrej/php` is frozen; v1 PHP work must use an already-installable PHP version (Sury migration is v2 PKG-01, needed before PHP 8.5+ or Ubuntu 24.04)
+- [Phases 5, 6, 8]: Research flags (PHP pool/opcache/RAM, Laravel migrations/queue timing, SSR static skew, host-key flow and server_id migration); run research before planning those phases
+- [Phases 4–7]: No sample apps exist yet; each runtime phase needs one small fixture app as its validation target
+- [Phase 8]: Owner's UX pain points are unspecified; capture hard-to-use spots as todos during Phases 1–7
+- [Milestone]: Ubuntu 22.04 standard support ends May 2027 (v2 OS-01); plan the OS upgrade for H1 2027
+
+## Deferred Items
+
+Items acknowledged and deferred at milestone close, most recent first:
+
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| *(none)* | | | | |
+
+## Session Continuity
+
+Last session: 2026-12-12 11:07
+Stopped at: Roadmap and STATE.md created; awaiting owner approval of the roadmap
+Resume file: None

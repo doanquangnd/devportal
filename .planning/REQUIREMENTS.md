@@ -122,16 +122,76 @@ Deferred. Tracked but not in current roadmap.
 
 ## Traceability
 
-Filled during roadmap creation.
+Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| CLEAN-01 | Phase 1 | Pending |
+| CLEAN-02 | Phase 1 | Pending |
+| CLEAN-03 | Phase 1 | Pending |
+| CORE-01 | Phase 1 | Pending |
+| CORE-02 | Phase 1 | Pending |
+| CORE-03 | Phase 1 | Pending |
+| CORE-04 | Phase 1 | Pending |
+| CORE-05 | Phase 1 | Pending |
+| CORE-06 | Phase 1 | Pending |
+| CORE-07 | Phase 1 | Pending |
+| CORE-08 | Phase 1 | Pending |
+| DEPL-01 | Phase 2 | Pending |
+| DEPL-02 | Phase 2 | Pending |
+| DEPL-03 | Phase 2 | Pending |
+| ENV-01 | Phase 2 | Pending |
+| ENV-02 | Phase 2 | Pending |
+| ENV-03 | Phase 2 | Pending |
+| ENV-04 | Phase 6 | Pending |
+| WIZ-01 | Phase 3 | Pending |
+| WIZ-02 | Phase 3 | Pending |
+| WIZ-03 | Phase 3 | Pending |
+| WIZ-04 | Phase 3 | Pending |
+| WIZ-05 | Phase 3 | Pending |
+| WIZ-06 | Phase 3 | Pending |
+| WIZ-07 | Phase 3 | Pending |
+| NODE-01 | Phase 4 | Pending |
+| NODE-02 | Phase 4 | Pending |
+| NODE-03 | Phase 4 | Pending |
+| NODE-04 | Phase 4 | Pending |
+| NODE-05 | Phase 4 | Pending |
+| PHP-01 | Phase 5 | Pending |
+| PHP-02 | Phase 5 | Pending |
+| PHP-03 | Phase 5 | Pending |
+| PHP-04 | Phase 5 | Pending |
+| PHP-05 | Phase 5 | Pending |
+| LARA-01 | Phase 5 | Pending |
+| LARA-02 | Phase 5 | Pending |
+| LARA-03 | Phase 5 | Pending |
+| LARA-04 | Phase 5 | Pending |
+| LARA-05 | Phase 5 | Pending |
+| LARA-06 | Phase 5 | Pending |
+| SSR-01 | Phase 6 | Pending |
+| SSR-02 | Phase 6 | Pending |
+| SSR-03 | Phase 6 | Pending |
+| SSR-04 | Phase 6 | Pending |
+| WP-01 | Phase 7 | Pending |
+| WP-02 | Phase 7 | Pending |
+| WP-03 | Phase 7 | Pending |
+| WP-04 | Phase 7 | Pending |
+| CI-01 | Phase 4 | Pending |
+| MULTI-01 | Phase 8 | Pending |
+| MULTI-02 | Phase 8 | Pending |
+| MULTI-03 | Phase 8 | Pending |
+| MULTI-04 | Phase 8 | Pending |
+| UX-01 | Phase 8 | Pending |
 
 **Coverage:**
 - v1 requirements: 55 total
-- Mapped to phases: 0
-- Unmapped: 55 ⚠️
+- Mapped to phases: 55
+- Unmapped: 0 ✓
+
+**Placement notes:**
+- ENV-04 is listed under Deploy experience but maps to Phase 6, where build-time variables (`NEXT_PUBLIC_*`) first exist.
+- CI-01 maps to Phase 4, the first runtime phase, so generated workflows use Node 24 from the start. Phase 4 sets up the per-type build-step structure and ships the Node step. LARA-02, SSR-04 and WP-01 exercise the PHP/Laravel, SSR and WordPress steps.
+- DEPL-03's migration warning is built in Phase 2 (checked with a test spec) and exercised on a real Laravel app in Phase 5.
 
 ---
 *Requirements defined: 2026-12-12*
-*Last updated: 2026-12-12 after initial definition*
+*Last updated: 2026-12-12 after roadmap creation (traceability filled)*
