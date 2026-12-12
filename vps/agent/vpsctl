@@ -3161,6 +3161,12 @@ def cmd_collect(args):
     with open(MON_DIR + "/" + day + ".jsonl", "a") as f:
         f.write(json.dumps(s, separators=(",", ":")) + "\n")
     st["raw"] = raw
+    try:   # dọn thùng rác mục quá 7 ngày, tối đa mỗi giờ một lần; lỗi ở đây không đổi kết quả của collect
+        if time.time() - (st.get("trash_purged") or 0) >= 3600:
+            st["trash_purged"] = int(time.time())
+            trash_purge_expired()
+    except Exception:
+        pass
     try:
         run_alerts(s, st)
     except Exception as e:   # luật cảnh báo lỗi không được làm mất số liệu
@@ -3599,6 +3605,12 @@ def job_backup_all():
         except Fail as e:
             say("✘ %s: %s" % (s["name"], e))
             bad.append(s["name"])
+    try:   # dọn thùng rác mục quá 7 ngày; lỗi ở đây không được che lỗi backup
+        n = trash_purge_expired()
+        if n:
+            say("▸ thùng rác: đã xoá %d mục quá 7 ngày" % n)
+    except Exception:
+        pass
     if bad:
         raise Fail("backup lỗi: " + ", ".join(bad))
 
@@ -5090,6 +5102,57 @@ def job_trash_restore(tid):
     say("✔ đã khôi phục %s" % man["original_path"])
 
 
+def _trash_purge_args(p):
+    if len(p) != 2 or not RE_TRASH_ID.match(p[0]) or not RE_CONFIRM.match(p[1]):
+        raise Fail("tham số: <mã thùng rác> <tên xác nhận>")
+    return p
+
+
+JOB_KINDS["trash-purge"] = (_trash_purge_args, "Xoá vĩnh viễn khỏi thùng rác: {0}", True)
+
+
+def job_trash_purge(tid, name):
+    """D-02: xoá tay một mục thùng rác, chỉ khi tên gõ vào đúng đoạn cuối original_path trong manifest (agent kiểm lại)."""
+    say("▶ Xoá vĩnh viễn khỏi thùng rác: %s" % tid)
+    man = trash_manifest(tid)
+    if name != os.path.basename(man["original_path"].rstrip("/")):
+        raise Fail("tên xác nhận không khớp: không xoá")
+    if DRY:
+        say("$ rm %s/%s.tar.gz %s/%s.json (DRY: không làm gì)" % (TRASH_DIR, tid, TRASH_DIR, tid))
+        return
+    _trash_discard(tid)
+    say("✔ đã xoá vĩnh viễn %s" % tid)
+
+
+def trash_purge_expired(now=None):
+    """Dọn thùng rác: mục có expires_at < now (tar + manifest), file .part và thư mục .stage/* cũ hơn 1 ngày.
+    Bỏ qua file không mang id thùng rác hợp lệ. Trả số mục (manifest) đã xoá. Người gọi bọc try/except: lỗi ở đây không được
+    làm hỏng collect hay backup-all."""
+    if DRY or not os.path.isdir(TRASH_DIR):
+        return 0
+    now = time.time() if now is None else now
+    n = 0
+    for f in sorted(glob.glob(TRASH_DIR + "/*.json")):
+        tid = os.path.basename(f)[:-5]
+        if not RE_TRASH_ID.match(tid):
+            continue
+        try:
+            d = json.loads(read(f))
+        except ValueError:
+            continue
+        exp = d.get("expires_at") if isinstance(d, dict) else None
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < now:
+            _trash_discard(tid)
+            n += 1
+    for f in glob.glob(TRASH_DIR + "/*.tar.gz.part"):
+        if RE_TRASH_ID.match(os.path.basename(f)[:-len(".tar.gz.part")]) and os.lstat(f).st_mtime < now - 86400:
+            os.unlink(f)
+    for d in glob.glob(TRASH_DIR + "/.stage/*"):
+        if os.path.isdir(d) and not os.path.islink(d) and os.lstat(d).st_mtime < now - 86400:
+            shutil.rmtree(d, ignore_errors=True)
+    return n
+
+
 JOB_FUNCS = {
     "flashpanel-remove": job_flashpanel_remove, "ssh-harden": job_ssh_harden,
     "php-install": job_php_install, "php-ext": job_php_ext, "php-tune": job_php_tune,
@@ -5102,6 +5165,7 @@ JOB_FUNCS = {
     "app-db-create": job_app_db_create, "app-backup": job_app_backup, "app-restore": job_app_restore,
     "backup-all": job_backup_all, "app-ci-deploy": job_app_ci_deploy, "backup-schedule": job_backup_schedule, "app-delete": job_app_delete,
     "leftover-trash": job_leftover_trash, "leftover-delete": job_leftover_delete, "trash-restore": job_trash_restore,
+    "trash-purge": job_trash_purge,
 }
 
 
