@@ -15,6 +15,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -1377,6 +1378,172 @@ class Vhost(RemovalBase):
             self.assertIn("vhost_move(", src, fn.__name__)
         self.assertIn("ConfigTxn(nginx_test", inspect.getsource(m.vhost_move))
         self.assertIn("config_lock()", inspect.getsource(m.vhost_move))
+
+
+class Trash(RemovalBase):
+    """Xoá tay có gõ tên (D-02), tự dọn mục quá 7 ngày, và các cạnh lặp lại / song song (CLEAN-01, CLEAN-02)."""
+
+    def entry(self, tid, expires=2 ** 40, name="app"):
+        path = os.path.join(self.home, "crafted", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.craft(tid, [name + "/f"], path)
+        mf = os.path.join(self.m.TRASH_DIR, tid + ".json")
+        meta = json.loads(slurp(mf, "r"))
+        meta["expires_at"] = expires
+        with open(mf, "w") as fh:
+            json.dump(meta, fh)
+        return tid
+
+    def both(self, tid):
+        d = self.m.TRASH_DIR
+        return (os.path.exists(d + "/" + tid + ".tar.gz"), os.path.exists(d + "/" + tid + ".json"))
+
+    # ---- trash-purge
+
+    def test_purge_with_the_matching_name_deletes_archive_and_manifest(self):
+        tid = self.entry("20261212-000000-dir-crafted")
+        code, out = self.run_job(tid, "app", kind="trash-purge")
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ đã xoá vĩnh viễn " + tid, out)
+        self.assertEqual(self.both(tid), (False, False))
+
+    def test_purge_with_a_wrong_name_fails_and_keeps_both_files(self):
+        tid = self.entry("20261212-000000-dir-crafted")
+        for wrong in ("demo", "App", "crafted"):
+            code, out = self.run_job(tid, wrong, kind="trash-purge")
+            self.assertEqual(code, 1, out)
+            self.assertIn("tên xác nhận không khớp", out)
+            self.assertEqual(self.both(tid), (True, True))
+
+    def test_purge_params_check(self):
+        m = self.m
+        chk = m.JOB_KINDS["trash-purge"][0]
+        tid = "20261212-000000-dir-crafted"
+        self.assertEqual(chk([tid, "app"]), [tid, "app"])
+        for bad in ([], [tid], [tid, ""], [tid, "a b"], [tid, "../x"], ["bad id", "app"], ["../x", "app"], [tid, "app", "x"]):
+            with self.assertRaises(m.Fail, msg=bad):
+                chk(list(bad))
+
+    def test_every_removal_kind_is_heavy(self):
+        m = self.m
+        for kind in ("leftover-trash", "leftover-delete", "trash-restore", "trash-purge"):
+            self.assertTrue(m.JOB_KINDS[kind][2], kind)
+            self.assertIn("heavy", m.lock_names(kind, {"leftover-trash": ["backup", "baktest"], "leftover-delete": ["backup", "baktest", "baktest"],
+                                                      "trash-restore": ["20261212-000000-x"], "trash-purge": ["20261212-000000-x", "x"]}[kind]))
+
+    def test_a_second_removal_is_refused_while_one_holds_heavy(self):
+        m = self.m
+        put(os.path.join(m.BAK_ROOT, "baktest", "a.tar"), "a")
+        held = m.try_lock("heavy")
+        try:
+            for kind, params in (("leftover-trash", ["backup", "baktest"]), ("leftover-delete", ["backup", "baktest", "baktest"]),
+                                 ("trash-restore", ["20261212-000000-x"]), ("trash-purge", ["20261212-000000-x", "x"])):
+                with self.assertRaises(m.Busy, msg=kind):
+                    m.lock_precheck(kind, params)
+        finally:
+            held.close()
+        self.assertTrue(os.path.exists(os.path.join(m.BAK_ROOT, "baktest", "a.tar")))
+
+    def test_config_lock_is_free_after_a_vhost_removal_so_it_was_never_nested(self):
+        m = self.m
+        vhost_file(os.path.join(m.NGX_AV, "old.conf"), "/nowhere/site")
+        self.fake_nginx()
+        self.assertEqual(self.run_job("vhost", "old.conf")[0], 0)
+        with m.config_lock(timeout=1):   # nếu job còn giữ khóa cấu hình thì dòng này hết giờ chờ
+            pass
+
+    # ---- tự dọn mục quá 7 ngày
+
+    def test_purge_expired_removes_old_entries_part_files_and_stage_dirs_only(self):
+        m = self.m
+        now = 2_000_000_000
+        old = self.entry("20261212-000001-dir-old", expires=now - 1)
+        new = self.entry("20261212-000002-dir-new", expires=now + 1)
+        edge = self.entry("20261212-000003-dir-edge", expires=now)   # đúng giờ hết hạn: chưa quá hạn (< chứ không <=)
+        junk = put(os.path.join(m.TRASH_DIR, "junk.json"), json.dumps({"expires_at": 1}), 0o600)
+        broken = put(os.path.join(m.TRASH_DIR, "20261212-000004-dir-bad.json"), "{not json", 0o600)
+        part_old = put(os.path.join(m.TRASH_DIR, "20261212-000005-dir-x.tar.gz.part"), "p", 0o600)
+        part_new = put(os.path.join(m.TRASH_DIR, "20261212-000006-dir-y.tar.gz.part"), "p", 0o600)
+        os.utime(part_old, (now - 90000, now - 90000))
+        os.utime(part_new, (now - 100, now - 100))
+        stage_old = os.path.join(m.TRASH_DIR, ".stage", "20261212-000007-vhost-z")
+        stage_new = os.path.join(m.TRASH_DIR, ".stage", "20261212-000008-vhost-w")
+        put(os.path.join(stage_old, "z.conf"), "x")
+        put(os.path.join(stage_new, "w.conf"), "x")
+        os.utime(stage_old, (now - 90000, now - 90000))
+        os.utime(stage_new, (now - 100, now - 100))
+        n = m.trash_purge_expired(now)
+        self.assertEqual(n, 1)
+        self.assertEqual(self.both(old), (False, False))
+        self.assertEqual(self.both(new), (True, True))
+        self.assertEqual(self.both(edge), (True, True))
+        self.assertTrue(os.path.exists(junk) and os.path.exists(broken))
+        self.assertFalse(os.path.exists(part_old))
+        self.assertTrue(os.path.exists(part_new))
+        self.assertFalse(os.path.exists(stage_old))
+        self.assertTrue(os.path.exists(stage_new))
+        self.assertEqual(m.trash_purge_expired(now), 0)
+
+    def test_purge_expired_without_a_trash_dir_is_a_no_op(self):
+        self.assertEqual(self.m.trash_purge_expired(), 0)
+
+    def collect_stubs(self):
+        m = self.m
+        m.collect_sample = lambda prev: ({"t": 1_800_000_000}, {})
+        m.run_alerts = lambda s, st: None
+        self.purges = []
+        m.trash_purge_expired = lambda now=None: self.purges.append(now) or 0
+
+    def test_collect_purges_at_most_once_per_hour(self):
+        m = self.m
+        self.collect_stubs()
+        self.assertEqual(m.cmd_collect([]), {"t": 1_800_000_000})
+        self.assertEqual(len(self.purges), 1)
+        st = json.loads(slurp(m.MON_STATE, "r"))
+        self.assertIn("trash_purged", st)
+        m.cmd_collect([])
+        self.assertEqual(len(self.purges), 1, "chạy lại ngay thì không dọn nữa")
+        st["trash_purged"] = int(time.time()) - 3700
+        with open(m.MON_STATE, "w") as fh:
+            json.dump(st, fh)
+        m.cmd_collect([])
+        self.assertEqual(len(self.purges), 2)
+
+    def test_collect_survives_an_exception_inside_the_purge(self):
+        m = self.m
+        self.collect_stubs()
+
+        def boom(now=None):
+            raise OSError("đĩa lỗi")
+
+        m.trash_purge_expired = boom
+        self.assertEqual(m.cmd_collect([]), {"t": 1_800_000_000})
+        self.assertTrue(os.path.exists(m.MON_STATE))
+
+    def test_backup_all_purges_before_raising_for_failed_backups_and_never_masks_them(self):
+        m = self.m
+        m.all_specs = lambda: [{"name": "demo", "domain": "demo.example.com"}]
+
+        def bad(name, pre=False):
+            raise m.Fail("đĩa đầy")
+
+        m.make_backup = bad
+        calls = []
+        m.trash_purge_expired = lambda now=None: calls.append(1) or 3
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(m.Fail) as cm:
+            m.job_backup_all()
+        self.assertEqual(calls, [1])
+        self.assertIn("backup lỗi: demo", str(cm.exception))
+        self.assertIn("▸ thùng rác: đã xoá 3 mục quá 7 ngày", buf.getvalue())
+
+        def boom(now=None):
+            raise OSError("x")
+
+        m.trash_purge_expired = boom
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(m.Fail) as cm:
+            m.job_backup_all()
+        self.assertIn("backup lỗi: demo", str(cm.exception), "lỗi dọn thùng rác không được che lỗi backup")
 
 
 if __name__ == "__main__":
