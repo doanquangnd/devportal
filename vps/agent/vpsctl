@@ -2491,7 +2491,7 @@ def job_app_prepare(name, ref="-", opt="-"):
             for r in p["requirements"]:
                 args += ["-r", r]
             # giữ nguyên phiên bản các gói đang chạy (kể cả phụ thuộc gián tiếp không ghim) trừ khi requirements đổi
-            cur = None if DRY else py_freeze(running_python(s))
+            cur = None if DRY else py_freeze(running_python(s), s["user"])
             cfile = os.path.join(pdir, ".vpsportal-constraints.txt")
             if cur:
                 say("  ràng buộc theo %d gói của bản đang chạy (%s)" % (len(cur), running_python(s)))
@@ -2695,11 +2695,28 @@ def job_app_adopt_cleanup(name):
         say("ℹ Thư mục cũ %s vẫn giữ (%s byte). Xóa tay khi chắc chắn không cần." % (ad["from"], du(ad["from"]) if not DRY else "?"))
 
 
-def py_freeze(py):
-    """{tên gói: phiên bản} của một venv (None nếu không đọc được)."""
+PROTECTED_USERS = ("bibabibo",)   # user không bao giờ bị agent quét/chạy lệnh trong thư mục của họ (dùng ở app-scan, Plan 01-07)
+
+
+def venv_version(py):
+    """'Python X.Y.Z' của venv đọc từ pyvenv.cfg cạnh đường dẫn python; không bao giờ chạy interpreter (có thể là mã của app)."""
+    cfg = read(os.path.join(os.path.dirname(os.path.dirname(py)), "pyvenv.cfg"), None)
+    if cfg is None:
+        return None
+    vals = {}
+    for line in cfg.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            vals[k.strip()] = v.strip()
+    v = vals.get("version_info") or vals.get("version")   # uv ghi version_info, venv chuẩn của stdlib ghi version
+    return "Python " + v if v else None
+
+
+def py_freeze(py, user):
+    """{tên gói: phiên bản} của một venv (None nếu không đọc được). uv chạy bằng user app dưới trần RAM, không bằng root."""
     if not os.path.exists(py):
         return None
-    code, out = run(["/usr/local/bin/uv", "pip", "freeze", "--python", py], timeout=60)
+    code, out = run_capped(user, ["/usr/local/bin/uv", "pip", "freeze", "--python", py], capture=True, mem="256M", timeout=60)
     if code != 0:
         return None
     res = {}
@@ -2730,11 +2747,10 @@ def cmd_app_pydiff(args):
     new = os.path.join(app_dir(s["name"], "releases", args[1]), sub, ".venv/bin/python")
     old = running_python(s)
 
-    a, b = py_freeze(old), py_freeze(new)
+    a, b = py_freeze(old, s["user"]), py_freeze(new, s["user"])
     if a is None or b is None:
         raise Fail("không đọc được danh sách gói")
-    return {"old": old, "new": new, "python_old": run([old, "--version"], merge=True)[1].strip(),
-            "python_new": run([new, "--version"], merge=True)[1].strip(),
+    return {"old": old, "new": new, "python_old": venv_version(old) or "", "python_new": venv_version(new) or "",
             "missing": sorted("%s==%s" % (k, v) for k, v in a.items() if k not in b),
             "added": sorted("%s==%s" % (k, v) for k, v in b.items() if k not in a),
             "changed": sorted("%s %s → %s" % (k, a[k], b[k]) for k in a if k in b and a[k] != b[k])}
@@ -4177,7 +4193,7 @@ def cmd_app_scan(args):
                 sizes[sub] = du(pth)
         res["sizes"] = sizes
         for py in glob.glob(proj + "/**/.venv/bin/python", recursive=True)[:3]:
-            res.setdefault("venvs", {})[py] = run([py, "--version"], merge=True)[1].strip()
+            res.setdefault("venvs", {})[py] = venv_version(py) or ""
         for fn in ("pyproject.toml", "requirements.txt", "uv.lock", "package.json", "backend/pyproject.toml", "backend/requirements.txt",
                    "backend/uv.lock", "frontend/package.json", ".python-version", "backend/.python-version", ".nvmrc", "frontend/.nvmrc"):
             pth = os.path.join(proj, fn)
