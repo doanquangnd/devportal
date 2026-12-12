@@ -607,6 +607,331 @@ class Locks(unittest.TestCase):
         self.assertTrue(os.path.exists(other), "artifact của commit khác không được đụng tới")
 
 
+
+# ---- dấu deploy theo app: khóa cả chuỗi prepare → build local → upload → activate (CORE-05, chủ dự án quyết định)
+
+TOKEN_A = "@dc." + "a" * 16
+TOKEN_B = "@dc." + "b" * 16
+BUSY_DEPLOY = "Đang có thao tác khác chạy (deploy app demo)"
+
+
+class DeployMarker(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-deploy-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.m = load_vpsctl(self.tmp)
+        write_spec(self.m, spec_copy())
+
+    def marker(self):
+        return self.m.deploy_marker("demo")
+
+    def start(self, kind, *params, token=None):
+        return self.m.main(["job-start", kind, *params] + ([token] if token else []))
+
+    def run_job(self, kind, *params, token=None):
+        """cmd__run trong tiến trình: trả (mã thoát, stdout)."""
+        buf = io.StringIO()
+        code = None
+        with contextlib.redirect_stdout(buf):
+            try:
+                self.m.cmd__run(["20261212-000000-abcd", kind, *params] + ([token] if token else []))
+            except SystemExit as e:
+                code = e.code
+        return code, buf.getvalue()
+
+    def jobs(self):
+        return glob_jobs(self.m.JOBS_DIR)
+
+    # ---- chuỗi giữ dấu từ prepare tới activate
+
+    def test_first_prepare_of_a_chain_sets_marker_and_second_chain_is_refused(self):
+        m = self.m
+        res = self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)
+        self.assertTrue(res["ok"], res)
+        d = self.marker()
+        self.assertEqual(d["token"], TOKEN_A)
+        self.assertGreater(d["expires"], time_now() + m.DEPLOY_TTL - 60)
+        n = len(self.jobs())
+        res = self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)
+        self.assertFalse(res["ok"], res)
+        self.assertIn(BUSY_DEPLOY, res["error"])
+        self.assertEqual(len(self.jobs()), n, "bị từ chối thì không tạo job")
+        self.assertEqual(self.marker()["token"], TOKEN_A, "dấu của chuỗi A không bị chuỗi B đụng tới")
+
+    def test_token_travels_to_the_run_process_but_not_into_job_params(self):
+        m = self.m
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)["ok"])
+        call = [c for c in m.run_calls if c and c[0] == "systemd-run"][-1]
+        self.assertEqual(call[-1], TOKEN_A)
+        meta = json.loads(open(os.path.join(m.JOBS_DIR, self.jobs()[0])).read())
+        self.assertEqual(meta["params"], ["demo", "-", "-"], "token không nằm trong tham số job")
+
+    def test_gap_between_jobs_is_covered_hold_upload_and_ci_are_refused(self):
+        m = self.m
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)["ok"])   # job xong, không còn flock
+        res = m.main(["deploy-hold", "demo", TOKEN_B])
+        self.assertFalse(res["ok"], res)
+        self.assertIn(BUSY_DEPLOY, res["error"])
+        res = m.main(["app-upload", "demo", REL_LOCK, TOKEN_B])
+        self.assertFalse(res["ok"], res)
+        self.assertIn(BUSY_DEPLOY, res["error"])
+        res = m.main(["app-upload", "demo", REL_LOCK, TOKEN_A])
+        self.assertNotIn("Đang có thao tác khác chạy", res.get("error", ""), "chuỗi chủ của dấu đi tiếp được")
+
+    def test_upload_without_token_is_refused_while_a_chain_holds_the_app(self):
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)["ok"])
+        res = self.m.main(["app-upload", "demo", REL_LOCK])
+        self.assertIn(BUSY_DEPLOY, res["error"])
+
+    def test_ci_deploy_is_refused_mid_chain_before_upload_is_written(self):
+        m = self.m
+        write_spec(m, spec_copy(build={"where": "local", "dir": "frontend", "cmd": "pnpm run build",
+                                       "out": "frontend/dist", "env_files": []}))
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b"x" * 64))
+        sys.stdout = buf = io.StringIO()
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                m.cmd_ci(["demo", "deploy " + "0123456789abcdef0123456789abcdef01234567"])
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("✘ " + BUSY_DEPLOY, buf.getvalue())
+        self.assertEqual([f for f in (os.listdir(m.CI_DIR) if os.path.isdir(m.CI_DIR) else []) if "upload" in f], [])
+        self.assertEqual(self.marker()["token"], TOKEN_A)
+
+    def test_other_app_jobs_are_refused_mid_chain_but_other_apps_are_not(self):
+        m = self.m
+        write_spec(m, spec_copy(name="other", user="app-other", domain="other.example.com", ports=[8102, 8103]))
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        for kind, params in (("app-activate", [REL_LOCK]), ("app-backup", []), ("app-ssl", [])):
+            res = self.start(kind, "demo", *params)
+            self.assertFalse(res["ok"], kind)
+            self.assertIn(BUSY_DEPLOY, res["error"], kind)
+        self.assertTrue(self.start("app-activate", "other", REL_LOCK)["ok"], "app khác không bị chặn")
+
+    def test_same_chain_continues_with_activate(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        self.assertTrue(self.start("app-activate", "demo", REL_LOCK, token=TOKEN_A)["ok"])
+
+    def test_legacy_caller_without_token_sets_no_marker_but_honours_one(self):
+        m = self.m
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-")["ok"])
+        self.assertIsNone(self.marker())
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        self.assertIn(BUSY_DEPLOY, self.start("app-prepare", "demo", "-", "-")["error"])
+
+    def test_ci_deploy_job_takes_its_own_marker_even_without_token(self):
+        m = self.m
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        self.assertTrue(self.start("app-ci-deploy", "demo", sha)["ok"])
+        d = self.marker()
+        self.assertTrue(d and m.RE_CHAIN.match(d["token"]))
+        call = [c for c in m.run_calls if c and c[0] == "systemd-run"][-1]
+        self.assertEqual(call[-1], d["token"], "token tự sinh phải tới được tiến trình _run để nhả")
+
+    # ---- hết hạn (không kẹt mãi)
+
+    def test_marker_expires(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        self.assertIn(BUSY_DEPLOY, self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)["error"])
+        path = m.LOCK_DIR + "/deploy-demo.json"
+        d = json.load(open(path))
+        d["expires"] = time_now() - 1
+        json.dump(d, open(path, "w"))
+        self.assertIsNone(self.marker(), "hết hạn thì coi như không có")
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)["ok"])
+        self.assertEqual(self.marker()["token"], TOKEN_B)
+
+    def test_each_step_refreshes_expiry(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        path = m.LOCK_DIR + "/deploy-demo.json"
+        d = json.load(open(path))
+        d["expires"] = time_now() + 5
+        json.dump(d, open(path, "w"))
+        self.assertTrue(self.start("app-activate", "demo", REL_LOCK, token=TOKEN_A)["ok"])
+        self.assertGreater(self.marker()["expires"], time_now() + m.DEPLOY_TTL - 60)
+
+    def test_corrupt_marker_file_counts_as_free(self):
+        m = self.m
+        os.makedirs(m.LOCK_DIR, mode=0o700, exist_ok=True)
+        with open(m.LOCK_DIR + "/deploy-demo.json", "w") as f:
+            f.write("{not json")
+        self.assertIsNone(self.marker())
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)["ok"])
+
+    # ---- nhả khi chuỗi hỏng hoặc xong
+
+    def test_explicit_release_needs_the_matching_token(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        self.assertEqual(m.main(["deploy-release", "demo", TOKEN_B])["released"], False)
+        self.assertEqual(self.marker()["token"], TOKEN_A)
+        self.assertEqual(m.main(["deploy-release", "demo", TOKEN_A])["released"], True)
+        self.assertIsNone(self.marker())
+        self.assertEqual(m.main(["deploy-release", "demo", TOKEN_A])["released"], False, "nhả hai lần không lỗi")
+        self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)["ok"])
+
+    def test_hold_command_sets_marker_and_validates_arguments(self):
+        m = self.m
+        self.assertTrue(m.main(["deploy-hold", "demo", TOKEN_A])["ok"])
+        self.assertEqual(self.marker()["token"], TOKEN_A)
+        self.assertFalse(m.main(["deploy-hold", "demo", "khong-phai-token"])["ok"])
+        self.assertFalse(m.main(["deploy-hold", "khong-co", TOKEN_A])["ok"])
+        self.assertFalse(m.main(["deploy-release", "demo"])["ok"])
+
+    def test_hold_is_refused_while_a_job_of_the_app_runs(self):
+        held = self.m.try_lock("app-demo")
+        res = self.m.main(["deploy-hold", "demo", TOKEN_A])
+        held.close()
+        self.assertIn("Đang có thao tác khác chạy (app demo)", res["error"])
+        self.assertIsNone(self.marker())
+
+    def test_failed_prepare_releases_marker_successful_prepare_keeps_it(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        m.JOB_FUNCS["app-prepare"] = lambda *a: print("::release " + REL_LOCK)
+        code, out = self.run_job("app-prepare", "demo", "-", "-", token=TOKEN_A)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker()["token"], TOKEN_A, "prepare xong: chuỗi còn build/upload/activate")
+
+        def boom(*a):
+            raise m.Fail("git hỏng")
+
+        m.JOB_FUNCS["app-prepare"] = boom
+        code, out = self.run_job("app-prepare", "demo", "-", "-", token=TOKEN_A)
+        self.assertEqual(code, 1, out)
+        self.assertIsNone(self.marker(), "prepare lỗi: chuỗi chết, nhả dấu")
+
+    def test_activate_releases_marker_on_success_and_on_failure(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        code, out = self.run_job("app-activate", "demo", REL_LOCK, token=TOKEN_A)
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.marker())
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+
+        def boom(*a):
+            raise m.Fail("health không đạt")
+
+        m.JOB_FUNCS["app-activate"] = boom
+        code, out = self.run_job("app-activate", "demo", REL_LOCK, token=TOKEN_A)
+        self.assertEqual(code, 1, out)
+        self.assertIsNone(self.marker(), "activate (kể cả rollback) xong là hết chuỗi")
+
+    def test_unexpected_error_in_job_still_releases(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_A, "app-prepare")
+        m.JOB_FUNCS["app-activate"] = lambda *a: 1 / 0
+        code, out = self.run_job("app-activate", "demo", REL_LOCK, token=TOKEN_A)
+        self.assertEqual(code, 2, out)
+        self.assertIsNone(self.marker())
+
+    def test_run_refused_by_foreign_marker_leaves_foreign_marker(self):
+        m = self.m
+        m.deploy_acquire("demo", TOKEN_B, "app-prepare")
+        code, out = self.run_job("app-activate", "demo", REL_LOCK, token=TOKEN_A)
+        self.assertEqual(code, 1, out)
+        self.assertIn("✘ " + BUSY_DEPLOY, out)
+        self.assertEqual(self.marker()["token"], TOKEN_B)
+
+    def test_ci_deploy_run_releases_marker_it_took(self):
+        m = self.m
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        m.JOB_FUNCS["app-ci-deploy"] = lambda *a: None
+        code, out = self.run_job("app-ci-deploy", "demo", sha)
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.marker())
+
+    def test_job_start_failure_releases_marker(self):
+        m = self.m
+
+        def boom(argv, timeout=20, check=False, merge=False):
+            if argv and argv[0] == "systemd-run":
+                raise m.Fail("systemd-run lỗi")
+            return 0, ""
+
+        m.run = boom
+        res = self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)
+        self.assertFalse(res["ok"])
+        self.assertIsNone(self.marker())
+
+    def test_ci_job_start_failure_releases_marker(self):
+        m = self.m
+        write_spec(m, spec_copy(build={"where": "local", "dir": "frontend", "cmd": "pnpm run build",
+                                       "out": "frontend/dist", "env_files": []}))
+
+        def boom(argv, timeout=20, check=False, merge=False):
+            if argv and argv[0] == "systemd-run":
+                raise m.Fail("systemd-run lỗi")
+            return 0, ""
+
+        m.run = boom
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b"x" * 64))
+        sys.stdout = io.StringIO()
+        try:
+            with self.assertRaises(SystemExit):
+                m.cmd_ci(["demo", "deploy " + "0123456789abcdef0123456789abcdef01234567"])
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        self.assertIsNone(self.marker())
+
+    # ---- tiến trình thật
+
+    def test_cli_chain_hold_second_refused_release(self):
+        a = _cli(self.tmp, "deploy-hold", "demo", TOKEN_A)
+        self.assertTrue(a["ok"], a)
+        b = _cli(self.tmp, "deploy-hold", "demo", TOKEN_B)
+        self.assertFalse(b["ok"])
+        self.assertIn(BUSY_DEPLOY, b["error"])
+        self.assertTrue(_cli(self.tmp, "deploy-release", "demo", TOKEN_A)["released"])
+        self.assertTrue(_cli(self.tmp, "deploy-hold", "demo", TOKEN_B)["ok"])
+
+    def test_run_process_releases_marker_after_activate(self):
+        a = _cli(self.tmp, "deploy-hold", "demo", TOKEN_A)
+        self.assertTrue(a["ok"], a)
+        code, out = _cli_dry(self.tmp, "_run", "20261212-000000-abcd", "app-activate", "demo", REL_LOCK, TOKEN_A)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(_cli(self.tmp, "deploy-hold", "demo", TOKEN_B)["ok"], "chuỗi A xong: chuỗi B vào được")
+
+    def test_exit_file_appears_only_after_locks_are_free(self):
+        """Dashboard thấy .exit rồi gửi bước kế tiếp ngay: lúc đó khóa app phải đã nhả."""
+        m = self.m
+        m.DRY = False
+        seen = []
+        real_open = open
+
+        def spy(path, *a, **k):
+            if str(path).endswith(".exit"):
+                try:
+                    m.try_lock("app-demo").close()
+                    seen.append("free")
+                except m.Busy:
+                    seen.append("held")
+            return real_open(path, *a, **k)
+
+        m.JOB_FUNCS["app-activate"] = lambda *a: None
+        os.makedirs(m.JOBS_DIR, exist_ok=True)
+        import builtins
+        orig = builtins.open
+        builtins.open = spy
+        try:
+            self.run_job("app-activate", "demo", REL_LOCK)
+        finally:
+            builtins.open = orig
+        self.assertEqual(seen, ["free"])
+
+
+def time_now():
+    import time
+    return time.time()
+
+
 def glob_jobs(d):
     return [f for f in os.listdir(d) if f.endswith(".json")] if os.path.isdir(d) else []
 
