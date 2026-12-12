@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -239,7 +239,13 @@ def versions():
 
 
 def security():
-    sshd = read("/etc/ssh/sshd_config") + "".join(read(f) for f in sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf")))
+    # cấu hình đang có hiệu lực (sshd -T); không đọc được thì tự ghép theo đúng thứ tự sshd nạp:
+    # Include sshd_config.d/*.conf nằm ở đầu sshd_config → các file drop-in được nạp trước
+    code, eff = run(["sshd", "-T"], timeout=5)
+    if code == 0 and eff.strip():
+        sshd = eff
+    else:
+        sshd = "".join(read(f) for f in sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf"))) + read("/etc/ssh/sshd_config")
 
     def sshd_opt(name, default):
         m = None
@@ -247,6 +253,8 @@ def security():
             mm = re.match(r"^\s*%s\s+(\S+)" % name, line, re.I)
             if mm and m is None:   # sshd: giá trị đầu tiên thắng
                 m = mm.group(1).lower()
+        if m == "without-password":   # sshd -T in tên cũ của prohibit-password
+            m = "prohibit-password"
         return m or default
 
     code, ufw = run(["ufw", "status"], timeout=5)
