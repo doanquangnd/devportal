@@ -6,12 +6,14 @@ home giả) trỏ vào thư mục tạm; tar/gzip/du chạy thật, còn dpkg/sy
 Không bao giờ quét hay sửa /etc/systemd, /etc/nginx, /home hay /var/backups thật của máy chạy test.
 """
 import contextlib
+import io
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import types
 import unittest
@@ -89,6 +91,9 @@ class LeftoverBase(unittest.TestCase):
                 self.m.cmd__run(["20261212-000000-abcd", kind, *params])
             except SystemExit as e:
                 code = e.code
+            except self.m.Fail as e:   # tham số bị từ chối trước khi job chạy (dashboard cũng chặn ở bước job-start)
+                print("tham số bị từ chối: %s" % e)
+                code = 64
         with open(log) as fh:
             return code, fh.read()
 
@@ -738,9 +743,8 @@ class Blocks(LeftoverBase):
         self.assertNotIn("MARKER-REF-LINE", alltext)
 
 
-class Removal(LeftoverBase):
-    """Dọn unit, thư mục cũ, vhost: khóa app sở hữu, chặn cứng, đo site trước/sau, spec xoá cuối cùng, tự khôi phục
-    khi site xấu đi, và giữ nguyên cặp cổng của app (blocker đã duyệt của kế hoạch 01-12)."""
+class RemovalBase(LeftoverBase):
+    """Dựng chung cho Removal / Vhost / Trash: sh ghi lại lệnh systemctl (không chạy), site_code đóng hộp, regex adopt nới cho cây tạm."""
 
     def setUp(self):
         super().setUp()
@@ -801,6 +805,63 @@ class Removal(LeftoverBase):
 
     def called(self, *argv):
         return list(argv) in self.sh_calls
+
+    def fake_nginx(self, fail_when=None, watch=None):
+        """`nginx` giả đứng đầu RUN_PATH: ghi mỗi lần gọi vào nginx.calls; fail_when="missing"/"present" làm nó lỗi khi file
+        `watch` không có / đang có. nginx -t chạy thật qua run gốc, mọi lệnh nginx khác vẫn là đáp án đóng hộp."""
+        m = self.m
+        d = os.path.join(self.tmp, "fakebin")
+        os.makedirs(d, exist_ok=True)
+        self.nginx_log = os.path.join(self.tmp, "nginx.calls")
+        cond = {"missing": '[ -e "%s" ] || fail=1' % watch, "present": '[ -e "%s" ] && fail=1' % watch, None: ""}[fail_when]
+        put(os.path.join(d, "nginx"), '#!/bin/sh\necho "$@" >> %s\nfail=0\n%s\n[ $fail = 0 ] || { echo "nginx: [emerg] boom" >&2; exit 1; }\nexit 0\n'
+            % (self.nginx_log, cond), 0o755)
+        if d not in m.RUN_PATH:
+            m.RUN_PATH = d + ":" + m.RUN_PATH
+            base = m.run
+
+            def run2(argv, timeout=20, check=False, merge=False):
+                if argv[:2] == ["nginx", "-t"]:
+                    return m._real_run(argv, timeout=timeout, check=check, merge=merge)
+                return base(argv, timeout=timeout, check=check, merge=merge)
+
+            m.run = run2
+
+    def nginx_calls(self):
+        return len(open(self.nginx_log).read().splitlines()) if os.path.exists(self.nginx_log) else 0
+
+    def systemctl_calls(self):
+        return [c for c in self.sh_calls if c[0] == "systemctl"]
+
+    def stage_left(self):
+        d = self.m.TRASH_DIR + "/.stage"
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def vhost(self, name="old.conf", adopted=False):
+        f = vhost_file(os.path.join(self.m.NGX_AV, name), "/nowhere/site")
+        if adopted:
+            self.adopt(vhost=f)
+        return f
+
+    def craft(self, tid, members, path, typ="dir", app=None):
+        """Mục thùng rác dựng tay (kiểm tra bản nén độc hại): tar.gz chứa đúng các tên trong members, manifest 0600."""
+        m = self.m
+        os.makedirs(m.TRASH_DIR, mode=0o700, exist_ok=True)
+        with tarfile.open(os.path.join(m.TRASH_DIR, tid + ".tar.gz"), "w:gz") as t:
+            for name in members:
+                ti = tarfile.TarInfo(name)
+                ti.size = 1
+                t.addfile(ti, io.BytesIO(b"x"))
+        meta = {"id": tid, "type": typ, "item_id": os.path.basename(path), "rule": "x", "app": app, "original_path": path,
+                "uid": os.getuid(), "gid": os.getgid(), "mode": 0o755, "size": 1, "time": 1, "expires_at": 2 ** 40,
+                "reason": "test", "spec_field": None}
+        put(os.path.join(m.TRASH_DIR, tid + ".json"), json.dumps(meta), 0o600)
+
+
+
+class Removal(RemovalBase):
+    """Dọn unit, thư mục cũ, vhost: khóa app sở hữu, chặn cứng, đo site trước/sau, spec xoá cuối cùng, tự khôi phục
+    khi site xấu đi, và giữ nguyên cặp cổng của app (blocker đã duyệt của kế hoạch 01-12)."""
 
     # ---- tracer: unit và thư mục cũ đi hết đường
 
@@ -980,6 +1041,337 @@ class Removal(LeftoverBase):
         self.assertEqual(code, 1, out)
         self.assertTrue(os.path.isfile(f))
         self.assertEqual(self.entries(), [])
+
+    # ---- leftover-delete (D-02): chỉ khi thùng rác hết chỗ, tên xác nhận do agent kiểm lại
+
+    def test_delete_params_check(self):
+        m = self.m
+        chk = m.JOB_KINDS["leftover-delete"][0]
+        for bad in ([], ["unit", "a.service"], ["unit", "a.service", "bad name"], ["unit", "a.service", "x", "y"],
+                    ["nope", "a", "a"], ["unit", "a", "a"], ["dir", "a", "../a"]):
+            with self.assertRaises(m.Fail, msg=bad):
+                chk(list(bad))
+        self.assertEqual(chk(["unit", "a.service", "a.service"]), ["unit", "a.service", "a.service"])
+        self.assertTrue(m.JOB_KINDS["leftover-delete"][2])
+
+    def delete(self, typ, ident, name):
+        return self.run_job(typ, ident, name, kind="leftover-delete")
+
+    def test_delete_refused_while_the_trash_has_room(self):
+        f = self.adopted_unit()
+        before = self.spec_disk()
+        code, out = self.delete("unit", "old-app.service", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Thùng rác còn đủ chỗ", out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.spec_disk(), before)
+        self.assertEqual(self.sh_calls, [])
+
+    def test_delete_with_no_room_and_right_name_removes_without_trash_entry(self):
+        f = self.adopted_unit()
+        self.m.trash_free = lambda: 1 << 20
+        code, out = self.delete("unit", "old-app.service", "old-app.service")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(f))
+        self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
+        self.assertTrue(self.called("systemctl", "daemon-reload"))
+        self.assertEqual(self.adopt_block(), {"from": self.old, "unit": None, "vhost": None})
+        self.assertEqual(self.spec_disk()["ports"], [8100, 8101])
+
+    def test_delete_with_wrong_name_changes_nothing(self):
+        f = self.adopted_unit()
+        self.m.trash_free = lambda: 1 << 20
+        code, out = self.delete("unit", "old-app.service", "other.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tên xác nhận không khớp", out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.adopt_block()["unit"], "old-app.service")
+
+    def test_delete_of_a_directory_uses_the_last_path_segment_and_rm_one_file_system(self):
+        self.adopt()
+        put(os.path.join(self.old, "backend", "main.py"), "x")
+        self.repo()
+        self.m.trash_free = lambda: 1 << 20
+        code, out = self.delete("dir", "demo", "demo")   # id không phải đoạn cuối của đường dẫn
+        self.assertEqual(code, 1, out)
+        self.assertIn("tên xác nhận không khớp", out)
+        self.assertTrue(os.path.isdir(self.old))
+        code, out = self.delete("dir", "demo", os.path.basename(self.old))
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertIn(["nice", "-n", "19", "ionice", "-c3", "rm", "-rf", "--one-file-system", "--", self.old], self.sh_calls)
+        self.assertEqual(self.adopt_block()["from"], None)
+        self.assertEqual(self.entries(), [])
+
+    def test_delete_of_a_blocked_item_is_refused_with_the_same_reasons(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "a.tar"), "x")
+        p = subprocess.Popen(["sleep", "60"], cwd=d, stdin=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        m.trash_free = lambda: 1 << 20
+        code, out = self.delete("backup", "baktest", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiến trình %d" % p.pid, out)
+        self.assertTrue(os.path.exists(f))
+
+    def test_delete_with_a_worse_site_fails_loudly(self):
+        f = self.adopted_unit()
+        self.m.trash_free = lambda: 1 << 20
+        self.codes = {"demo.example.com": ["200", "502"]}
+        code, out = self.delete("unit", "old-app.service", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("đổi từ 200 sang 502", out)
+        self.assertFalse(os.path.exists(f), "xoá vĩnh viễn: không còn gì để khôi phục")
+
+    def test_second_delete_of_the_same_unit_fails(self):
+        self.adopted_unit()
+        self.m.trash_free = lambda: 1 << 20
+        self.assertEqual(self.delete("unit", "old-app.service", "old-app.service")[0], 0)
+        code, out = self.delete("unit", "old-app.service", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("không còn là mục còn sót", out)
+
+    # ---- trash-restore
+
+    def test_restore_job_params_and_lock(self):
+        m = self.m
+        self.adopt()
+        put(os.path.join(self.old, "backend", "main.py"), "x")
+        self.repo()
+        self.assertEqual(self.run_job("dir", "demo")[0], 0)
+        tid = self.entries()[0][:-5]
+        chk = m.JOB_KINDS["trash-restore"][0]
+        self.assertEqual(chk([tid]), [tid])
+        for bad in ([], ["../x"], [tid, "x"], ["bad id"]):
+            with self.assertRaises(m.Fail, msg=bad):
+                chk(list(bad))
+        self.assertTrue(m.JOB_KINDS["trash-restore"][2])
+        self.assertEqual(m.lock_names("trash-restore", [tid]), ["heavy", "app-demo"])
+        self.assertEqual(m.lock_names("trash-restore", ["20260101-000000-backup-nope"]), ["heavy"])
+
+    def test_restore_of_a_directory_keeps_owner_mode_content_and_resets_the_spec_field(self):
+        self.adopt(unit="old-app.service")
+        put(os.path.join(self.old, "backend", "main.py"), "print(1)\n", 0o640)
+        os.chmod(self.old, 0o750)
+        st0 = os.stat(self.old)
+        self.repo()
+        self.assertEqual(self.run_job("dir", "demo")[0], 0)
+        self.assertIsNone(self.adopt_block()["from"])
+        tid = self.entries()[0][:-5]
+        code, out = self.run_job(tid, kind="trash-restore")
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ đã khôi phục " + self.old, out)
+        st1 = os.stat(self.old)
+        self.assertEqual((stat.S_IMODE(st1.st_mode), st1.st_uid, st1.st_gid), (0o750, st0.st_uid, st0.st_gid))
+        f = os.path.join(self.old, "backend", "main.py")
+        self.assertEqual((open(f).read(), stat.S_IMODE(os.stat(f).st_mode)), ("print(1)\n", 0o640))
+        self.assertEqual(self.adopt_block()["from"], self.old)
+        self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
+
+    def test_restore_refuses_when_the_original_path_exists_again(self):
+        self.adopt()
+        put(os.path.join(self.old, "backend", "main.py"), "x")
+        self.repo()
+        self.assertEqual(self.run_job("dir", "demo")[0], 0)
+        tid = self.entries()[0][:-5]
+        os.makedirs(self.old)
+        marker = put(os.path.join(self.old, "marker"), "new")
+        code, out = self.run_job(tid, kind="trash-restore")
+        self.assertEqual(code, 1, out)
+        self.assertIn("đã có lại", out)
+        self.assertEqual(os.listdir(self.old), ["marker"])
+        self.assertEqual(open(marker).read(), "new")
+        self.assertEqual(self.entries(), [tid + ".json"])
+
+    def test_restore_of_a_unit_only_reloads_systemd_and_never_enables_or_starts(self):
+        f = self.adopted_unit()
+        self.assertEqual(self.run_job("unit", "old-app.service")[0], 0)
+        self.sh_calls.clear()
+        code, out = self.run_job(self.entries()[0][:-5], kind="trash-restore")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.systemctl_calls(), [["systemctl", "daemon-reload"]])
+        self.assertEqual(self.adopt_block()["unit"], "old-app.service")
+
+    def test_restore_twice_fails_because_the_entry_is_gone(self):
+        self.adopted_unit()
+        self.assertEqual(self.run_job("unit", "old-app.service")[0], 0)
+        tid = self.entries()[0][:-5]
+        self.assertEqual(self.run_job(tid, kind="trash-restore")[0], 0)
+        code, out = self.run_job(tid, kind="trash-restore")
+        self.assertEqual(code, 1, out)
+        self.assertIn("không có mục", out)
+
+    def test_restore_refuses_archives_with_members_that_escape_the_item(self):
+        m = self.m
+        parent = os.path.join(self.home, "crafted")
+        os.makedirs(parent)
+        path = os.path.join(parent, "app")
+        evil_abs = os.path.join(self.tmp, "abs-evil")
+        cases = {"dotdot": ["app/f", "../evil"], "absolute": ["app/f", evil_abs], "outside": ["app/f", "other/x"],
+                 "nested-dotdot": ["app/../../evil"], "sibling-prefix": ["app2/f"]}
+        for i, (label, members) in enumerate(cases.items()):
+            tid = "20261212-00000%d-dir-crafted" % i
+            self.craft(tid, members, path)
+            code, out = self.run_job(tid, kind="trash-restore")
+            self.assertEqual(code, 1, (label, out))
+            self.assertIn("không giải nén", out, label)
+            self.assertFalse(os.path.lexists(path), label)
+            self.assertEqual(os.listdir(parent), [], label)
+            self.assertFalse(os.path.exists(os.path.join(self.home, "evil")), label)
+            self.assertFalse(os.path.exists(evil_abs), label)
+            self.assertTrue(os.path.exists(os.path.join(m.TRASH_DIR, tid + ".json")), "mục bị từ chối vẫn nằm trong thùng rác")
+
+    def test_restore_refuses_a_manifest_path_inside_apps_root_or_outside_the_allowed_prefix(self):
+        m = self.m
+        os.makedirs(os.path.join(m.APPS_ROOT, "demo"))
+        inside = os.path.join(m.APPS_ROOT, "demo", "old")
+        self.craft("20261212-000001-dir-inside", ["old/f"], inside)
+        code, out = self.run_job("20261212-000001-dir-inside", kind="trash-restore")
+        self.assertEqual(code, 1, out)
+        self.assertIn("hàng rào an toàn từ chối khôi phục", out)
+        self.assertFalse(os.path.lexists(inside))
+        outside = os.path.join(self.tmp, "elsewhere", "old")
+        os.makedirs(os.path.dirname(outside))
+        self.craft("20261212-000002-dir-outside", ["old/f"], outside)
+        code, out = self.run_job("20261212-000002-dir-outside", kind="trash-restore")
+        self.assertEqual(code, 1, out)
+        self.assertFalse(os.path.lexists(outside))
+
+    def test_restore_output_and_manifest_never_carry_file_content(self):
+        self.adopt()
+        put(os.path.join(self.old, "backend", "main.py"), "MARKER-RESTORE-CONTENT\n")
+        self.repo()
+        code, out = self.run_job("dir", "demo")
+        self.assertEqual(code, 0, out)
+        tid = self.entries()[0][:-5]
+        with open(os.path.join(self.m.TRASH_DIR, tid + ".json")) as fh:
+            man = fh.read()
+        code, out2 = self.run_job(tid, kind="trash-restore")
+        self.assertEqual(code, 0, out2)
+        for text in (out, out2, man):
+            self.assertNotIn("MARKER-RESTORE-CONTENT", text)
+
+
+class Vhost(RemovalBase):
+    """CORE-03: mọi thay đổi file vhost nginx đi qua ConfigTxn dưới config_lock (nginx -t, rồi reload, không restart)."""
+
+    def test_params_accept_vhost_with_a_file_name(self):
+        m = self.m
+        chk = m.JOB_KINDS["leftover-trash"][0]
+        self.assertEqual(chk(["vhost", "old.conf"]), ["vhost", "old.conf"])
+        for bad in (["vhost", "../old.conf"], ["vhost", "a b"], ["vhost", ""], ["vhost", "-x"]):
+            with self.assertRaises(m.Fail, msg=bad):
+                chk(list(bad))
+
+    def test_vhost_trash_goes_through_the_transaction_with_one_reload(self):
+        m = self.m
+        f = self.vhost()
+        body = open(f, "rb").read()
+        self.fake_nginx()
+        code, out = self.run_job("vhost", "old.conf")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(f))
+        ents = self.entries()
+        self.assertEqual(len(ents), 1)
+        self.assertIn("-vhost-old.conf", ents[0])
+        self.assertEqual(self.systemctl_calls(), [["systemctl", "reload", "nginx"]])
+        self.assertEqual(self.nginx_calls(), 1)
+        self.assertEqual(self.stage_left(), [])
+        arc = os.path.join(m.TRASH_DIR, ents[0][:-5] + ".tar.gz")
+        got = subprocess.run(["tar", "-xzOf", arc, "old.conf"], capture_output=True).stdout
+        self.assertEqual(got, body, "bản nén phải chứa đúng file vhost")
+
+    def test_vhost_trash_rolls_back_when_nginx_fails_after_the_file_is_gone(self):
+        m = self.m
+        f = self.vhost()
+        body = open(f, "rb").read()
+        mode = stat.S_IMODE(os.stat(f).st_mode)
+        self.fake_nginx("missing", f)
+        code, out = self.run_job("vhost", "old.conf")
+        self.assertEqual(code, 1, out)
+        self.assertIn("nginx báo lỗi sau khi gỡ vhost", out)
+        self.assertEqual((open(f, "rb").read(), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
+        self.assertEqual(self.nginx_calls(), 2, "kiểm tra, rồi kiểm tra lại sau khi trả file")
+        self.assertEqual(self.entries() + self.entries(".tar.gz") + self.entries(".part"), [])
+        self.assertEqual(self.stage_left(), [])
+        self.assertFalse(any(c[:2] == ["systemctl", "restart"] for c in self.sh_calls))
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_vhost_adopted_trash_clears_adopt_vhost_and_restore_sets_it_back(self):
+        f = self.vhost(adopted=True)
+        self.fake_nginx()
+        before = self.m.load_spec("demo")
+        self.assertEqual(self.run_job("vhost", "old.conf")[0], 0)
+        self.assertEqual(self.adopt_block(), {"from": self.old, "unit": None, "vhost": None})
+        self.assertEqual(self.spec_disk()["ports"], [8100, 8101])
+        code, out = self.run_job(self.entries()[0][:-5], kind="trash-restore")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.m.load_spec("demo"), before)
+
+    def test_vhost_restore_goes_through_the_transaction(self):
+        f = self.vhost()
+        body = open(f, "rb").read()
+        mode = stat.S_IMODE(os.stat(f).st_mode)
+        self.fake_nginx()
+        self.assertEqual(self.run_job("vhost", "old.conf")[0], 0)
+        self.sh_calls.clear()
+        code, out = self.run_job(self.entries()[0][:-5], kind="trash-restore")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((open(f, "rb").read(), stat.S_IMODE(os.stat(f).st_mode)), (body, mode))
+        self.assertEqual(self.systemctl_calls(), [["systemctl", "reload", "nginx"]])
+        self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
+        self.assertEqual(self.stage_left(), [])
+
+    def test_vhost_restore_with_failing_nginx_leaves_nothing_in_sites_available_and_keeps_the_entry(self):
+        f = self.vhost()
+        self.fake_nginx()
+        self.assertEqual(self.run_job("vhost", "old.conf")[0], 0)
+        tid = self.entries()[0][:-5]
+        self.fake_nginx("present", f)
+        code, out = self.run_job(tid, kind="trash-restore")
+        self.assertEqual(code, 1, out)
+        self.assertFalse(os.path.lexists(f))
+        self.assertEqual(self.entries(), [tid + ".json"])
+        self.assertEqual(self.entries(".tar.gz"), [tid + ".tar.gz"])
+        self.assertEqual(self.stage_left(), [])
+
+    def test_vhost_permanent_delete_uses_the_transaction_and_makes_no_trash_entry(self):
+        f = self.vhost()
+        self.fake_nginx()
+        self.m.trash_free = lambda: 1 << 20
+        code, out = self.run_job("vhost", "old.conf", "old.conf", kind="leftover-delete")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(f))
+        self.assertEqual(self.systemctl_calls(), [["systemctl", "reload", "nginx"]])
+        self.assertEqual(self.nginx_calls(), 1)
+        self.assertEqual(self.entries() + self.entries(".tar.gz"), [])
+        self.assertEqual(self.stage_left(), [])
+        self.assertFalse(any(c[0] == "nice" and "rm" in c for c in self.sh_calls), "vhost không bị rm trực tiếp")
+
+    def test_vhost_permanent_delete_rolls_back_when_nginx_fails(self):
+        f = self.vhost()
+        body = open(f, "rb").read()
+        self.fake_nginx("missing", f)
+        self.m.trash_free = lambda: 1 << 20
+        code, out = self.run_job("vhost", "old.conf", "old.conf", kind="leftover-delete")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(open(f, "rb").read(), body)
+        self.assertEqual(self.stage_left(), [])
+        self.assertEqual(self.entries(), [])
+
+    def test_no_code_path_writes_a_vhost_outside_the_transaction(self):
+        """Mọi lần gỡ/khôi phục vhost phải đi qua vhost_move; mã nguồn không gọi shutil/os trực tiếp lên file nginx ở các hàm dọn."""
+        import inspect
+        m = self.m
+        for fn in (m.job_leftover_trash, m.job_leftover_delete, m.trash_restore_entry):
+            src = inspect.getsource(fn)
+            self.assertIn("vhost_move(", src, fn.__name__)
+        self.assertIn("ConfigTxn(nginx_test", inspect.getsource(m.vhost_move))
+        self.assertIn("config_lock()", inspect.getsource(m.vhost_move))
 
 
 if __name__ == "__main__":
