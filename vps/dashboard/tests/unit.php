@@ -333,6 +333,20 @@ exec('python3 -m py_compile ' . escapeshellarg(__DIR__ . '/../../agent/vpsctl') 
 check('vpsctl biên dịch được', $c3 === 0, implode("\n", $o3));
 @exec('rm -rf ' . escapeshellarg(__DIR__ . '/../../agent/__pycache__'));
 
+echo "▶ Test golden agent + test JS\n";
+$o4 = [];
+exec('PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ' . escapeshellarg(__DIR__ . '/../../agent/tests') . ' 2>&1', $o4, $c4);
+check('agent: unittest (golden + agent)', $c4 === 0, implode("\n", array_slice($o4, -20)));
+$o5 = [];
+exec('command -v node >/dev/null 2>&1', $o5, $c5);
+if ($c5 !== 0) {
+    check('dashboard: node --test', false, 'không có node trong PATH (cần để chạy node --test)');
+} else {
+    $o5 = [];
+    exec('node --test ' . escapeshellarg(__DIR__) . ' 2>&1', $o5, $c5);
+    check('dashboard: node --test', $c5 === 0, implode("\n", array_slice($o5, -20)));
+}
+
 exec('rm -rf ' . escapeshellarg($tmp));
 echo "\nKết quả: $pass đạt, $fail lỗi\n";
 exit($fail ? 1 : 0);

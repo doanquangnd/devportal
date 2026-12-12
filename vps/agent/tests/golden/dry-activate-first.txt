@@ -1,0 +1,91 @@
+▶ Kích hoạt <TS>-abc1234 (commit ?)
+  đo trước: /=200, /health=200
+▶ 1. Chạy bản mới ở cổng 8100
+▸ ghi <ROOT>/srv/demo/run/<TS>-abc1234.env
+    PORT=8100
+    VPSPORTAL_RELEASE=<TS>-abc1234
+▸ ghi /etc/systemd/system/app-demo@.service
+    # Quản lý bởi VPS Portal (app demo). Instance = release.
+    [Unit]
+    Description=App demo (release %i)
+    After=network.target mysql.service postgresql.service redis-server.service
+    
+    [Service]
+    Type=simple
+    User=app-demo
+    Group=app-demo
+    Slice=app-demo.slice
+    WorkingDirectory=<ROOT>/srv/demo/releases/%i/backend
+    EnvironmentFile=<ROOT>/srv/demo/run/%i.env
+    EnvironmentFile=<ROOT>/srv/demo/shared/backend/.env
+    Environment=PYTHONUNBUFFERED=1
+    ExecStart=<ROOT>/srv/demo/releases/%i/backend/.venv/bin/python main.py --port ${PORT}
+    Restart=on-failure
+    RestartSec=5
+    TimeoutStopSec=30
+    NoNewPrivileges=true
+    PrivateTmp=true
+    ProtectSystem=full
+    MemoryMax=400M
+    
+    [Install]
+    WantedBy=multi-user.target
+$ systemctl daemon-reload
+$ systemctl start app-demo@<TS>-abc1234.service
+  health http://127.0.0.1:8100/health → 200
+▶ 2. nginx
+▸ ghi <ROOT>/nginx/sites-available/vpsportal-demo.conf
+    # Quản lý bởi VPS Portal (app demo, release <TS>-abc1234). File sinh tự động: sửa tay sẽ bị ghi đè.
+    upstream vpsapp_demo {
+        server 127.0.0.1:8100;
+        keepalive 8;
+    }
+    
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name demo.example.com;
+        location ^~ /.well-known/acme-challenge/ {
+            root /var/www/letsencrypt;
+            default_type text/plain;
+        }
+    
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    
+        client_max_body_size 16m;
+        access_log /var/log/nginx/app-demo.access.log vpsportal;
+        error_log /var/log/nginx/app-demo.error.log warn;
+    
+        root <ROOT>/srv/demo/releases/<TS>-abc1234/frontend/dist;
+        index index.html;
+    
+        location /api/ {
+            proxy_pass http://vpsapp_demo;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_read_timeout 300s;
+        }
+    
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    
+        location ~ /\.(?!well-known/) {
+            deny all;
+            access_log off;
+            log_not_found off;
+        }
+    }
+▸ ln -s <ROOT>/nginx/sites-available/vpsportal-demo.conf <ROOT>/nginx/sites-enabled/vpsportal-demo.conf
+$ systemctl reload nginx
+  đo sau: /=200, /health=200
+▶ 3. Dọn bản cũ
+▸ current → releases/<TS>-abc1234
+$ systemctl enable --quiet app-demo@<TS>-abc1234.service
+✔ demo.example.com đang chạy release <TS>-abc1234 (cổng 8100)
