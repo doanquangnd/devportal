@@ -7,7 +7,7 @@ $ git -C <ROOT>/srv/demo/repo.git fetch --prune origin '+refs/heads/*:refs/remot
 ▶ 3. Nối dữ liệu dùng chung
 ▸ backend/.env → shared/backend/.env
 ▶ 4. Môi trường Python 3.11 (uv)
-$ runuser -u app-demo -- env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 HOME=<ROOT>/srv/demo UV_CACHE_DIR=<ROOT>/srv/demo/.cache/uv UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=hardlink /usr/local/bin/uv venv --quiet --python 3.11 .venv
-$ runuser -u app-demo -- env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 HOME=<ROOT>/srv/demo UV_CACHE_DIR=<ROOT>/srv/demo/.cache/uv UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=hardlink UV_PROJECT_ENVIRONMENT=.venv /usr/local/bin/uv sync --frozen --no-dev
+$ systemd-run --wait --pipe --collect -p User=app-demo -p MemoryMax=600M -p MemorySwapMax=0 -p CPUWeight=20 -p Nice=10 -p OOMScoreAdjust=500 -p WorkingDirectory=<ROOT>/srv/demo/releases/<TS>-0123456/backend -- env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 HOME=<ROOT>/srv/demo UV_CACHE_DIR=<ROOT>/srv/demo/.cache/uv UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=hardlink /usr/local/bin/uv venv --quiet --python 3.11 .venv
+$ systemd-run --wait --pipe --collect -p User=app-demo -p MemoryMax=600M -p MemorySwapMax=0 -p CPUWeight=20 -p Nice=10 -p OOMScoreAdjust=500 -p WorkingDirectory=<ROOT>/srv/demo/releases/<TS>-0123456/backend -- env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 HOME=<ROOT>/srv/demo UV_CACHE_DIR=<ROOT>/srv/demo/.cache/uv UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=hardlink UV_PROJECT_ENVIRONMENT=.venv /usr/local/bin/uv sync --frozen --no-dev
 ::release <TS>-0123456
 Bước tiếp: build frontend ở máy local rồi tải lên (dashboard tự làm), sau đó Kích hoạt.

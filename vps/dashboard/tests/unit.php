@@ -151,7 +151,7 @@ check('dry-run kích hoạt: unit có ${PORT} + slice, vhost có upstream + root
     str_contains($dry, 'main.py --port ${PORT}') && str_contains($dry, 'Slice=app-demo.slice') && str_contains($dry, 'server 127.0.0.1:8100;')
     && str_contains($dry, "releases/$rel/web/dist;") && str_contains($dry, 'location /api/'), $dry);
 $dry = (string) shell_exec("$env python3 $agent _run 20261211-120000-abcd app-prepare demo main 2>&1");
-check('dry-run chuẩn bị: git archive + uv bằng user app', str_contains($dry, '::release ') && str_contains($dry, 'runuser -u app-demo') && str_contains($dry, '-r requirements.txt'), $dry);
+check('dry-run chuẩn bị: git archive + uv bằng user app', str_contains($dry, '::release ') && str_contains($dry, 'systemd-run --wait --pipe') && str_contains($dry, '-p User=app-demo') && str_contains($dry, 'MemoryMax=') && str_contains($dry, '-r requirements.txt'), $dry);
 
 echo "▶ Giám sát\n";
 $env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv";

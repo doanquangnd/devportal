@@ -2055,11 +2055,40 @@ def git_env(name):
             "GIT_TERMINAL_PROMPT": "0"}
 
 
+CAP_MEM_DEFAULT = "600M"   # trần RAM mặc định cho lệnh chạy mã của repo (cài gói, dựng venv); CORE-04
+RE_CAP_MEM = re.compile(r"^\d{2,5}M$")
+
+
+def run_capped(user, argv, env=None, cwd=None, mem=CAP_MEM_DEFAULT, check=True, capture=False, timeout=600):
+    """Chạy lệnh có thể thực thi mã của repo bằng user của app, trong unit systemd tạm có giới hạn tài nguyên.
+
+    MemoryMax + MemorySwapMax=0: vượt trần thì cgroup giết lệnh (dòng 'Finished with result: oom-kill' nằm trong log job),
+    MySQL/nginx không bị ảnh hưởng. Không bao giờ chạy bằng root. argv luôn là list, không qua shell.
+    capture=False: in ra log job như sh(), trả mã thoát. capture=True: trả (mã, stdout) như run()."""
+    if not RE_USER.match(user or ""):
+        raise Fail("tên user không hợp lệ: %r" % (user,))
+    if not RE_CAP_MEM.match(mem or ""):
+        raise Fail("giới hạn RAM không hợp lệ: %r" % (mem,))
+    kv = dict(env or {})
+    e = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + kv.pop("HOME", "/tmp")]
+    e += ["%s=%s" % x for x in kv.items()]
+    cmd = ["systemd-run", "--wait", "--pipe", "--collect", "-p", "User=" + user, "-p", "MemoryMax=" + mem,
+           "-p", "MemorySwapMax=0", "-p", "CPUWeight=20", "-p", "Nice=10", "-p", "OOMScoreAdjust=500"]
+    if cwd:
+        cmd += ["-p", "WorkingDirectory=" + cwd]
+    cmd += ["--"] + e + argv
+    if capture:
+        if DRY:
+            import shlex
+            say("$ " + " ".join(shlex.quote(a) for a in cmd))
+            return 0, ""
+        return run(cmd, timeout=timeout)
+    return sh(cmd, check=check)
+
+
 def as_user(user, argv, env=None, cwd=None, check=True):
-    """Chạy lệnh bằng user của app (runuser, môi trường tối thiểu)."""
-    e = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + (env or {}).pop("HOME", "/tmp")]
-    e += ["%s=%s" % kv for kv in (env or {}).items()]
-    return sh(["runuser", "-u", user, "--"] + e + argv, cwd=cwd, check=check)
+    """Chạy lệnh bằng user của app dưới trần RAM (run_capped, môi trường tối thiểu)."""
+    return run_capped(user, argv, env=env, cwd=cwd, check=check)
 
 
 def chown_tree(path, user):
