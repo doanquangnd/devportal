@@ -41,7 +41,7 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
   3. A deliberately broken nginx or php-fpm config is caught by `nginx -t` / `php-fpm -t`, the previous file is restored, and services are reloaded, never restarted. Commands that run repo code run as the app's own user with a memory cap, never as root
   4. Starting a second deploy of the same app, or a second heavy job, shows "another operation is running". An activation with too little free memory or disk is refused with a clear message, and the old release keeps serving
   5. The dashboard shows each server's agent version and supported app types, and hides types that agent does not support. A multi-step deploy started on one server sends every step to that server, even if the owner switches servers mid-deploy
-**Plans**: 11 plans
+**Plans**: 13 plans
 
 Plans:
 - [ ] 01-01-PLAN.md — Golden tests chốt hành vi hiện tại (render vhost/unit, DRY activate/prepare) từ mã chưa sửa (CORE-01)
@@ -49,8 +49,10 @@ Plans:
 - [ ] 01-03-PLAN.md — Spec loader một chỗ (schema 2, nâng cấp trong bộ nhớ, từ chối spec mới hơn), `version` trả schema/types (CORE-02, CORE-07)
 - [ ] 01-04-PLAN.md — Khoá flock: một việc nặng + một job mỗi app, CI kiểm tra khoá trước khi ghi upload (CORE-05)
 - [ ] 01-05-PLAN.md — ConfigTxn: ghi → `nginx -t`/`php-fpm -t` → khôi phục khi lỗi → chỉ reload (CORE-03)
-- [ ] 01-06-PLAN.md — `run_capped` chạy mã repo bằng user app có MemoryMax; kiểm tra RAM/đĩa trước khi kích hoạt (CORE-04, CORE-06)
-- [ ] 01-07-PLAN.md — Agent: phát hiện đồ còn sót theo luật, chặn khi đang dùng, thùng rác tar.gz 7 ngày + khôi phục (CLEAN-01, CLEAN-02)
+- [ ] 01-06-PLAN.md — `run_capped` chạy mã repo bằng user app có MemoryMax; git không chạy bằng root trên repo do app kiểm soát (repo.git cứng hoá, fallback adopt qua bundle) (CORE-04)
+- [ ] 01-07-PLAN.md — Agent: phát hiện đồ còn sót theo quy tắc chung D-04 + rule gán app, guard không gắn cờ, chặn khi đang dùng, thùng rác cho backup (CLEAN-01, CLEAN-02)
+- [ ] 01-12-PLAN.md — Agent: gỡ unit/thư mục/vhost vào thùng rác (vhost qua ConfigTxn), khôi phục, "Xoá ngay" chỉ khi thùng rác hết chỗ + agent kiểm lại tên gõ, tự xoá sau 7 ngày (CLEAN-01, CLEAN-02)
+- [ ] 01-13-PLAN.md — Kiểm tra RAM/đĩa trước khi kích hoạt và trước prepare theo công thức chủ máy đã duyệt (CORE-06)
 - [ ] 01-08-PLAN.md — Dashboard: mục "Còn sót" và "Thùng rác" trong Kiểm kê, xác nhận có danh sách ảnh hưởng, "Xoá ngay" phải gõ tên (CLEAN-01, CLEAN-02)
 - [ ] 01-09-PLAN.md — Cập nhật vpsctl lên VPS, chủ máy cùng xem deploy/rollback mailchecker, gỡ unit `mail-checker-api` (CLEAN-01, xác nhận live)
 - [ ] 01-10-PLAN.md — Gỡ thư mục mailchecker cũ (~900 MB) sau quyết định của chủ máy (CLEAN-02)

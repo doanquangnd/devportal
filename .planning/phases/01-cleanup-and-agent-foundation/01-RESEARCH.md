@@ -200,6 +200,7 @@ vps/dashboard/
 **Current callers** (all `uv`, vpsctl 2003-2025): `uv venv`, `uv pip install -c …`, `uv pip install`, `uv sync`. DRY mode prints one `$ systemd-run …` line per call, which is the intended golden delta.
 **Adjacent root hazard found:** `git_info` (3592-3611, used by `app-scan`) runs `git -c safe.directory=* … status` as root on a dir owned by another user. `safe.directory=*` disables git's ownership protection and `git status` executes a repo-configured `core.fsmonitor` `[VERIFIED: git 2.34.1 (jammy) executed a marker script; `-c core.fsmonitor=false` blocked it]`; background: CVE-2022-24765 `[CITED: github.blog/2022-04-12-git-security-vulnerability-announced]`. Fix: add `-c core.fsmonitor=false` (and `-c core.hooksPath=/dev/null`) to both `g` lists, or run git as the directory owner.
 **Static guard test:** an `ast` scan asserting no `sh()/run()` call in `vpsctl` has a first argv literal in `{"uv","npm","pnpm","composer","php","node","python","python3","wp","artisan"}` outside `run_capped` (cheap, prevents regressions in Phases 4-7).
+**Planning resolution (plan revision, 2026-12-12):** the checker found more root git calls than `git_info`: `git_fetch`, `job_app_prepare` and the adopt/CI paths run git as root against `APPS_ROOT/<app>/repo.git`, and the adopt fallback runs root git inside the old user's repo with an ownership bypass. Plan 01-06 Task 3 resolves all of them: one hardened prefix `GIT = git -c core.hooksPath=/dev/null -c core.fsmonitor=false`; `repo_git(repo)` refuses (Fail) unless the app root, `repo.git`, its `config` and `hooks` are root-owned, not symlinks and not group/world-writable, and every `repo.git` call goes through it; the adopt fallback no longer runs root git in the foreign repo — the old owner builds a bundle through `run_capped` and root fetches from that bundle (verified on git 2.34.1); `git_info` runs as the directory owner with the hardened prefix and `--no-optional-locks`; the ownership-bypass config is removed; the AST guard also covers git argv. Root-run `<venv>/bin/python --version` calls are replaced by reading `pyvenv.cfg`.
 
 ### Pattern 5: Locks (CORE-05)
 **What:** three lock families in `STATE_DIR/locks/` (0700): `heavy.lock`, `app-<name>.lock`, `config.lock`. Fixed order **heavy → app → config**; config is innermost and never held while acquiring another, so no cycles.
@@ -220,7 +221,8 @@ Recommended precise rules (the CONTEXT wording is ambiguous because the old unit
 | `orphan-backup` | `BAK_ROOT/<name>` dir | subdir matching `RE_APP` with no spec in `APPS_DIR` (`BAK_ROOT = os.environ.get("VPSCTL_BACKUP_ROOT", "/var/backups/vpsportal")`, vpsctl:2840) | `backup <name>` |
 | `vhost-adopted` | adopted vhost file | `adopt.vhost` if still present (activate already moves it to backup, so usually empty) | `vhost <name>` |
 
-Skip a generic "unit whose directory nobody uses" rule: it would flag the owner's own units. The dashboard sends `(type, id)`; the agent re-runs detection and resolves the path itself (the PHP `RE_ARG` is `'/^[A-Za-z0-9@._-]{1,64}$/'`, bootstrap.php:13, so paths cannot be sent anyway).
+Skip a generic "unit whose directory nobody uses" rule: it would flag the owner's own units.
+**Planning resolution (owner, 2026-12-12): the "skip" advice above is NOT adopted.** D-04 rule 1 is a locked owner decision and stays general: any systemd unit or nginx vhost whose working directory / root points to a directory no managed app uses is a leftover (Plan 01-07 rules `unit-orphan` and `vhost-orphan`, effective `WorkingDirectory=`/`RootDirectory=` incl. drop-ins, vhost `root`/`alias` in sites-available, sites-enabled and conf.d). The four rules in the table above are attribution rules on top of it (they name the owning app and the spec field to clear), not a replacement. The owning-app exemption (Pitfall 10: a finished adoption's own `adopt.*` fields do not count as a use) and D-04's "never flag a managed app, system packages or bibabibo" guard (dpkg ownership, agent/managed files, symlinks, protected users, `APPS_ROOT`) keep the general rule from flagging the owner's own units; anything the guard cannot decide is not listed. The dashboard sends `(type, id)`; the agent re-runs detection and resolves the path itself (the PHP `RE_ARG` is `'/^[A-Za-z0-9@._-]{1,64}$/'`, bootstrap.php:13, so paths cannot be sent anyway).
 **Never-flag guard (belt and braces):** final refusal if the resolved path is not `realpath`-clean, is a symlink or mount point, is inside `APPS_ROOT`, outside the allowed prefixes, or is owned by or inside the home of a protected user (`bibabibo`, constant `PROTECTED_USERS`).
 **Soft warning (not a block):** `orphan-backup` of an app deleted on purpose is the last restorable copy (`app-delete` keeps backups by design, vpsctl:3305). Impact list shows file count and newest backup age.
 
@@ -232,11 +234,12 @@ Skip a generic "unit whose directory nobody uses" rule: it would flag the owner'
 5. For `unit` items: `daemon-reload`, `reset-failed`. For `adopt-dir`/`unit-adopted`: rewrite the owning spec through `load_spec` → mutate (`adopt.from`/`adopt.unit` = `None`) → `app_validate` → atomic save, under that app's lock. `git_fetch` and `job_app_activate` already tolerate a missing `adopt.from` (`isdir` guards at 1924/2070).
 6. `after = site_code(...)`; any managed site changed → auto-restore from the just-made archive and fail loudly.
 7. Restore: refuse if the path exists; re-validate `original_path` against the same allowlist (the manifest is root-owned but never trusted blindly); `tar -xpf --numeric-owner -C <parent>`; unit → `daemon-reload` (not enabled). Purge ("Xoá ngay") = unlink tar+manifest; the dashboard uses `ask({typed})` (confirmed in core.js: `typed` param).
+   **Planning resolution (plan revision, 2026-12-12):** per D-02, a leftover's "Xoá ngay" is offered and accepted only when the trash has no room for it; for both permanent paths the typed name travels as a job param and the agent re-checks it against the item it derived itself (Plan 01-12). Vhost items are nginx config: removing or restoring one goes through the Pattern 3 transaction (`nginx -t`, restore + re-test on failure, reload only) under `config_lock` (Plan 01-12).
 8. **Auto-purge:** `trash_purge_expired()` called from `cmd_collect` (gate to once per hour using the existing `MON_STATE`) and at the end of `job_backup_all`, both wrapped in `try/except`; deletes only `trash/*.tar.gz` + `.json` with a validated id pattern.
 
 ### Pattern 8: Preflight (CORE-06)
 Run first in `job_app_activate` (before `site_probe`, before any unit start) so a refusal changes nothing; disk-only check at the start of `job_app_prepare`.
-- **Memory (recommended replacement for CONTEXT's formula):** blue/green overlap (python app, `rel != old_rel`, old active): `MemAvailable ≥ est_new + margin`, where `est_new = min(MemoryMax if set, max(1.25 × MemoryCurrent(app slice), 150 MB))`, falling back to `MemoryMax` or 300 MB if no reading; margin 150 MB. Same-release restart or recreate: `MemAvailable + old_current ≥ est_new + margin`. Static-only apps: skip memory.
+- **Memory (recommended replacement for CONTEXT's formula; approved by the owner on 2026-12-12 as a CONTEXT amendment under Preflight (CORE-06), implemented in Plan 01-13, constants calibrated at the owner-attended deploy in Plan 01-09):** blue/green overlap (python app, `rel != old_rel`, old active): `MemAvailable ≥ est_new + margin`, where `est_new = min(MemoryMax if set, max(1.25 × MemoryCurrent(app slice), 150 MB))`, falling back to `MemoryMax` or 300 MB if no reading; margin 150 MB. Same-release restart or recreate: `MemAvailable + old_current ≥ est_new + margin`. Static-only apps: skip memory.
 - **Why not `2 × MemoryMax`:** `MemAvailable` (read by `meminfo()`, vpsctl:102-112) is measured with the old instance already resident.
 - **Disk:** `shutil.disk_usage(APPS_ROOT).free ≥ max(500 MB, 2 × du(release))` (CONTEXT).
 - **DRY mode:** print a fixed line (no live numbers) so goldens stay deterministic. Tests drive a pure `preflight_check(avail, free, need_mem, need_disk)`; for the end-to-end refusal use env overrides in the existing `VPSCTL_*` style (sudo `env_reset` strips them in production, per the comment at vpsctl:23).
@@ -488,18 +491,21 @@ import { test } from 'node:test';
 | A8 | Heavy kinds list (Pattern 5) is acceptable to the owner, including `app-prepare` blocking another app's prepare | Pattern 5 | A refusal the owner finds annoying; easy to tune |
 | A9 | `systemd-run --wait` prints the "Finished with result" lines for system-manager transient units the same as for user-manager ones | Pattern 4 | OOM message less clear in job log |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **What are the live values of mailchecker's spec (`memory_max`, `adopt.from`, `adopt.unit`) and `state.adopted`?**
+1. **What are the live values of mailchecker's spec (`memory_max`, `adopt.from`, `adopt.unit`) and `state.adopted`?** RESOLVED: Plan 01-09 Task 1 reads them read-only right after the agent redeploy (`app-get mailchecker`, `leftovers`) and records them before anything is changed; no value is guessed.
    - What we know: PLAN.md says the adoption finished on 2026-12-11 and the old dir was ~900 MB under `/home/mailchecker/`.
    - What's unclear: current `memory_max`, exact `adopt.*`, whether the dir still exists.
    - Recommendation: planner adds a first read-only checkpoint after the agent redeploy: owner opens the app's Cài đặt JSON and the new "Còn sót" list; do not guess.
 2. **Should `job_app_adopt_cleanup` stay as a separate button?**
    - Recommendation: keep it working; add the trash flow beside it; remove the duplicate only in Phase 01.1 when the app page is redone.
+   - RESOLVED: decided as recommended — `job_app_adopt_cleanup` stays exactly as it is (Plan 01-07 gates it unchanged), the trash flow sits beside it (Plans 01-07, 01-12, 01-08), and de-duplication is deferred to Phase 01.1.
 3. **Where should the "agent cũ" warning live?**
    - Recommendation: reuse `#srv-banner` (app.js:140) plus the server menu line; Phase 01.1/Phase 8 move it.
+   - RESOLVED: Plan 01-02 Task 3 implements it in `#srv-banner` plus the server menu line, non-blocking, with the install-remote.sh update command.
 4. **Owner-visible rollout order for the first real mailchecker deploy after the refactor.**
    - Recommendation: one `checkpoint:human-verify` plan at the end: redeploy agent (pre-approved) → read-only before/after diff of `apps`/`app-get mailchecker` JSON → owner-attended prepare+activate → rollback to previous → only then the three cleanup removals, one confirmation each.
+   - RESOLVED: Plan 01-09 follows this order (redeploy, read-only diff, attended deploy/rollback/re-activation, then the old unit behind its own decision); Plans 01-10 (old directory) and 01-11 (baktest, final check) follow, one owner confirmation per removal.
 
 ## Environment Availability
 
