@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-13-PLAN.md
-last_updated: "2026-12-12T14:33:15.711Z"
+stopped_at: Completed 01-08-PLAN.md
+last_updated: "2026-12-12T14:44:40.628Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: 4a20f78d67c2d3fe41b9d1601a346be844c09c06
+state_head: a43d9f7e9247ac6046975eb4c2abea18dd9606d6
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 9
+  completed_plans: 10
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 10 of 13
+Plan: 11 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -65,6 +65,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P07 | 11 min | 3 tasks | 2 files |
 | Phase 01 P12 | 11min | 3 tasks | 2 files |
 | Phase 01 P13 | 10 min | 2 tasks | 12 files |
+| Phase 01 P08 | 25 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -96,6 +97,8 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-12: vhost chỉ đổi qua vhost_move (ConfigTxn dưới config_lock); xoá vĩnh viễn leftover chỉ khi thùng rác hết chỗ và tên khớp (D-02)
 - [Phase 01]: 01-13: preflight memory uses the owner-amended extra-instance formula (min(MemoryMax, max(1.25 x current, 150 MiB)) + 150 MiB); PF_* constants are first guesses to calibrate in 01-09
 - [Phase 01]: 01-13: MemoryCurrent UINT64_MAX is treated as no reading; same-release restart adds old usage to MemAvailable; static-only skips RAM
+- [Phase 01]: 01-08: canDelete exige fits_trash === false và tên gõ qua RE_ARG; fits_trash null (không đo được) chỉ cho thử chuyển vào thùng rác, không mời xoá vĩnh viễn
+- [Phase 01]: 01-08: Còn sót và Thùng rác tải song song (Promise.all), kết quả bị bỏ khi đổi server hoặc có lần tải mới hơn; job xong (thành công hay lỗi) tải lại cả hai danh sách
 
 ### Pending Todos
 
@@ -129,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T14:33:15.667Z
-Stopped at: Completed 01-13-PLAN.md
+Last session: 2026-12-12T14:44:40.585Z
+Stopped at: Completed 01-08-PLAN.md
 Resume file: None
