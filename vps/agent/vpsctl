@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
@@ -276,8 +276,12 @@ def security():
 def cmd_status(args):
     load = os.getloadavg()
     up = float(read("/proc/uptime", "0").split()[0])
+    caps = agent_caps()
     return {
         "version": VERSION,
+        "schema": caps["schema"],
+        "types": caps["types"],
+        "drivers": caps["drivers"],
         "time": int(time.time()),
         "os": os_info(),
         "uptime": int(up),
@@ -1456,13 +1460,54 @@ def app_validate(d, old=None):
     return s
 
 
-def app_spec(name):
+# Phiên bản định dạng khai báo app. 1 = trước 0.9.0 (không có khóa "schema"); 2 thêm "schema" và "runtime".
+# Spec cũ được nâng lên trong bộ nhớ khi đọc (không ghi lại file); spec mới hơn vpsctl hiểu thì bị từ chối khi lưu,
+# để agent cũ không âm thầm xóa mất các khóa mới (RESEARCH Pattern 2).
+SPEC_SCHEMA = 2
+
+
+def spec_runtime(d):
+    return "python" if d.get("python") else "static"
+
+
+def spec_upgrade(d):
+    """Nâng spec lên SPEC_SCHEMA trong bộ nhớ. Thuần: trả dict mới, không ghi gì, gọi lại cho kết quả như cũ."""
+    if not isinstance(d, dict):
+        raise Fail("khai báo app: phải là object JSON")
+    v = d.get("schema", 1)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise Fail("khai báo app: schema không hợp lệ")
+    if v > SPEC_SCHEMA:
+        raise Fail("khai báo app dùng schema %d, vpsctl %s chỉ hiểu tới %d: cập nhật agent bằng install-remote.sh"
+                   % (v, VERSION, SPEC_SCHEMA))
+    u = dict(d)
+    u["runtime"] = spec_runtime(u)
+    u["schema"] = SPEC_SCHEMA
+    return u
+
+
+def load_spec(name, strict=True):
+    """Nơi DUY NHẤT đọc file khai báo app. strict: spec mới hơn vpsctl hiểu thì Fail.
+    tolerant (strict=False): spec mới hơn được trả nguyên dạng để màn danh sách vẫn hiện được."""
     if not RE_APP.match(name or ""):
         raise Fail("tên app không hợp lệ")
-    f = APPS_DIR + "/" + name + ".json"
-    if not os.path.isfile(f):
+    path = APPS_DIR + "/" + name + ".json"
+    if not os.path.isfile(path):
         raise Fail("không có app " + name)
-    return json.loads(read(f))
+    raw = read(path)
+    try:
+        d = json.loads(raw)
+    except ValueError as e:
+        raise Fail("khai báo app %s hỏng: %s" % (name, e))
+    if not isinstance(d, dict):
+        raise Fail("khai báo app %s hỏng: không phải object JSON" % name)
+    if not strict and isinstance(d.get("schema"), int) and d["schema"] > SPEC_SCHEMA:
+        return d
+    return spec_upgrade(d)
+
+
+def app_spec(name):
+    return load_spec(name, strict=True)
 
 
 def app_state(name):
@@ -3708,8 +3753,13 @@ def cmd_app_scan(args):
     return res
 
 
+def agent_caps():
+    """Khả năng agent báo cho dashboard (CORE-07): phiên bản, schema spec, loại app, driver."""
+    return {"version": VERSION, "schema": SPEC_SCHEMA, "types": ["static", "python"], "drivers": ["static", "python"]}
+
+
 def cmd_version(args):
-    return {"version": VERSION}
+    return agent_caps()
 
 
 def cmd_ping(args):
