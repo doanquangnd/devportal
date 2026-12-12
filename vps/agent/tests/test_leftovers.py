@@ -12,7 +12,9 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import types
 import unittest
+import unittest.mock
 
 from vpsctl_harness import load_vpsctl, spec_copy, write_spec
 
@@ -77,6 +79,27 @@ class LeftoverBase(unittest.TestCase):
                 code = e.code
         with open(log) as fh:
             return code, fh.read()
+
+
+def unit_file(m, name, wd=None, rd=None, user=None, group=None, note=""):
+    """Ghi UNIT_DIR/<name> (file thật). Trả đường dẫn."""
+    lines = ["[Unit]", "Description=Unit thử " + note, "# " + note, "[Service]", "ExecStart=/bin/true"]
+    if wd is not None:
+        lines.append("WorkingDirectory=" + wd)
+    if rd is not None:
+        lines.append("RootDirectory=" + rd)
+    if user:
+        lines.append("User=" + user)
+    if group:
+        lines.append("Group=" + group)
+    return put(os.path.join(m.UNIT_DIR, name), "\n".join(lines) + "\n")
+
+
+def vhost_file(path, *roots, extra=""):
+    body = "server {\n  listen 80;\n  server_name x.example.com;\n%s" % extra
+    for r in roots:
+        body += "  location / { root %s; }\n" % r if not r.startswith("alias ") else "  location /a/ { %s; }\n" % r
+    return put(path, body + "}\n")
 
 
 class Tracer(LeftoverBase):
@@ -147,6 +170,229 @@ class Tracer(LeftoverBase):
                 m.JOB_KINDS["leftover-trash"][0](list(bad))
         self.assertEqual(m.JOB_KINDS["leftover-trash"][0](["backup", "baktest"]), ["backup", "baktest"])
         self.assertTrue(m.JOB_KINDS["leftover-trash"][2], "việc nén lớn phải là việc nặng")
+
+
+class Rules(LeftoverBase):
+    """Luật phát hiện D-04: luật 1 tổng quát (unit, vhost), luật 2 (adopt-dir), luật 3 (backup), thuộc tính, hàng rào."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = os.path.join(self.home, "old", "app")
+        os.makedirs(os.path.join(self.old, "backend"))
+        self.m.PROTECTED_USERS = ("fakeprot",)   # không trùng chủ file của test, nên hàng rào chủ sở hữu không che lỗi
+
+    def adopt(self, frm=None, unit=None, vhost=None, finished=True, name="demo"):
+        state = {"active": "20260101-000000-abcdef0", "adopted": 1700000000} if finished else {"active": None}
+        write_spec(self.m, spec_copy(name=name, adopt={"from": frm or self.old, "unit": unit, "vhost": vhost}), state)
+
+    def ids(self):
+        return [(i["type"], i["id"], i["rule"], i["app"]) for i in self.items()]
+
+    # ---- luật 1: unit
+
+    def test_unit_orphan_listed_even_if_directory_does_not_exist(self):
+        wd = os.path.join(self.tmp, "gone", "app", "backend")   # không tồn tại
+        unit_file(self.m, "old-app.service", wd=wd)
+        its = self.items()
+        self.assertEqual([(i["type"], i["id"], i["rule"], i["app"], i["points_to"]) for i in its],
+                         [("unit", "old-app.service", "unit-orphan", None, [wd])])
+
+    def test_owning_app_exemption_lists_unit_inside_finished_adopt_from(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        self.adopt()
+        self.assertEqual(self.ids(), [("unit", "old-app.service", "unit-orphan", "demo"), ("dir", "demo", "adopt-dir", "demo")])
+
+    def test_unit_named_by_adopt_unit_is_reported_as_unit_adopted(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        self.adopt(unit="old-app.service")
+        self.assertEqual(self.ids(), [("unit", "old-app.service", "unit-adopted", "demo"), ("dir", "demo", "adopt-dir", "demo")])
+        self.assertEqual(len([i for i in self.items() if i["id"] == "old-app.service"]), 1, "một file một mục")
+
+    def test_unit_adopted_without_workingdirectory_is_still_listed(self):
+        unit_file(self.m, "old-app.service")
+        self.adopt(unit="old-app.service")
+        self.assertIn(("unit", "old-app.service", "unit-adopted", "demo"), self.ids())
+
+    def test_unfinished_adoption_keeps_everything_in_use(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        self.adopt(unit="old-app.service", finished=False)
+        self.assertEqual(self.ids(), [])
+
+    def test_overlaps_boundary(self):
+        m = self.m
+        a = m.APPS_ROOT + "/demo"
+        self.assertTrue(m._overlaps("/", a))
+        self.assertTrue(m._overlaps(a, "/"))
+        self.assertTrue(m._overlaps("/", "/"))
+        self.assertFalse(m._overlaps(m.APPS_ROOT + "/demo2", a))
+        self.assertTrue(m._overlaps(a + "/sub", a + "/"))
+        self.assertTrue(m._overlaps(a, a + "/sub"))
+
+    def test_unit_pointing_into_managed_app_or_its_ancestor_is_not_listed(self):
+        m = self.m
+        write_spec(m, spec_copy())
+        unit_file(m, "a.service", wd=m.APPS_ROOT + "/demo/releases/x")
+        unit_file(m, "b.service", wd="/")
+        unit_file(m, "c.service", rd="/")
+        unit_file(m, "d.service", wd=m.ACME_ROOT)
+        unit_file(m, "e.service", wd=os.path.join(self.old, "backend"))   # đối chứng: duy nhất đáng liệt kê
+        unit_file(m, "f.service", wd=os.path.join(self.old, "backend"))
+        put(os.path.join(m.UNIT_DIR, "f.service.d", "override.conf"), "[Service]\nWorkingDirectory=%s/demo\n" % m.APPS_ROOT)
+        self.assertEqual(self.ids(), [("unit", "e.service", "unit-orphan", None)])
+
+    def test_dropin_last_assignment_wins_in_both_directions(self):
+        m = self.m
+        unit_file(m, "g.service", wd=m.APPS_ROOT + "/demo")
+        put(os.path.join(m.UNIT_DIR, "g.service.d", "10.conf"), "[Service]\nWorkingDirectory=%s\n" % self.old)
+        write_spec(m, spec_copy())
+        self.assertEqual([i["id"] for i in self.items()], ["g.service"], "drop-in cuối cùng chỉ ra thư mục không ai dùng")
+
+    def test_undecidable_and_excluded_units_are_not_listed(self):
+        m = self.m
+        write_spec(m, spec_copy())
+        wd = os.path.join(self.old, "backend")
+        unit_file(m, "ctl.service", wd=wd)   # đối chứng
+        unit_file(m, "pct.service", wd="%h/app")
+        unit_file(m, "tilde.service", wd="~/app")
+        unit_file(m, "nodir.service")
+        unit_file(m, "prot.service", wd=wd, user="fakeprot")
+        unit_file(m, "protg.service", wd=wd, group="fakeprot")
+        unit_file(m, "vpsctl-collect.service", wd=wd)
+        unit_file(m, "app-demo@.service", wd=wd)
+        unit_file(m, "owned.service", wd=wd)
+        self.dpkg_owned.add(os.path.join(m.UNIT_DIR, "owned.service"))
+        real = unit_file(m, "target.service.real", wd=wd)
+        os.symlink(real, os.path.join(m.UNIT_DIR, "link.service"))
+        unit_file(m, "inprot.service", wd=os.path.join(self.home, "prot", "app"))
+        with unittest.mock.patch.object(m.pwd, "getpwnam", lambda u: types.SimpleNamespace(pw_dir=os.path.join(self.home, "prot"))):
+            self.assertEqual([i["id"] for i in self.items()], ["ctl.service"])
+
+    def test_adjacency_sibling_prefix_is_not_a_use_but_subdirectory_is(self):
+        m = self.m
+        write_spec(m, spec_copy())
+        unit_file(m, "sib.service", wd=m.APPS_ROOT + "/demo2")
+        unit_file(m, "sub.service", wd=m.APPS_ROOT + "/demo/sub")
+        self.assertEqual([i["id"] for i in self.items()], ["sib.service"])
+        self.adopt(frm=self.old, finished=False)
+        unit_file(m, "inside.service", wd=os.path.join(self.old, "sub"))
+        unit_file(m, "near.service", wd=self.old + "2")
+        self.assertEqual([i["id"] for i in self.items()], ["near.service", "sib.service"])
+
+    # ---- luật 1: vhost
+
+    def test_vhost_orphan_in_sites_available_and_conf_d(self):
+        m = self.m
+        vhost_file(os.path.join(m.NGX_AV, "old.conf"), os.path.join(self.old, "dist"))
+        vhost_file(os.path.join(m.NGX_CONFD, "legacy.conf"), os.path.join(self.old, "www"))
+        self.assertEqual(self.ids(), [("vhost", "legacy.conf", "vhost-orphan", None), ("vhost", "old.conf", "vhost-orphan", None)])
+
+    def test_vhost_not_listed_when_any_root_is_in_use_or_undecidable_or_agent_owned(self):
+        m = self.m
+        write_spec(m, spec_copy())
+        vhost_file(os.path.join(m.NGX_AV, "ctl.conf"), os.path.join(self.old, "dist"))   # đối chứng
+        vhost_file(os.path.join(m.NGX_AV, "mixed.conf"), m.APPS_ROOT + "/demo/current", os.path.join(self.old, "dist"))
+        vhost_file(os.path.join(m.NGX_AV, "var.conf"), "$document_root")
+        vhost_file(os.path.join(m.NGX_AV, "noroot.conf"))
+        vhost_file(os.path.join(m.NGX_AV, "vpsportal-demo.conf"), os.path.join(self.old, "dist"))
+        vhost_file(os.path.join(m.NGX_AV, "acme.conf"), m.ACME_ROOT)
+        vhost_file(os.path.join(m.NGX_AV, "owned.conf"), os.path.join(self.old, "dist"))
+        self.dpkg_owned.add(os.path.join(m.NGX_AV, "owned.conf"))
+        real = vhost_file(os.path.join(self.tmp, "elsewhere.conf"), os.path.join(self.old, "dist"))
+        os.symlink(real, os.path.join(m.NGX_EN, "ctl.conf"))   # sites-enabled là symlink: không phải file thật
+        self.assertEqual([i["id"] for i in self.items()], ["ctl.conf"])
+
+    def test_vhost_alias_directive_counts_like_root(self):
+        m = self.m
+        vhost_file(os.path.join(m.NGX_AV, "al.conf"), "alias " + os.path.join(self.old, "media") + "/")
+        its = self.items()
+        self.assertEqual([(i["id"], i["points_to"]) for i in its], [("al.conf", [os.path.join(self.old, "media")])])
+
+    def test_vhost_named_by_adopt_vhost_is_reported_as_vhost_adopted(self):
+        m = self.m
+        f = vhost_file(os.path.join(m.NGX_AV, "old.conf"), os.path.join(self.old, "dist"))
+        self.adopt(vhost=f)
+        self.assertIn(("vhost", "old.conf", "vhost-adopted", "demo"), self.ids())
+        self.assertEqual(len([i for i in self.items() if i["id"] == "old.conf"]), 1)
+
+    # ---- luật 2 và 3
+
+    def test_adopt_dir_listed_only_after_adoption_finished(self):
+        self.adopt()
+        self.assertEqual(self.ids(), [("dir", "demo", "adopt-dir", "demo")])
+        self.adopt(finished=False)
+        self.assertEqual(self.ids(), [])
+
+    def test_adopt_null_contributes_nothing_and_missing_dir_is_skipped(self):
+        write_spec(self.m, spec_copy(adopt=None), {"active": "x", "adopted": 1})
+        self.assertEqual(self.ids(), [])
+        self.adopt(frm=os.path.join(self.home, "nowhere"))
+        self.assertEqual(self.ids(), [])
+
+    def test_dir_owned_by_protected_user_or_inside_protected_home_is_never_listed(self):
+        m = self.m
+        self.adopt()
+        m.PROTECTED_USERS = (m._uid_name(os.getuid()),)
+        self.assertEqual(self.ids(), [])
+        m.PROTECTED_USERS = ("fakeprot",)
+        with unittest.mock.patch.object(m.pwd, "getpwnam", lambda u: types.SimpleNamespace(pw_dir=os.path.join(self.home, "old"))):
+            self.assertEqual(self.ids(), [])
+
+    def test_dir_outside_roots_or_inside_apps_root_or_a_home_directory_is_never_listed(self):
+        m = self.m
+        self.adopt(frm=m.APPS_ROOT + "/demo")
+        self.assertEqual(self.ids(), [])
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        self.adopt(frm=outside)
+        self.assertEqual(self.ids(), [])
+        self.adopt(frm=self.old)
+        fake_pw = types.SimpleNamespace(pw_dir=self.old, pw_name="oldie")
+        with unittest.mock.patch.object(m.pwd, "getpwall", lambda: [fake_pw]):
+            self.assertEqual(self.ids(), [])
+
+    # ---- toàn cục
+
+    def test_empty_everything_gives_empty_list_and_missing_bak_root_is_fine(self):
+        shutil.rmtree(self.m.BAK_ROOT)
+        res = self.m.main(["leftovers"])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["items"], [])
+
+    def test_empty_orphan_backup_dir_has_size_zero(self):
+        os.makedirs(os.path.join(self.m.BAK_ROOT, "baktest"))
+        its = self.items()
+        self.assertEqual([(i["id"], i["size"]) for i in its], [("baktest", 0)])
+        self.assertIn("0 tệp", its[0]["warn"])
+
+    def test_items_sorted_by_type_then_id_and_listing_is_repeatable(self):
+        m = self.m
+        os.makedirs(os.path.join(m.BAK_ROOT, "zeta"))
+        os.makedirs(os.path.join(m.BAK_ROOT, "alpha"))
+        unit_file(m, "z.service", wd=os.path.join(self.old, "x"))
+        unit_file(m, "a.service", wd=os.path.join(self.old, "y"))
+        vhost_file(os.path.join(m.NGX_AV, "m.conf"), os.path.join(self.old, "dist"))
+        self.adopt(finished=True)
+        first = self.items()
+        self.assertEqual([(i["type"], i["id"]) for i in first],
+                         [("unit", "a.service"), ("unit", "z.service"), ("vhost", "m.conf"), ("dir", "demo"), ("backup", "alpha"), ("backup", "zeta")])
+        self.assertEqual(first, self.items())
+
+    def test_fits_trash_depends_on_free_space_and_item_size(self):
+        m = self.m
+        put(os.path.join(m.BAK_ROOT, "baktest", "a.tar"), "x" * 1000)
+        m.trash_free = lambda: (200 << 20) + 500
+        self.assertFalse(self.items()[0]["fits_trash"])
+        m.trash_free = lambda: (200 << 20) + 10 ** 6
+        self.assertTrue(self.items()[0]["fits_trash"])
+
+    def test_items_never_carry_file_lines_only_directories(self):
+        m = self.m
+        unit_file(m, "old-app.service", wd=os.path.join(self.old, "backend"), note="MARKER-UNIT-LINE")
+        vhost_file(os.path.join(m.NGX_AV, "old.conf"), os.path.join(self.old, "dist"), extra="  # MARKER-VHOST-LINE\n")
+        text = json.dumps(self.m.main(["leftovers"]))
+        self.assertNotIn("MARKER-UNIT-LINE", text)
+        self.assertNotIn("MARKER-VHOST-LINE", text)
+        self.assertIn(os.path.join(self.old, "backend"), text)
 
 
 if __name__ == "__main__":
