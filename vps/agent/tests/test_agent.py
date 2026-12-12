@@ -946,5 +946,270 @@ def glob_jobs(d):
     return [f for f in os.listdir(d) if f.endswith(".json")] if os.path.isdir(d) else []
 
 
+# ---- CORE-03: giao dịch cấu hình nginx / php-fpm (ghi → kiểm tra → reload, lỗi thì trả lại và kiểm tra lại)
+
+class ConfigGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-cfg-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.m = load_vpsctl(self.tmp)
+        self.m.DRY = False
+        self.cfg = os.path.join(self.tmp, "cfg")
+        os.makedirs(self.cfg)
+        self.sh_calls = []
+
+        def fake_sh(argv, check=True, env=None, cwd=None):
+            self.sh_calls.append(list(argv))
+            return self.sh_rc(argv)
+
+        self.sh_rc = lambda argv: 0
+        self.m.sh = fake_sh
+        self.orig_run_path = self.m.RUN_PATH
+        self.addCleanup(setattr, self.m, "RUN_PATH", self.orig_run_path)
+        self.addCleanup(setattr, self.m, "run", self.m.run)
+        self.devnull = contextlib.redirect_stdout(io.StringIO())
+        self.devnull.__enter__()
+        self.addCleanup(self.devnull.__exit__, None, None, None)
+
+    def path(self, name):
+        return os.path.join(self.cfg, name)
+
+    def put(self, name, text):
+        with open(self.path(name), "w") as f:
+            f.write(text)
+        return self.path(name)
+
+    def systemctl_verbs(self):
+        return [c[1] for c in self.sh_calls if c[:1] == ["systemctl"]]
+
+    def failing_test(self, files, calls):
+        """Hàm kiểm tra giả: lỗi khi một file bất kỳ có chữ BROKEN."""
+        def test():
+            calls.append({p: _bytes(p) if os.path.exists(p) else None for p in files})
+            for p in files:
+                if os.path.exists(p) and b"BROKEN" in _bytes(p):
+                    raise self.m.Fail("lỗi giả: %s hỏng" % os.path.basename(p))
+        return test
+
+    # -- giao dịch với hàm kiểm tra giả
+
+    def test_failed_test_restores_original_bytes_and_retests(self):
+        f = self.put("a.conf", "good\n")
+        calls = []
+        txn = self.m.ConfigTxn(self.failing_test([f], calls), "nginx")
+        txn.write(f, "BROKEN\n")
+        with self.assertRaises(self.m.Fail) as cm:
+            txn.apply()
+        self.assertIn("lỗi giả", str(cm.exception))
+        self.assertEqual(_bytes(f), b"good\n")
+        self.assertEqual(len(calls), 2)               # test, rồi test lại cây đã khôi phục
+        self.assertEqual(calls[1][f], b"good\n")
+        self.assertEqual(self.systemctl_verbs(), [])  # chưa reload khi test lỗi
+
+    def test_restore_keeps_file_mode(self):
+        f = self.put("a.conf", "good\n")
+        os.chmod(f, 0o640)
+        txn = self.m.ConfigTxn(self.failing_test([f], []), "nginx")
+        txn.write(f, "BROKEN\n", 0o644)
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o640)
+
+    def test_new_file_is_removed_when_test_fails(self):
+        f = self.path("new.conf")
+        txn = self.m.ConfigTxn(self.failing_test([f], []), "nginx")
+        txn.write(f, "BROKEN\n")
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertFalse(os.path.lexists(f))
+        self.assertEqual(os.listdir(self.cfg), [])    # cũng không để lại file .vpsctl-tmp
+
+    def test_link_and_move_aside_are_undone(self):
+        vf = self.put("avail.conf", "BROKEN\n")
+        old = self.put("old.conf", "old vhost\n")
+        ln = self.path("enabled.conf")
+        dest = os.path.join(self.cfg, "bak", "old-av-old.conf")
+        txn = self.m.ConfigTxn(self.failing_test([vf], []), "nginx")
+        txn.link(ln, vf)
+        txn.move_aside(old, dest, "▸ gỡ vhost cũ")
+        self.assertTrue(os.path.islink(ln))
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(dest))
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertFalse(os.path.lexists(ln))
+        self.assertEqual(_bytes(old), b"old vhost\n")
+        self.assertFalse(os.path.exists(dest))
+
+    def test_reload_failure_rolls_back_and_reloads_again(self):
+        f = self.put("a.conf", "good\n")
+        self.sh_rc = lambda argv: 1 if len(self.sh_calls) == 1 else 0   # reload đầu tiên lỗi
+        calls = []
+        txn = self.m.ConfigTxn(self.failing_test([f], calls), "nginx")
+        txn.write(f, "new but valid\n")
+        with self.assertRaises(self.m.Fail) as cm:
+            txn.apply()
+        self.assertIn("reload nginx lỗi", str(cm.exception))
+        self.assertEqual(_bytes(f), b"good\n")
+        self.assertEqual(len(calls), 2)                                  # test trước reload + test sau khi trả lại
+        self.assertEqual([c[1:] for c in self.sh_calls], [["reload", "nginx"], ["reload", "nginx"]])
+
+    def test_two_writes_to_one_path_roll_back_to_pre_transaction_bytes(self):
+        f = self.put("a.conf", "original\n")
+        txn = self.m.ConfigTxn(self.failing_test([f], []), "nginx")
+        txn.write(f, "intermediate\n")
+        txn.write(f, "BROKEN\n")
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertEqual(_bytes(f), b"original\n")
+
+    def test_event_order_write_test_restore_reverse_test(self):
+        a, b = self.put("a.conf", "A\n"), self.put("b.conf", "B\n")
+        txn = self.m.ConfigTxn(self.failing_test([a, b], []), "nginx")
+        txn.write(a, "A2\n")
+        txn.write(b, "BROKEN\n")
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertEqual(txn.events, [("write", a), ("write", b), ("test",), ("restore", b), ("restore", a), ("test",)])
+
+    def test_successful_apply_tests_once_then_reloads_only(self):
+        f = self.put("a.conf", "good\n")
+        calls = []
+        txn = self.m.ConfigTxn(self.failing_test([f], calls), "php8.3-fpm")
+        txn.write(f, "better\n")
+        txn.apply()
+        self.assertEqual(_bytes(f), b"better\n")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sh_calls, [["systemctl", "reload", "php8.3-fpm"]])
+        self.assertEqual(txn.events, [("write", f), ("test",), ("reload",)])
+
+    def test_still_failing_after_restore_is_reported(self):
+        f = self.put("a.conf", "BROKEN-already\n")      # cây cũ cũng hỏng: không thể che giấu
+        txn = self.m.ConfigTxn(self.failing_test([f], []), "nginx")
+        txn.write(f, "BROKEN\n")
+        with self.assertRaises(self.m.Fail) as cm:
+            txn.apply()
+        self.assertIn("đã trả lại cấu hình cũ nhưng kiểm tra vẫn lỗi", str(cm.exception))
+        self.assertEqual(_bytes(f), b"BROKEN-already\n")
+
+    def test_every_recorded_systemctl_call_is_reload(self):
+        f = self.put("a.conf", "good\n")
+        self.sh_rc = lambda argv: 1 if len(self.sh_calls) == 1 else 0   # đường reload lỗi → rollback → reload lại
+        txn = self.m.ConfigTxn(self.failing_test([f], []), "nginx")
+        txn.write(f, "ok\n")
+        with self.assertRaises(self.m.Fail):
+            txn.apply()
+        self.assertTrue(self.sh_calls)
+        self.assertEqual({c[1] for c in self.sh_calls}, {"reload"})
+        self.assertEqual({c[0] for c in self.sh_calls}, {"systemctl"})
+
+    # -- hàm kiểm tra thật (nginx_test, php_fpm_test) chạy lệnh giả đặt đầu RUN_PATH
+
+    def fake_tool(self, name, fail_code, line):
+        """Lệnh giả: ghi một dòng mỗi lần gọi; thoát fail_code khi file nào trong thư mục cấu hình có chữ BROKEN."""
+        fakebin = os.path.join(self.tmp, "fakebin")
+        os.makedirs(fakebin, exist_ok=True)
+        log = os.path.join(self.tmp, name + ".calls")
+        script = ("#!/bin/sh\n"
+                  "echo \"$0 $*\" >> '%s'\n"
+                  "if grep -rq BROKEN '%s'; then echo '%s'; exit %d; fi\n"
+                  "exit 0\n") % (log, self.cfg, line, fail_code)
+        p = os.path.join(fakebin, name)
+        with open(p, "w") as f:
+            f.write(script)
+        os.chmod(p, 0o755)
+        self.m.run = self.m._real_run
+        self.m.RUN_PATH = fakebin + ":" + self.orig_run_path
+        return log
+
+    def calls_of(self, log):
+        return _bytes(log).decode().splitlines() if os.path.exists(log) else []
+
+    def test_real_nginx_test_restores_with_failing_fake_binary(self):
+        log = self.fake_tool("nginx", 1, "nginx: [emerg] unexpected end of file")
+        f = self.put("vhost.conf", "server { good }\n")
+        txn = self.m.ConfigTxn(self.m.nginx_test, "nginx")
+        txn.write(f, "server { BROKEN\n")
+        with self.assertRaises(self.m.Fail) as cm:
+            txn.apply()
+        self.assertIn("[emerg]", str(cm.exception))
+        self.assertEqual(_bytes(f), b"server { good }\n")
+        self.assertEqual(len(self.calls_of(log)), 2)     # test, test lại
+        self.assertNotIn("restart", self.systemctl_verbs())
+        self.assertEqual(self.systemctl_verbs(), [])
+
+    def test_real_nginx_test_good_write_tests_once_and_reloads(self):
+        log = self.fake_tool("nginx", 1, "nginx: [emerg] x")
+        f = self.put("vhost.conf", "old\n")
+        txn = self.m.ConfigTxn(self.m.nginx_test, "nginx")
+        txn.write(f, "server { new }\n")
+        txn.apply()
+        self.assertEqual(len(self.calls_of(log)), 1)
+        self.assertEqual(self.sh_calls, [["systemctl", "reload", "nginx"]])
+
+    def test_real_php_fpm_test_restores_with_failing_fake_binary(self):
+        log = self.fake_tool("php-fpm8.3", 78, "ERROR: [pool www] unknown directive")
+        f = self.put("zz.conf", "[www]\npm = dynamic\n")
+        txn = self.m.ConfigTxn(self.m.php_fpm_test("8.3"), "php8.3-fpm")
+        txn.write(f, "[www]\nBROKEN\n")
+        with self.assertRaises(self.m.Fail) as cm:
+            txn.apply()
+        self.assertIn("unknown directive", str(cm.exception))
+        self.assertEqual(_bytes(f), b"[www]\npm = dynamic\n")
+        self.assertEqual(len(self.calls_of(log)), 2)
+        self.assertEqual(self.systemctl_verbs(), [])
+
+    def test_php_tune_installs_nothing_broken(self):
+        """job_php_tune: pool lỗi không ở lại; file mới bị gỡ; file cũ về nguyên bytes; chỉ reload."""
+        etc, sbin = os.path.join(self.tmp, "etc-php"), os.path.join(self.tmp, "sbin")
+        os.makedirs(sbin)
+        self.m.PHP_ETC, self.m.PHP_SBIN = etc, sbin
+        log = self.fake_tool("php-fpm8.3", 78, "ERROR: pool bad")
+        flag = os.path.join(self.tmp, "fail.flag")
+        # tool giả riêng: lỗi khi file cờ tồn tại
+        fakebin = os.path.join(self.tmp, "fakebin")
+        with open(os.path.join(fakebin, "php-fpm8.3"), "w") as f:
+            f.write("#!/bin/sh\necho call >> '%s'\nif [ -e '%s' ]; then echo 'ERROR: pool bad'; exit 78; fi\nexit 0\n" % (log, flag))
+        open(os.path.join(sbin, "php-fpm8.3"), "w").close()   # có "php-fpm8.3" thì tune mới kiểm tra
+        pool = etc + "/8.3/fpm/pool.d/zz-vpsportal.conf"
+        os.makedirs(os.path.dirname(pool))
+        with open(pool, "w") as f:
+            f.write("; cũ\n")
+        open(flag, "w").close()
+        with self.assertRaises(self.m.Fail) as cm:
+            self.m.job_php_tune("8.3")
+        self.assertIn("pool bad", str(cm.exception))
+        self.assertEqual(_bytes(pool), "; cũ\n".encode())
+        self.assertFalse(os.path.exists(etc + "/8.3/fpm/conf.d/99-vpsportal.ini"))   # file mới bị gỡ
+        self.assertEqual(len(self.calls_of(log)), 2)
+        self.assertEqual(self.systemctl_verbs(), [])
+        os.unlink(flag)
+        self.m.job_php_tune("8.3")
+        self.assertIn(b"pm = ondemand", _bytes(pool))
+        self.assertEqual(self.sh_calls, [["systemctl", "reload", "php8.3-fpm"]])
+
+    def test_php_tune_without_php_fpm_installed_writes_without_test_or_reload(self):
+        etc = os.path.join(self.tmp, "etc-php")
+        self.m.PHP_ETC, self.m.PHP_SBIN = etc, os.path.join(self.tmp, "no-sbin")
+        self.m.job_php_tune("8.2")
+        self.assertTrue(os.path.isfile(etc + "/8.2/fpm/pool.d/zz-vpsportal.conf"))
+        self.assertEqual(self.sh_calls, [])
+
+    # -- khóa cấu hình
+
+    def test_config_lock_times_out_while_another_holder_has_it(self):
+        held = self.m._lock_open("config")
+        import fcntl
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(held.close)
+        with self.assertRaises(self.m.Fail) as cm:
+            with self.m.config_lock(timeout=0.5):
+                self.fail("không được vào khi khóa đang bị giữ")
+        self.assertIn("hết giờ chờ", str(cm.exception))
+        held.close()
+        with self.m.config_lock(timeout=2):
+            pass
+
+
 if __name__ == "__main__":
     unittest.main()

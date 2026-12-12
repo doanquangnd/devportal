@@ -91,6 +91,7 @@ def load_vpsctl(tmp):
         m.run_calls.append(list(argv))
         return 0, ""
 
+    m._real_run = m.run   # run gốc của vpsctl: test có thể bọc run rồi gọi lại bản thật
     m.run = fake_run
     return m
 

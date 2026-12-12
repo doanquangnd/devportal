@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -38,8 +39,11 @@ class Fail(Exception):
     pass
 
 
+RUN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"   # PATH run() đưa cho mọi lệnh (test chèn thư mục lệnh giả lên đầu)
+
+
 def run(argv, timeout=20, check=False, merge=False):
-    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+    env = {"PATH": RUN_PATH, "LC_ALL": "C.UTF-8"}
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
                            text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
@@ -949,6 +953,38 @@ def lock_precheck(kind, params):
         try_lock(n).close()
 
 
+# ---- khóa cấu hình (CORE-03): một flock toàn cục cho mọi thay đổi cấu hình nginx / php-fpm sinh ra
+#
+# Khóa trong cùng: lấy SAU heavy/app (đã giữ trong cmd__run), giữ từ lúc ghi file đầu tiên tới sau reload và
+# lần đo site sau reload, và KHÔNG BAO GIỜ lồng (flock không reentrant). cmd_svc nginx dùng chung khóa này để
+# `nginx -t` + reload của người dùng không chen vào giữa một giao dịch đang ghi dở.
+CONFIG_LOCK_WAIT = 120
+SVC_LOCK_WAIT = 60
+
+
+@contextlib.contextmanager
+def config_lock(timeout=120):
+    if DRY:   # chỉ in lệnh: không ghi gì nên không cần khóa (và DRY không được đòi quyền ghi STATE_DIR)
+        yield
+        return
+    f = _lock_open("config")
+    try:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES):
+                    raise
+                if time.monotonic() >= end:
+                    raise Fail("đang có thao tác khác sửa cấu hình nginx/php-fpm: hết giờ chờ")
+                time.sleep(0.2)
+        yield
+    finally:
+        f.close()   # đóng file = nhả flock
+
+
 # ---- dấu deploy theo app: phủ CẢ chuỗi deploy của dashboard (CORE-05, chủ dự án quyết định 2026-12-12)
 #
 # Khóa flock chỉ phủ từng job; chuỗi dashboard = prepare → build ở máy local → app-upload → activate nên giữa
@@ -1200,6 +1236,118 @@ def write_file(path, content, mode=0o644):
     os.replace(tmp, path)
 
 
+def php_fpm_test(v):
+    """Hàm kiểm tra cấu hình cho ConfigTxn: `php-fpm<v> -t` (mã 78 khi pool sai), Fail kèm đuôi đầu ra."""
+    def test():
+        code, out = run(["php-fpm" + v, "-t"], timeout=30, merge=True)
+        if code != 0:
+            raise Fail("php-fpm%s -t báo lỗi (mã %d):\n%s" % (v, code, out.strip()[-1500:]))
+    return test
+
+
+class ConfigTxn:
+    """Giao dịch ghi cấu hình nginx / php-fpm sinh ra (CORE-03): ghi → kiểm tra → reload; lỗi thì trả lại như cũ.
+
+    Gọi bên trong `with config_lock():`. Mỗi bước ghi lại trạng thái TRƯỚC khi nó chạy, nên rollback() hoàn tác
+    theo thứ tự ngược và hai lần ghi cùng một file vẫn về đúng bytes ban đầu. Sau khi trả lại, rollback() kiểm tra
+    lại cây cấu hình đã khôi phục. Lớp này chỉ gọi `systemctl reload`, không bao giờ restart (site đang chạy giữ kết nối).
+    `events` ghi thứ tự thao tác để test kiểm chứng."""
+
+    def __init__(self, test, reload_unit):
+        self.test = test
+        self.reload_unit = reload_unit
+        self.steps = []    # (loại, đường dẫn, trạng thái trước): write/link/move
+        self.events = []
+
+    @staticmethod
+    def _snapshot(path):
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                return (f.read(), stat.S_IMODE(st.st_mode))
+        except OSError:
+            return None
+
+    def write(self, path, text, mode=0o644):
+        prev = None if DRY else self._snapshot(path)
+        write_file(path, text, mode)   # ghi tạm <path>.vpsctl-tmp rồi os.replace: nginx/php-fpm không bao giờ đọc file dở
+        self.events.append(("write", path))
+        if not DRY:
+            self.steps.append(("write", path, prev))
+
+    def link(self, path, target):
+        if os.path.lexists(path):
+            return
+        say("▸ ln -s %s %s" % (target, path))
+        self.events.append(("link", path))
+        if not DRY:
+            os.symlink(target, path)
+            self.steps.append(("link", path, None))
+
+    def move_aside(self, path, dest, msg):
+        say(msg)
+        self.events.append(("move", path))
+        if not DRY:
+            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            shutil.move(path, dest)
+            self.steps.append(("move", path, dest))
+
+    def _restore(self, kind, path, prev):
+        self.events.append(("restore", path))
+        if kind == "write":
+            if prev is None:
+                if os.path.lexists(path):
+                    os.unlink(path)
+                return
+            data, mode = prev
+            tmp = path + ".vpsctl-tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+        elif kind == "link":
+            if os.path.lexists(path):
+                os.unlink(path)
+        elif kind == "move" and os.path.lexists(prev):
+            if os.path.lexists(path):
+                os.unlink(path)
+            shutil.move(prev, path)
+
+    def _test(self):
+        self.events.append(("test",))
+        self.test()
+
+    def rollback(self, why=None):
+        """Trả mọi file đã đụng về như trước giao dịch (ngược thứ tự), rồi kiểm tra lại cây đã khôi phục."""
+        if why:
+            say("✘ %s → trả lại %s như cũ" % (why, self.reload_unit))
+        if DRY:
+            return
+        steps, self.steps = self.steps, []
+        for kind, path, prev in reversed(steps):
+            self._restore(kind, path, prev)
+        try:
+            self._test()
+        except Fail as e:
+            raise Fail("đã trả lại cấu hình cũ nhưng kiểm tra vẫn lỗi:\n%s" % e)
+
+    def apply(self):
+        """Kiểm tra rồi reload. Test lỗi hoặc reload lỗi → rollback, kiểm tra lại, báo lỗi."""
+        if not DRY:
+            try:
+                self._test()
+            except Fail as e:
+                say(str(e))
+                self.rollback("kiểm tra cấu hình lỗi")
+                raise
+        self.events.append(("reload",))
+        if sh(["systemctl", "reload", self.reload_unit], check=False) != 0:
+            self.rollback("reload %s lỗi" % self.reload_unit)
+            self.events.append(("reload",))
+            sh(["systemctl", "reload", self.reload_unit], check=False)
+            raise Fail("reload %s lỗi: đã trả lại cấu hình cũ" % self.reload_unit)
+
+
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l"}   # needrestart: chỉ liệt kê, không tự restart dịch vụ
 
 
@@ -1256,17 +1404,24 @@ def job_php_ext(v, *exts):
     sh(["systemctl", "reload", "php%s-fpm" % v], check=False)
 
 
+PHP_ETC = "/etc/php"
+PHP_SBIN = "/usr/sbin"
+
+
 def job_php_tune(v):
     say("▶ Pool www của PHP %s: pm=ondemand (không giữ worker khi rảnh)" % v)
-    write_file("/etc/php/%s/fpm/pool.d/zz-vpsportal.conf" % v,
-               "; VPS Portal: tiết kiệm RAM (máy 2GB). Ghi đè pool [www] trong www.conf.\n"
-               "[www]\npm = ondemand\npm.max_children = 6\npm.process_idle_timeout = 30s\npm.max_requests = 500\n")
-    write_file("/etc/php/%s/fpm/conf.d/99-vpsportal.ini" % v,
-               "; VPS Portal\nopcache.memory_consumption=64\nopcache.interned_strings_buffer=8\n"
-               "opcache.max_accelerated_files=10000\nmemory_limit=256M\nupload_max_filesize=64M\npost_max_size=64M\n")
-    if os.path.exists("/usr/sbin/php-fpm" + v):
-        sh(["php-fpm" + v, "-t"])
-        sh(["systemctl", "reload", "php%s-fpm" % v], check=False)
+    with config_lock():
+        txn = ConfigTxn(php_fpm_test(v), "php%s-fpm" % v)
+        txn.write(PHP_ETC + "/%s/fpm/pool.d/zz-vpsportal.conf" % v,
+                  "; VPS Portal: tiết kiệm RAM (máy 2GB). Ghi đè pool [www] trong www.conf.\n"
+                  "[www]\npm = ondemand\npm.max_children = 6\npm.process_idle_timeout = 30s\npm.max_requests = 500\n")
+        txn.write(PHP_ETC + "/%s/fpm/conf.d/99-vpsportal.ini" % v,
+                  "; VPS Portal\nopcache.memory_consumption=64\nopcache.interned_strings_buffer=8\n"
+                  "opcache.max_accelerated_files=10000\nmemory_limit=256M\nupload_max_filesize=64M\npost_max_size=64M\n")
+        if os.path.exists(PHP_SBIN + "/php-fpm" + v):
+            txn.apply()
+        else:
+            say("ℹ PHP-FPM %s chưa cài: đã ghi file, chưa kiểm tra/reload" % v)
 
 
 def job_redis_install():
