@@ -1334,6 +1334,158 @@ class ConfigGuard(unittest.TestCase):
             self.m.job_app_ssl("demo")
         self.assertFalse(os.path.lexists(self.vf))
 
+    # -- job_monitor_install, job_app_delete, cmd_svc
+
+    def two_active_apps(self):
+        m = self.m
+        self.vhosts = {}
+        for n, port in (("demo", 8100), ("demo2", 8110)):
+            write_spec(m, spec_copy(name=n, user="app-" + n, domain=n + ".example.com", ports=[port, port + 1]),
+                       {"active": "20260101-000000-aaaaaaa", "port": port, "previous": None, "history": []})
+            vf = os.path.join(m.NGX_AV, "vpsportal-%s.conf" % n)
+            with open(vf, "w") as f:
+                f.write("# vhost cũ của %s\n" % n)
+            self.vhosts[n] = vf
+        with open(m.NGX_LOGFMT, "w") as f:
+            f.write("# logformat cũ\n")
+
+    def systemd_to_tmp(self):
+        real_write = self.m.write_file
+
+        def write_file(path, content, mode=0o644):
+            if path.startswith("/etc/systemd/"):
+                path = os.path.join(self.tmp, "systemd", os.path.basename(path))
+            return real_write(path, content, mode)
+
+        self.m.write_file = write_file
+
+    def test_monitor_install_failure_restores_logformat_and_every_rewritten_vhost(self):
+        self.two_active_apps()
+        self.systemd_to_tmp()
+        olds = {n: _bytes(f) for n, f in self.vhosts.items()}
+        old_fmt = _bytes(self.m.NGX_LOGFMT)
+        calls = []
+
+        def test():
+            calls.append(1)
+            if any(_bytes(f) != olds[n] for n, f in self.vhosts.items()):
+                raise self.m.Fail("nginx -t lỗi giả")
+
+        self.m.nginx_test = test
+        with self.assertRaises(self.m.Fail):
+            self.m.job_monitor_install()
+        self.assertEqual({n: _bytes(f) for n, f in self.vhosts.items()}, olds)
+        self.assertEqual(_bytes(self.m.NGX_LOGFMT), old_fmt)
+        self.assertEqual(len(calls), 2)                           # một lần test cho cả lô, một lần test lại
+        self.assertNotIn(["systemctl", "reload", "nginx"], self.sh_calls)
+        self.assertNotIn(["systemctl", "enable", "--now", "vpsctl-collect.timer"], self.sh_calls)
+
+    def test_monitor_install_success_tests_once_and_reloads_once(self):
+        self.two_active_apps()
+        self.systemd_to_tmp()
+        calls = []
+        self.m.nginx_test = lambda: calls.append(1)
+        self.m.job_monitor_install()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sh_calls.count(["systemctl", "reload", "nginx"]), 1)
+        self.assertNotIn("# vhost cũ", _bytes(self.vhosts["demo"]).decode())
+        self.assertIn(["systemctl", "enable", "--now", "vpsctl-collect.timer"], self.sh_calls)
+
+    def delete_setup(self):
+        m = self.m
+        write_spec(m, spec_copy(), {"active": "20260101-000000-aaaaaaa", "port": 8100, "previous": None, "history": []})
+        self.vf = os.path.join(m.NGX_AV, "vpsportal-demo.conf")
+        self.ve = os.path.join(m.NGX_EN, "vpsportal-demo.conf")
+        with open(self.vf, "w") as f:
+            f.write("# vhost demo\n")
+        os.symlink(self.vf, self.ve)
+        os.makedirs(m.app_dir("demo", "releases", "r1"))
+        self.spec_file = os.path.join(m.APPS_DIR, "demo.json")
+
+    def test_delete_failing_nginx_test_moves_vhost_back_and_aborts_before_destructive_steps(self):
+        self.delete_setup()
+        calls = []
+
+        def test():
+            calls.append(1)
+            if not os.path.exists(self.vf):
+                raise self.m.Fail("nginx -t lỗi giả sau khi gỡ vhost")
+
+        self.m.nginx_test = test
+        with self.assertRaises(self.m.Fail):
+            self.m.job_app_delete("demo", "keep-db")
+        self.assertEqual(_bytes(self.vf), b"# vhost demo\n")
+        self.assertTrue(os.path.islink(self.ve) and os.readlink(self.ve) == self.vf)
+        self.assertTrue(os.path.isdir(self.m.app_dir("demo", "releases", "r1")))
+        self.assertTrue(os.path.isfile(self.spec_file))
+        self.assertFalse([c for c in self.sh_calls if c[0] == "userdel"])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(["systemctl", "reload", "nginx"], self.sh_calls)
+
+    def test_delete_success_moves_vhost_into_backup_then_removes_app(self):
+        self.delete_setup()
+        self.m.nginx_test = lambda: None
+        self.m.job_app_delete("demo", "keep-db")
+        self.assertFalse(os.path.lexists(self.vf) or os.path.lexists(self.ve))
+        bak = [d for d in os.listdir(self.m.BACKUP_DIR) if d.startswith("app-demo-deleted-")]
+        self.assertEqual(len(bak), 1)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.m.BACKUP_DIR, bak[0]))),
+                         ["av-vpsportal-demo.conf", "en-vpsportal-demo.conf"])   # hai tên khác nhau: link và file không đè nhau
+        self.assertIn(["systemctl", "reload", "nginx"], self.sh_calls)
+        self.assertFalse(os.path.exists(self.spec_file))
+
+    def svc_setup(self):
+        self.m.svc_check = lambda unit: "nginx.service"
+        self.run_log = []
+
+        def run(argv, timeout=20, check=False, merge=False):
+            self.run_log.append((list(argv), self.lock_state()))
+            return 0, ""
+
+        self.m.run = run
+
+    def lock_state(self):
+        import fcntl
+        held = self.m._lock_open("config")
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "free"
+        except OSError:
+            return "held"
+        finally:
+            held.close()
+
+    def test_svc_nginx_runs_test_and_systemctl_while_holding_config_lock(self):
+        self.svc_setup()
+        self.m.nginx_test = lambda: self.run_log.append((["nginx", "-t"], self.lock_state()))
+        self.m.cmd_svc(["start", "nginx.service"])
+        by_cmd = {a[0] + " " + (a[1] if len(a) > 1 else ""): st for a, st in self.run_log}
+        self.assertEqual(by_cmd["nginx -t"], "held")
+        self.assertEqual(by_cmd["systemctl start"], "held")
+        self.assertEqual(self.lock_state(), "free")             # nhả khi xong
+
+    def test_svc_nginx_waits_for_config_lock_then_times_out(self):
+        import fcntl
+        self.svc_setup()
+        self.m.SVC_LOCK_WAIT = 0.4
+        held = self.m._lock_open("config")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(held.close)
+        with self.assertRaises(self.m.Fail) as cm:
+            self.m.cmd_svc(["reload", "nginx.service"])
+        self.assertIn("hết giờ chờ", str(cm.exception))
+        self.assertEqual([a for a, _ in self.run_log if a[0] == "systemctl" and a[1] in ("start", "restart", "reload")], [])
+
+    def test_svc_other_units_do_not_take_the_config_lock(self):
+        import fcntl
+        self.svc_setup()
+        self.m.svc_check = lambda unit: "cron.service"
+        held = self.m._lock_open("config")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(held.close)
+        self.m.cmd_svc(["restart", "cron.service"])
+        self.assertIn(["systemctl", "restart", "cron.service"], [a for a, _ in self.run_log])
+
     # -- khóa cấu hình
 
     def test_config_lock_times_out_while_another_holder_has_it(self):
