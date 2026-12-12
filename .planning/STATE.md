@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-02-PLAN.md
-last_updated: "2026-12-12T13:08:14.330Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-12-12T13:14:18.628Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: 033bfb7bce777a2f49335090e982c31612392478
+state_head: 559b4c710ca5c2a46d5d2322cbd8e9460dfdcdb4
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 2
+  completed_plans: 3
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 3 of 13
+Plan: 4 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -58,6 +58,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P01 | 8min | 2 tasks | 18 files |
 | Phase 01 P02 | 40 min | 3 tasks | 9 files |
+| Phase 01 P03 | 5 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -74,6 +75,8 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-01: golden fixtures normalize release ids and tmp root in render fixtures too; dry-* only via UPDATE_GOLDEN=1, render-* only via UPDATE_RENDER_GOLDEN=1 (pinned by render.sha256)
 - [Phase 01]: 01-02: visibleTypes giữ nguyên mọi loại khi chưa có status; agent cũ lùi về static + python, chỉ cảnh báo không chặn
 - [Phase 01]: 01-02: chụp server một lần lúc bấm (const srv = ctx.cur() trước await đầu tiên) cho mọi thao tác theo server; refresh chỉ khi srv === ctx.cur()
+- [Phase 01]: [01-03] SPEC_SCHEMA = 2 chỉ mang schema + runtime; load_spec là nơi duy nhất đọc spec (strict cho đường ghi, tolerant cho danh sách)
+- [Phase 01]: [01-03] app-save từ chối ghi đè spec trên đĩa có schema mới hơn; spec_save ghi nguyên tử và giữ .v1.bak một lần; 01-12 phải dùng spec_save và truyền old vào app_validate
 
 ### Pending Todos
 
@@ -107,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T13:08:14.290Z
-Stopped at: Completed 01-02-PLAN.md
+Last session: 2026-12-12T13:14:18.583Z
+Stopped at: Completed 01-03-PLAN.md
 Resume file: None

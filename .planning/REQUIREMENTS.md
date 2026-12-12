@@ -37,7 +37,7 @@
 ### Foundation (CORE)
 
 - [x] **CORE-01**: Existing apps (static + Python) deploy, activate and roll back exactly as before after the agent refactor (golden tests for rendered vhost/unit and DRYRUN activate/prepare logs pass, live mailchecker unchanged)
-- [ ] **CORE-02**: Agent reads every app spec through one loader that upgrades old specs in memory and refuses to save a spec newer than it understands
+- [x] **CORE-02**: Agent reads every app spec through one loader that upgrades old specs in memory and refuses to save a spec newer than it understands
 - [ ] **CORE-03**: A broken nginx or php-fpm config is never left installed: every config write is tested (`nginx -t` / `php-fpm -t`), restored on failure, and applied with reload (never restart)
 - [ ] **CORE-04**: Commands that run repo code (composer, artisan, npm, wp-cli, app hooks) run as the app's own Linux user with a memory cap, never as root
 - [ ] **CORE-05**: Only one heavy job and one deploy per app run at a time; a second request shows "another operation is running"
@@ -152,7 +152,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CLEAN-02 | Phase 1 | Pending |
 | CLEAN-03 | Phase 1 | Pending |
 | CORE-01 | Phase 1 | Complete |
-| CORE-02 | Phase 1 | Pending |
+| CORE-02 | Phase 1 | Complete |
 | CORE-03 | Phase 1 | Pending |
 | CORE-04 | Phase 1 | Pending |
 | CORE-05 | Phase 1 | Pending |
