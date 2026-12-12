@@ -41,7 +41,7 @@ Decimal phases appear between their surrounding integers in numeric order. Phase
   3. A deliberately broken nginx or php-fpm config is caught by `nginx -t` / `php-fpm -t`, the previous file is restored, and services are reloaded, never restarted. Commands that run repo code run as the app's own user with a memory cap, never as root
   4. Starting a second deploy of the same app, or a second heavy job, shows "another operation is running". An activation with too little free memory or disk is refused with a clear message, and the old release keeps serving
   5. The dashboard shows each server's agent version and supported app types, and hides types that agent does not support. A multi-step deploy started on one server sends every step to that server, even if the owner switches servers mid-deploy
-**Plans**: 6/13 plans executed
+**Plans**: 7/13 plans executed
 
 Plans:
 **Wave 1**
@@ -61,7 +61,7 @@ Plans:
 - [x] 01-06-PLAN.md — `run_capped` chạy mã repo bằng user app có MemoryMax; git không chạy bằng root trên repo do app kiểm soát (repo.git cứng hoá, fallback adopt qua bundle) (CORE-04)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 01-07-PLAN.md — Agent: phát hiện đồ còn sót theo quy tắc chung D-04 + rule gán app, guard không gắn cờ, chặn khi đang dùng, thùng rác cho backup (CLEAN-01, CLEAN-02)
+- [x] 01-07-PLAN.md — Agent: phát hiện đồ còn sót theo quy tắc chung D-04 + rule gán app, guard không gắn cờ, chặn khi đang dùng, thùng rác cho backup (CLEAN-01, CLEAN-02)
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 01-12-PLAN.md — Agent: gỡ unit/thư mục/vhost vào thùng rác (vhost qua ConfigTxn), khôi phục, "Xoá ngay" chỉ khi thùng rác hết chỗ + agent kiểm lại tên gõ, tự xoá sau 7 ngày (CLEAN-01, CLEAN-02)
@@ -202,7 +202,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Cleanup and agent foundation | 6/13 | In Progress | - |
+| 1. Cleanup and agent foundation | 7/13 | In Progress | - |
 | 2. Deploy history and env editing | 0/TBD | Not started | - |
 | 3. Create-app wizard | 0/TBD | Not started | - |
 | 4. Node API and workers | 0/TBD | Not started | - |

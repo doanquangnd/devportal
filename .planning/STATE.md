@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-06-PLAN.md
-last_updated: "2026-12-12T13:54:19.196Z"
+stopped_at: Completed 01-07-PLAN.md
+last_updated: "2026-12-12T14:09:50.916Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: 7b2857243a4aea865660f59301019608274b017c
+state_head: b63780daf10c8418e10553b6b5c5705c0e68ea71
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 6
+  completed_plans: 7
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 7 of 13
+Plan: 8 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -62,6 +62,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P04 | 15 min | 3 tasks | 7 files |
 | Phase 01 P05 | 25 min | 3 tasks | 3 files |
 | Phase 01 P06 | 12 min | 3 tasks | 7 files |
+| Phase 01 P07 | 11 min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -86,6 +87,9 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-06: run_capped passes MemoryMax=600M and MemorySwapMax=0 verbatim to systemd-run (no --quiet) so oom-kill lands in the job log
 - [Phase 01]: 01-06: repo_git refuses (names the offending path) instead of chowning repo.git; root git only in an agent-owned repo.git with GIT prefix (hooks and fsmonitor off)
 - [Phase 01]: 01-06: adopt.from fallback reads only a bundle built by the old directory owner under run_capped; protected users (bibabibo) are never scanned or fetched
+- [Phase 01]: 01-07: leftover_guard là hàng rào cuối (realpath, symlink, mount, allowlist theo loại, APPS_ROOT, home, PROTECTED_USERS, dpkg -S); job dùng leftover_detect(keep_guarded=True) để báo đủ lý do
+- [Phase 01]: 01-07: adopt.unit/adopt.vhost của adoption CHƯA xong không bao giờ bị liệt kê; của app đã xong không tính là dùng (miễn trừ app chủ sở hữu, Pitfall 10)
+- [Phase 01]: 01-07: thư mục rỗng cỡ 0 (du -sb tính cả thư mục); chuỗi nhắc tới đường dẫn trong chú thích nginx/unit vẫn chặn (an toàn hơn)
 
 ### Pending Todos
 
@@ -119,6 +123,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T13:54:19.154Z
-Stopped at: Completed 01-06-PLAN.md
+Last session: 2026-12-12T14:09:50.873Z
+Stopped at: Completed 01-07-PLAN.md
 Resume file: None
