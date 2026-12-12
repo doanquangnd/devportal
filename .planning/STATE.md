@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Cleanup and agent foundation
 status: executing
-stopped_at: Completed 01-04-PLAN.md
-last_updated: "2026-12-12T13:34:29.275Z"
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2026-12-12T13:46:14.010Z"
 last_activity: 2026-12-12
 last_activity_desc: Phase 01 execution started
-state_head: 38b1cdb6b7b4701c014eb29f09101c5eb88b1402
+state_head: 02b05044354e7fa8f5a713780c311d9afea4a042
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 13
-  completed_plans: 4
+  completed_plans: 5
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01 (Cleanup and agent foundation) — EXECUTING
-Plan: 5 of 13
+Plan: 6 of 13
 Status: Ready to execute
 Last activity: 2026-12-12 — Phase 01 execution started
 
@@ -60,6 +60,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P02 | 40 min | 3 tasks | 9 files |
 | Phase 01 P03 | 5 min | 2 tasks | 2 files |
 | Phase 01 P04 | 15 min | 3 tasks | 7 files |
+| Phase 01 P05 | 25 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -80,6 +81,7 @@ Recent decisions affecting current work:
 - [Phase 01]: [01-03] app-save từ chối ghi đè spec trên đĩa có schema mới hơn; spec_save ghi nguyên tử và giữ .v1.bak một lần; 01-12 phải dùng spec_save và truyền old vào app_validate
 - [Phase 01]: [01-04] CORE-05 phủ cả chuỗi deploy trong Phase 1 bằng dấu deploy theo app (file locks/deploy-<app>.json, token @dc.<hex16>, TTL 2400s); deploy-hold chạy đầu mọi chuỗi dashboard, deploy-release khi chuỗi dừng giữa chừng
 - [Phase 01]: [01-04] cmd__run nhả flock và làm mới/nhả dấu trước khi ghi .exit; khóa app/heavy chỉ lấy trong cmd__run (không reentrant), heavy trước app
+- [Phase 01]: 01-05: config_lock là no-op khi DRY; ConfigTxn ghi trạng thái trước theo từng bước để rollback ngược; app delete dùng tên backup en-/av- khác nhau cho link và file vhost
 
 ### Pending Todos
 
@@ -113,6 +115,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T13:34:29.229Z
-Stopped at: Completed 01-04-PLAN.md
+Last session: 2026-12-12T13:46:13.965Z
+Stopped at: Completed 01-05-PLAN.md
 Resume file: None
