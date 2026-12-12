@@ -1,0 +1,31 @@
+# Quản lý bởi VPS Portal (app site, release <TS>-abc1234). File sinh tự động: sửa tay sẽ bị ghi đè.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name site.example.com;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+    }
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    client_max_body_size 16m;
+    access_log /var/log/nginx/app-site.access.log vpsportal;
+    error_log /var/log/nginx/app-site.error.log warn;
+
+    root <ROOT>/srv/site/releases/<TS>-abc1234/dist;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location ~ /\.(?!well-known/) {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
+}

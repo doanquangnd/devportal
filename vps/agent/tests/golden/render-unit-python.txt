@@ -1,0 +1,25 @@
+# Quản lý bởi VPS Portal (app demo). Instance = release.
+[Unit]
+Description=App demo (release %i)
+After=network.target mysql.service postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=app-demo
+Group=app-demo
+Slice=app-demo.slice
+WorkingDirectory=<ROOT>/srv/demo/releases/%i/backend
+EnvironmentFile=<ROOT>/srv/demo/run/%i.env
+EnvironmentFile=<ROOT>/srv/demo/shared/backend/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=<ROOT>/srv/demo/releases/%i/backend/.venv/bin/python main.py --port ${PORT}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+MemoryMax=400M
+
+[Install]
+WantedBy=multi-user.target
