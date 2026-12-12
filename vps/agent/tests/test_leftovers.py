@@ -45,6 +45,7 @@ class LeftoverBase(unittest.TestCase):
         self.unit_state = {}         # unit -> (ActiveState, UnitFileState); mặc định inactive/disabled
         self.nginx_T = (1, "")       # (mã, đầu ra) của `nginx -T`; mặc định như máy không có cấu hình nạp được
         self.calls = []
+        self.old = os.path.join(self.home, "old", "app")   # thư mục nguồn cũ giả (adopt.from)
 
         def wrapped(argv, timeout=20, check=False, merge=False):
             self.calls.append(list(argv))
@@ -62,6 +63,16 @@ class LeftoverBase(unittest.TestCase):
 
         m.run = wrapped
         m.trash_free = lambda: 50 << 30   # đĩa giả còn 50 GB; test đĩa đầy tự ghi đè
+        # nguồn tham chiếu của D-05 (nginx.conf, cron, supervisor) trỏ vào thư mục tạm: không bao giờ đọc /etc thật
+        m.NGX_MAIN = os.path.join(self.tmp, "nginx", "nginx.conf")
+        m.LEFT_REF_GLOBS = (os.path.join(self.tmp, "cron", "*"), os.path.join(self.tmp, "supervisor", "*"))
+
+    def adopt(self, frm=None, unit=None, vhost=None, finished=True, name="demo"):
+        state = {"active": "20260101-000000-abcdef0", "adopted": 1700000000} if finished else {"active": None}
+        write_spec(self.m, spec_copy(name=name, adopt={"from": frm or self.old, "unit": unit, "vhost": vhost}), state)
+
+    def ids(self):
+        return [(i["type"], i["id"], i["rule"], i["app"]) for i in self.items()]
 
     def items(self):
         res = self.m.main(["leftovers"])
@@ -177,16 +188,8 @@ class Rules(LeftoverBase):
 
     def setUp(self):
         super().setUp()
-        self.old = os.path.join(self.home, "old", "app")
         os.makedirs(os.path.join(self.old, "backend"))
         self.m.PROTECTED_USERS = ("fakeprot",)   # không trùng chủ file của test, nên hàng rào chủ sở hữu không che lỗi
-
-    def adopt(self, frm=None, unit=None, vhost=None, finished=True, name="demo"):
-        state = {"active": "20260101-000000-abcdef0", "adopted": 1700000000} if finished else {"active": None}
-        write_spec(self.m, spec_copy(name=name, adopt={"from": frm or self.old, "unit": unit, "vhost": vhost}), state)
-
-    def ids(self):
-        return [(i["type"], i["id"], i["rule"], i["app"]) for i in self.items()]
 
     # ---- luật 1: unit
 
@@ -394,6 +397,343 @@ class Rules(LeftoverBase):
         self.assertNotIn("MARKER-UNIT-LINE", text)
         self.assertNotIn("MARKER-VHOST-LINE", text)
         self.assertIn(os.path.join(self.old, "backend"), text)
+
+
+class Blocks(LeftoverBase):
+    """D-05: mục còn dùng thì liệt kê kèm mọi lý do trong blocks và leftover-trash từ chối y hệt, không có ngoại lệ."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.old, "backend"))
+        os.makedirs(os.path.join(self.old, "dist"))
+        self.m.PROTECTED_USERS = ("fakeprot",)
+
+    def item(self, typ, ident):
+        for i in self.items():
+            if (i["type"], i["id"]) == (typ, ident):
+                return i
+        self.fail("không thấy mục %s %s trong %r" % (typ, ident, [(i["type"], i["id"]) for i in self.items()]))
+
+    def blocks(self, typ, ident):
+        return self.item(typ, ident)["blocks"]
+
+    def assertBlocked(self, blocks, needle):
+        self.assertTrue(any(needle in b for b in blocks), "thiếu lý do chứa %r trong %r" % (needle, blocks))
+
+    def spawn(self, cwd):
+        p = subprocess.Popen(["sleep", "60"], cwd=cwd, stdin=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def repo(self, with_ref, name="demo"):
+        """repo.git bare thật (git thật) của app; with_ref: có refs/remotes/origin/main."""
+        repo = os.path.join(self.m.APPS_ROOT, name, "repo.git")
+        os.makedirs(os.path.dirname(repo), exist_ok=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        subprocess.run(["git", "init", "-q", "--bare", repo], check=True, env=env)
+        if with_ref:
+            kw = dict(check=True, env=env, capture_output=True, text=True)
+            tree = subprocess.run(["git", "--git-dir", repo, "mktree"], input="", **kw).stdout.strip()
+            sha = subprocess.run(["git", "--git-dir", repo, "commit-tree", tree, "-m", "x"], **kw).stdout.strip()
+            subprocess.run(["git", "--git-dir", repo, "update-ref", "refs/remotes/origin/main", sha], **kw)
+        return repo
+
+    def trash_entries(self):
+        return sorted(os.listdir(self.m.TRASH_DIR)) if os.path.isdir(self.m.TRASH_DIR) else []
+
+    # ---- unit
+
+    def test_active_unit_blocks(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        self.unit_state["old-app.service"] = ("active", "disabled")
+        self.assertBlocked(self.blocks("unit", "old-app.service"), "đang chạy")
+
+    def test_enabled_unit_blocks(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        self.unit_state["old-app.service"] = ("inactive", "enabled")
+        self.assertBlocked(self.blocks("unit", "old-app.service"), "đang được bật")
+
+    def test_idle_disabled_unit_is_not_blocked(self):
+        unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        it = self.item("unit", "old-app.service")
+        self.assertEqual((it["blocks"], it["refs"]), ([], []))
+
+    def test_other_unit_requiring_this_unit_blocks_but_only_on_whole_token(self):
+        m = self.m
+        unit_file(m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        put(os.path.join(m.UNIT_DIR, "dep.service"), "[Unit]\nRequires=old-app.service\n")
+        it = self.item("unit", "old-app.service")
+        self.assertBlocked(it["blocks"], "dep.service")
+        self.assertIn(os.path.join(m.UNIT_DIR, "dep.service"), it["refs"])
+        os.unlink(os.path.join(m.UNIT_DIR, "dep.service"))
+        put(os.path.join(m.UNIT_DIR, "dep2.service"), "[Unit]\nRequires=old-app.service2\nAfter=my-old-app.service\n")
+        self.assertEqual(self.blocks("unit", "old-app.service"), [])
+
+    def test_own_dropin_and_own_file_are_not_references(self):
+        m = self.m
+        unit_file(m, "old-app.service", wd=os.path.join(self.old, "backend"))
+        put(os.path.join(m.UNIT_DIR, "old-app.service.d", "x.conf"), "[Service]\nDescription=old-app.service\n")
+        self.assertEqual(self.blocks("unit", "old-app.service"), [])
+
+    # ---- tiến trình đang dùng
+
+    def test_process_with_cwd_inside_the_directory_blocks(self):
+        sub = os.path.join(self.m.BAK_ROOT, "baktest", "sub")
+        os.makedirs(sub)
+        p = self.spawn(sub)
+        self.assertBlocked(self.blocks("backup", "baktest"), "tiến trình %d" % p.pid)
+
+    def test_process_in_a_sibling_directory_does_not_block(self):
+        os.makedirs(os.path.join(self.m.BAK_ROOT, "baktest"))
+        os.makedirs(os.path.join(self.m.BAK_ROOT, "baktest2"))
+        self.spawn(os.path.join(self.m.BAK_ROOT, "baktest2"))
+        self.assertEqual(self.blocks("backup", "baktest"), [])
+
+    def test_process_with_an_open_file_inside_blocks(self):
+        d = os.path.join(self.m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "data.bin"), "x")
+        with open(f) as fh:
+            p = subprocess.Popen(["sleep", "60"], stdin=fh, cwd="/")
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertBlocked(self.blocks("backup", "baktest"), "tiến trình %d" % p.pid)
+
+    # ---- nginx
+
+    def test_nginx_dump_naming_a_file_under_the_directory_blocks(self):
+        self.adopt()
+        self.repo(True)
+        self.nginx_T = (0, "# configuration file /etc/nginx/sites-enabled/x.conf:\nserver {\n  root %s/dist;\n}\n" % self.old)
+        it = self.item("dir", "demo")
+        self.assertBlocked(it["blocks"], "nginx")
+        self.assertIn("/etc/nginx/sites-enabled/x.conf", it["refs"])
+
+    def test_failing_nginx_dump_falls_back_to_enabled_vhost_files_and_does_not_block_by_itself(self):
+        m = self.m
+        self.adopt()
+        self.repo(True)
+        self.nginx_T = (1, "nginx: command not found")
+        self.assertEqual(self.blocks("dir", "demo"), [], "nginx -T hỏng không tự nó chặn")
+        f = put(os.path.join(m.NGX_EN, "live.conf"), "server { root %s/dist; }\n" % self.old)
+        it = self.item("dir", "demo")
+        self.assertBlocked(it["blocks"], "nginx")
+        self.assertIn(f, it["refs"])
+
+    def test_failing_nginx_dump_falls_back_to_conf_d_and_main_file(self):
+        m = self.m
+        self.adopt()
+        self.repo(True)
+        self.nginx_T = (127, "")
+        put(m.NGX_MAIN, "http { include conf.d/*; }\n# %s/dist\n" % self.old)
+        self.assertIn(m.NGX_MAIN, self.item("dir", "demo")["refs"])
+        os.unlink(m.NGX_MAIN)
+        put(os.path.join(m.NGX_CONFD, "c.conf"), "root %s;\n" % self.old)
+        self.assertIn(os.path.join(m.NGX_CONFD, "c.conf"), self.item("dir", "demo")["refs"])
+
+    def test_vhost_item_loaded_by_nginx_or_linked_from_sites_enabled_blocks(self):
+        m = self.m
+        f = vhost_file(os.path.join(m.NGX_AV, "old.conf"), os.path.join(self.old, "dist"))
+        self.assertEqual(self.blocks("vhost", "old.conf"), [])
+        self.nginx_T = (0, "# configuration file %s:\nserver { }\n" % f)
+        self.assertBlocked(self.blocks("vhost", "old.conf"), "đang được nginx nạp")
+        self.nginx_T = (1, "")
+        link = os.path.join(m.NGX_EN, "old.conf")
+        os.symlink(f, link)
+        it = self.item("vhost", "old.conf")
+        self.assertBlocked(it["blocks"], "sites-enabled")
+        self.assertIn(link, it["refs"])
+
+    # ---- tham chiếu khác
+
+    def test_other_unit_file_naming_the_directory_blocks(self):
+        self.adopt()
+        self.repo(True)
+        unit_file(self.m, "other.service", wd=os.path.join(self.old, "backend"))
+        it = self.item("dir", "demo")
+        self.assertBlocked(it["blocks"], "other.service")
+        self.assertIn(os.path.join(self.m.UNIT_DIR, "other.service"), it["refs"])
+
+    def test_active_unit_naming_the_directory_says_so(self):
+        self.adopt()
+        self.repo(True)
+        unit_file(self.m, "other.service", wd=os.path.join(self.old, "backend"))
+        self.unit_state["other.service"] = ("active", "enabled")
+        self.assertBlocked(self.blocks("dir", "demo"), "đang chạy")
+
+    def test_cron_and_supervisor_files_naming_the_directory_block(self):
+        m = self.m
+        self.adopt()
+        self.repo(True)
+        c = put(os.path.join(self.tmp, "cron", "job"), "* * * * * root cd %s/backend && ./run\n" % self.old)
+        s = put(os.path.join(self.tmp, "supervisor", "prog.conf"), "[program:x]\ndirectory=%s\n" % self.old)
+        it = self.item("dir", "demo")
+        self.assertIn(c, it["refs"])
+        self.assertIn(s, it["refs"])
+        self.assertEqual(len(it["blocks"]), 2)
+
+    def test_owning_apps_own_adopt_block_does_not_block_but_another_apps_spec_does(self):
+        m = self.m
+        self.adopt()
+        self.repo(True)
+        self.assertEqual(self.blocks("dir", "demo"), [], "spec của chính app chủ sở hữu không chặn")
+        write_spec(m, spec_copy(name="other", user="app-other", domain="other.example.com", note=self.old + "/dist"))
+        it = self.item("dir", "demo")
+        self.assertBlocked(it["blocks"], "app other")
+        self.assertIn(os.path.join(m.APPS_DIR, "other.json"), it["refs"])
+
+    def test_symlink_under_app_shared_into_the_directory_blocks(self):
+        m = self.m
+        write_spec(m, spec_copy(), {"active": "20260101-000000-abcdef0"})
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        put(os.path.join(d, "f"), "x")
+        os.makedirs(os.path.join(m.APPS_ROOT, "demo", "shared"))
+        link = os.path.join(m.APPS_ROOT, "demo", "shared", "data")
+        os.symlink(os.path.join(d, "f"), link)
+        it = self.item("backup", "baktest")
+        self.assertBlocked(it["blocks"], "symlink")
+        self.assertIn(link, it["refs"])
+
+    def test_symlink_at_top_of_app_dir_into_the_directory_blocks(self):
+        m = self.m
+        write_spec(m, spec_copy(), {"active": "x"})
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        os.makedirs(d)
+        os.makedirs(os.path.join(m.APPS_ROOT, "demo"))
+        os.symlink(d, os.path.join(m.APPS_ROOT, "demo", "old"))
+        self.assertBlocked(self.blocks("backup", "baktest"), "symlink")
+
+    # ---- ranh giới đường dẫn
+
+    def test_reference_boundaries_are_slash_delimited(self):
+        self.adopt()
+        self.repo(True)
+        self.nginx_T = (0, "# configuration file /etc/nginx/a.conf:\nroot %s2/dist;\n" % self.old)
+        self.assertEqual(self.blocks("dir", "demo"), [], "<dir>2 không phải <dir>")
+        self.nginx_T = (0, "# configuration file /etc/nginx/a.conf:\nroot %s/sub/dist;\n" % self.old)
+        self.assertBlocked(self.blocks("dir", "demo"), "nginx")
+        self.nginx_T = (0, "# configuration file /etc/nginx/a.conf:\nroot \"%s\";\n" % self.old)
+        self.assertBlocked(self.blocks("dir", "demo"), "nginx")
+
+    # ---- adopt-dir cần release riêng và repo đã lấy được mã
+
+    def test_adopt_dir_blocked_while_app_has_no_active_release(self):
+        self.adopt()
+        self.repo(True)
+        write_spec(self.m, spec_copy(adopt={"from": self.old, "unit": None, "vhost": None}), {"adopted": 1700000000, "active": None})
+        self.assertBlocked(self.blocks("dir", "demo"), "release riêng")
+
+    def test_adopt_dir_blocked_without_origin_refs_and_free_with_them(self):
+        self.adopt()
+        self.repo(False)
+        self.assertBlocked(self.blocks("dir", "demo"), "repo.git")
+        shutil.rmtree(os.path.join(self.m.APPS_ROOT, "demo", "repo.git"))
+        self.repo(True)
+        self.assertEqual(self.blocks("dir", "demo"), [])
+
+    def test_adopt_dir_blocked_when_repo_git_is_missing(self):
+        self.adopt()
+        self.assertBlocked(self.blocks("dir", "demo"), "repo.git")
+
+    # ---- leftover-trash từ chối y hệt, không đụng gì
+
+    def test_trash_refuses_backup_with_live_process_and_changes_nothing(self):
+        d = os.path.join(self.m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "a.tar"), "x")
+        p = self.spawn(d)
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiến trình %d" % p.pid, out)
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(self.trash_entries(), [])
+
+    def test_trash_lists_every_reason_in_one_refusal(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        put(os.path.join(d, "a.tar"), "x")
+        self.spawn(d)
+        put(os.path.join(self.tmp, "cron", "job"), "* * * * * root ls %s\n" % d)
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tiến trình", out)
+        self.assertIn("cron", out)
+        self.assertTrue(os.path.isdir(d))
+
+    def test_protected_owner_is_not_listed_and_trash_refuses_it(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "a.tar"), "x")
+        m.PROTECTED_USERS = (m._uid_name(os.getuid()),)
+        self.assertEqual(self.items(), [])
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(self.trash_entries(), [])
+
+    def test_guard_refuses_apps_root_symlinks_and_paths_outside_the_allowed_prefix(self):
+        m = self.m
+        os.makedirs(os.path.join(m.APPS_ROOT, "demo"))
+        self.assertTrue(m.leftover_guard("dir", os.path.join(m.APPS_ROOT, "demo")))
+        self.assertTrue(m.leftover_guard("backup", os.path.join(self.tmp, "somewhere")))
+        os.makedirs(os.path.join(self.home, "real"))
+        link = os.path.join(self.home, "lnk")
+        os.symlink(os.path.join(self.home, "real"), link)
+        self.assertTrue(m.leftover_guard("dir", link))
+        self.assertTrue(m.leftover_guard("dir", self.home), "chính thư mục gốc cho phép không được dọn")
+        self.assertEqual(m.leftover_guard("dir", os.path.join(self.home, "real")), [])
+
+    def test_not_enough_disk_refuses_with_xoa_ngay_hint_and_leaves_source(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "a.tar"), "x" * 5000)
+        m.trash_free = lambda: 1 << 20
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Xoá ngay", out)
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(self.trash_entries(), [])
+
+    def test_failed_archive_leaves_nothing_in_trash_and_source_untouched(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        f = put(os.path.join(d, "a.tar"), "x")
+        real_popen = subprocess.Popen
+
+        def broken(argv, *a, **kw):
+            if argv[0] == "gzip" or (argv[0] == "nice" and "gzip" in argv):
+                argv = ["sh", "-c", "cat >/dev/null; exit 3"]
+            return real_popen(argv, *a, **kw)
+
+        with unittest.mock.patch.object(m.subprocess, "Popen", broken):
+            code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual([n for n in self.trash_entries() if not n.startswith(".")], [], "lỗi nén chỉ được để lại file .part đã bị xóa")
+
+    # ---- không lộ nội dung
+
+    def test_no_output_manifest_or_log_carries_file_content(self):
+        m = self.m
+        d = os.path.join(m.BAK_ROOT, "baktest")
+        put(os.path.join(d, "secret.env"), "TOKEN=MARKER-INSIDE-CONTENT\n")
+        ref = put(os.path.join(m.UNIT_DIR, "ref.service"), "[Unit]\n# MARKER-REF-LINE\n[Service]\nWorkingDirectory=%s\n" % d)
+        listing = json.dumps(m.main(["leftovers"]), ensure_ascii=False)
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ref.service", listing + out, "chỉ được nêu tên file tham chiếu")
+        for text in (listing, out):
+            self.assertNotIn("MARKER-REF-LINE", text)
+            self.assertNotIn("MARKER-INSIDE-CONTENT", text)
+        os.unlink(ref)
+        code, out = self.run_job("backup", "baktest")
+        self.assertEqual(code, 0, out)
+        alltext = out + json.dumps(m.main(["trash-list"]), ensure_ascii=False)
+        for n in self.trash_entries():
+            if n.endswith(".json"):
+                with open(os.path.join(m.TRASH_DIR, n)) as fh:
+                    alltext += fh.read()
+        self.assertNotIn("MARKER-INSIDE-CONTENT", alltext)
+        self.assertNotIn("MARKER-REF-LINE", alltext)
 
 
 if __name__ == "__main__":
