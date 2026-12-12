@@ -1336,8 +1336,7 @@ class ConfigTxn:
         if not DRY:
             try:
                 self._test()
-            except Fail as e:
-                say(str(e))
+            except Fail:
                 self.rollback("kiểm tra cấu hình lỗi")
                 raise
         self.events.append(("reload",))
@@ -2549,62 +2548,38 @@ def job_app_activate(name, rel):
     vf = NGX_AV + "/vpsportal-" + name + ".conf"
     ve = NGX_EN + "/vpsportal-" + name + ".conf"
     bdir = BACKUP_DIR + "/app-%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S"))
-    undo = []   # (đường dẫn gốc, bản sao lưu hoặc None nếu file mới)
-    if os.path.exists(vf):
-        os.makedirs(bdir, mode=0o700, exist_ok=True) if not DRY else None
-        if not DRY:
-            shutil.copy2(vf, bdir + "/vhost.conf")
-        undo.append((vf, bdir + "/vhost.conf"))
-    else:
-        undo.append((vf, None))
-    write_file(vf, render_vhost(s, rel, port), 0o644)
-    if not os.path.lexists(ve):
-        say("▸ ln -s %s %s" % (vf, ve))
-        if not DRY:
-            os.symlink(vf, ve)
-        undo.append((ve, None))
     ad = s.get("adopt") or {}
-    if ad.get("vhost") and not st.get("adopted"):
-        for f in sorted({ad["vhost"], NGX_EN + "/" + os.path.basename(ad["vhost"])}):
-            if os.path.lexists(f):
-                say("▸ gỡ vhost cũ %s (giữ bản sao)" % f)
-                if not DRY:
-                    os.makedirs(bdir, mode=0o700, exist_ok=True)
+    stop_new = s["python"] and rel != old_rel
+    with config_lock():   # giữ từ lúc ghi vhost tới sau reload và lần đo site (CORE-03)
+        txn = ConfigTxn(nginx_test, "nginx")
+        if os.path.exists(vf) and not DRY:   # bản sao lịch sử của vhost cũ (ngoài việc trả lại bằng bytes trong giao dịch)
+            os.makedirs(bdir, mode=0o700, exist_ok=True)
+            shutil.copy2(vf, bdir + "/vhost.conf")
+        txn.write(vf, render_vhost(s, rel, port), 0o644)
+        txn.link(ve, vf)
+        if ad.get("vhost") and not st.get("adopted"):
+            for f in sorted({ad["vhost"], NGX_EN + "/" + os.path.basename(ad["vhost"])}):
+                if os.path.lexists(f):
                     b = bdir + "/old-" + ("en-" if "/sites-enabled/" in f else "av-") + os.path.basename(f)
-                    shutil.move(f, b)
-                    undo.append((f, b))
-
-    def rollback_nginx(why):
-        say("✘ %s → trả lại nginx như cũ" % why)
-        if DRY:
-            return
-        for path, b in reversed(undo):
-            if b is None:
-                if os.path.lexists(path):
-                    os.unlink(path)
-            elif os.path.lexists(b):
-                if os.path.lexists(path):
-                    os.unlink(path)
-                shutil.move(b, path)
-        run(["nginx", "-t"], timeout=20)
-        run(["systemctl", "reload", "nginx"], timeout=30)
-        if s["python"] and rel != old_rel:
-            run(["systemctl", "stop", unit], timeout=60)
-
-    if not DRY:
-        code, out = run(["nginx", "-t"], timeout=20, merge=True)
-        if code != 0:
-            say(out.strip())
-            rollback_nginx("nginx -t lỗi")
+                    txn.move_aside(f, b, "▸ gỡ vhost cũ %s (giữ bản sao)" % f)
+        try:
+            txn.apply()
+        except Fail as e:
+            say(str(e))
+            if stop_new and not DRY:
+                run(["systemctl", "stop", unit], timeout=60)
             raise Fail("cấu hình nginx sinh ra bị lỗi: đã trả lại")
-    sh(["systemctl", "reload", "nginx"])
-    time.sleep(0 if DRY else 2)
-    after = site_probe(s)
-    say("  đo sau: " + ", ".join("%s=%s" % kv for kv in after.items()))
-    worse = [p for p in after if _bad(after[p]) and not _bad(before.get(p, "000"))]
-    if worse:
-        rollback_nginx("site lỗi sau khi đổi: " + ", ".join(worse))
-        raise Fail("đã trả lại bản cũ")
+        time.sleep(0 if DRY else 2)
+        after = site_probe(s)
+        say("  đo sau: " + ", ".join("%s=%s" % kv for kv in after.items()))
+        worse = [p for p in after if _bad(after[p]) and not _bad(before.get(p, "000"))]
+        if worse:
+            txn.rollback("site lỗi sau khi đổi: " + ", ".join(worse))
+            if not DRY:
+                sh(["systemctl", "reload", "nginx"], check=False)
+                if stop_new:
+                    run(["systemctl", "stop", unit], timeout=60)
+            raise Fail("đã trả lại bản cũ")
     say("▶ 3. Dọn bản cũ")
     tmp = app_dir(name, ".current.tmp")
     say("▸ current → releases/" + rel)
@@ -2655,16 +2630,10 @@ def job_app_ssl(name):
     if st.get("active"):
         say("▶ cập nhật vhost (HTTPS)")
         vf = NGX_AV + "/vpsportal-" + name + ".conf"
-        old = read(vf, None) if os.path.exists(vf) else None
-        write_file(vf, render_vhost(s, st["active"], st.get("port")), 0o644)
-        if not DRY:
-            code, out = run(["nginx", "-t"], timeout=20, merge=True)
-            if code != 0:
-                if old is not None:
-                    with open(vf, "w") as f:
-                        f.write(old)
-                raise Fail("nginx -t lỗi, đã trả lại:\n" + out.strip())
-        sh(["systemctl", "reload", "nginx"])
+        with config_lock():
+            txn = ConfigTxn(nginx_test, "nginx")
+            txn.write(vf, render_vhost(s, st["active"], st.get("port")), 0o644)
+            txn.apply()
     say("▸ thử gia hạn (dry-run)")
     sh(["certbot", "renew", "--dry-run", "--cert-name", s["domain"], "--no-random-sleep-on-renew"], check=False)
 
