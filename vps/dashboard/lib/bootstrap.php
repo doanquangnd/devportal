@@ -11,6 +11,7 @@ const PANEL_USER   = 'panel';
 const RE_SRV_ID    = '/^[a-z0-9][a-z0-9-]{0,30}$/';
 const RE_JOB_ID    = '/^\d{8}-\d{6}-[0-9a-f]{4}$/';
 const RE_ARG       = '/^[A-Za-z0-9@._-]{1,64}$/';   // tham số gửi cho vpsctl (vpsctl còn kiểm tra kỹ hơn)
+const RE_CHAIN     = '/^@dc\.[0-9a-f]{16}$/';   // token chuỗi deploy (dashboard sinh lúc bấm Deploy): dấu deploy theo app ở vpsctl
 const SVC_ACTIONS  = ['start', 'stop', 'restart', 'reload', 'enable', 'disable'];
 const RE_SSH_USER  = '/^[a-z_][a-z0-9_-]{0,31}$/';
 // hostname (có dấu chấm hoặc không), IPv4, IPv6 (không ngoặc)

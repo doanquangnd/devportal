@@ -281,6 +281,27 @@ check('dry-run app-ci-deploy: chuẩn bị → gắn bản build → kích hoạ
     && str_contains($dry, 'Gắn bản build') && str_contains($dry, '▶ Kích hoạt'), $dry);
 check('app-ci-deploy chặn sha ngắn', !vpsctl($s, ['job-start', 'app-ci-deploy', 'demo', 'abc1234'])['ok']);
 
+echo "▶ Dấu deploy theo app (chuỗi prepare → build → upload → activate)\n";
+$ta = '@dc.' . str_repeat('a', 16);
+$tb = '@dc.' . str_repeat('b', 16);
+check('RE_CHAIN: đúng dạng, và lọt RE_ARG để đi qua route job', preg_match(RE_CHAIN, $ta) === 1 && preg_match(RE_ARG, $ta) === 1
+    && !preg_match(RE_CHAIN, '@dc.xyz') && !preg_match(RE_CHAIN, $ta . 'a') && !preg_match(RE_CHAIN, 'dc.' . str_repeat('a', 16)));
+$r = vpsctl($s, ['deploy-hold', 'demo', $tb]);
+check('lệnh CI bị từ chối (thiếu bản build) đã nhả dấu của nó: deploy-hold vào được', $r['ok'], json_encode($r));
+$r = vpsctl($s, ['deploy-hold', 'demo', $ta]);
+check('chuỗi thứ hai bị từ chối: Đang có thao tác khác chạy (deploy app demo)', !$r['ok'] && str_contains($r['error'], 'Đang có thao tác khác chạy (deploy app demo)'), json_encode($r));
+$r = vpsctl($s, ['app-upload', 'demo', $rel, $ta], 20, $mk(['index.html']));
+check('app-upload của chuỗi khác bị từ chối giữa chừng', !$r['ok'] && str_contains($r['error'], 'deploy app demo'), json_encode($r));
+$r = vpsctl($s, ['app-upload', 'demo', $rel], 20, $mk(['index.html']));
+check('app-upload không token cũng bị dấu chặn', !$r['ok'] && str_contains($r['error'], 'deploy app demo'), json_encode($r));
+$r = vpsctl($s, ['job-start', 'app-prepare', 'demo', '-', '-', $ta]);
+check('job-start prepare của chuỗi khác bị từ chối', !$r['ok'] && str_contains($r['error'], 'deploy app demo'), json_encode($r));
+$r = vpsctl($s, ['deploy-release', 'demo', $ta]);
+check('deploy-release sai token không nhả', $r['ok'] && $r['released'] === false);
+$r = vpsctl($s, ['deploy-release', 'demo', $tb]);
+check('deploy-release đúng token nhả; chuỗi khác vào được', $r['ok'] && $r['released'] === true && vpsctl($s, ['deploy-hold', 'demo', $ta])['ok']);
+vpsctl($s, ['deploy-release', 'demo', $ta]);
+
 check('ciRepoSlug', ciRepoSlug('git@github.com:o/r.git') === 'o/r' && ciRepoSlug('https://github.com/o/r') === 'o/r' && ciRepoSlug('git@gitlab.com:o/r.git') === null);
 $wf = ciWorkflow($g['spec'], ['lock' => 'pnpm', 'nvmrc' => 'web/.nvmrc']);
 check('workflow: pnpm, .nvmrc, build trong web/, gửi web/dist', str_contains($wf, 'pnpm install --frozen-lockfile') && str_contains($wf, 'node-version-file: web/.nvmrc')

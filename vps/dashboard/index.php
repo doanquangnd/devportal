@@ -41,6 +41,14 @@ function needApp(string $a): string
     return $a;
 }
 
+/** Token chuỗi deploy tùy chọn: '' nếu không gửi, fail nếu sai dạng. */
+function optChain(array $in): string
+{
+    $c = (string) ($in['chain'] ?? '');
+    ($c === '' || preg_match(RE_CHAIN, $c)) || fail('token chuỗi deploy không hợp lệ');
+    return $c;
+}
+
 function needRel(string $r): string
 {
     preg_match('/^\d{8}-\d{6}-[0-9a-f]{7}$/', $r) || fail('mã release không hợp lệ');
@@ -231,7 +239,8 @@ if ($act !== '') {
             if (!preg_match(RE_ARG, $kind) || count($params) > 20 || array_filter($params, static fn ($p) => !preg_match(RE_ARG, $p))) {
                 fail('tham số không hợp lệ');
             }
-            $r = vpsctl($s, array_merge(['job-start', $kind], $params), 30);
+            $chain = optChain($in);   // chuỗi deploy nhiều bước: cùng một token ở mọi bước (vpsctl giữ dấu deploy của app)
+            $r = vpsctl($s, array_merge(['job-start', $kind], $params, $chain !== '' ? [$chain] : []), 30);
             out($r['ok'] ? ['ok' => true, 'job' => $r['job'], 'title' => $r['title']] : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
 
         case 'app-save':
@@ -301,12 +310,29 @@ if ($act !== '') {
             if (!is_file($f)) {
                 fail('chưa có bản build ' . $rel . ' ở máy local');
             }
-            $r = vpsctl($s, ['app-upload', $app, $rel], 300, (string) file_get_contents($f));
+            $chain = optChain($in);
+            $r = vpsctl($s, array_merge(['app-upload', $app, $rel], $chain !== '' ? [$chain] : []), 300, (string) file_get_contents($f));
             if ($r['ok']) {
                 @unlink($f);
             }
             out($r['ok'] ? ['ok' => true, 'out' => 'Đã tải lên ' . $r['files'] . ' file (' . round($r['bytes'] / 1048576, 1) . ' MB)']
                 : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+
+        case 'deploy-hold':
+            // đầu chuỗi deploy: giữ app cho chuỗi này (vpsctl từ chối nếu chuỗi/job khác đang chạy trên app)
+            $s = needServer((string) ($in['id'] ?? ''));
+            $chain = optChain($in);
+            $chain !== '' || fail('thiếu token chuỗi deploy');
+            $r = vpsctl($s, ['deploy-hold', needApp((string) ($in['app'] ?? '')), $chain], 30);
+            out($r['ok'] ? ['ok' => true] : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+
+        case 'deploy-release':
+            // chuỗi dừng giữa chừng (build/upload lỗi...): nhả dấu để app deploy lại được ngay
+            $s = needServer((string) ($in['id'] ?? ''));
+            $chain = optChain($in);
+            $chain !== '' || fail('thiếu token chuỗi deploy');
+            $r = vpsctl($s, ['deploy-release', needApp((string) ($in['app'] ?? '')), $chain], 30);
+            out($r['ok'] ? ['ok' => true, 'released' => $r['released']] : ['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
 
         case 'alert-config':
             $s = needServer((string) ($in['id'] ?? ''));

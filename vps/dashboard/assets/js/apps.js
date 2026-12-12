@@ -261,14 +261,25 @@ function waitJob(kind, id, srv) {
   });
 }
 
-async function vpsJob(srv, kind, params) {
-  const r = await post('job', { id: srv, kind, params });
+/** Token của một chuỗi deploy (@dc.<16 hex>): mọi bước gửi cùng token để vpsctl giữ app cho đúng chuỗi này. */
+export function newChainToken() {
+  const b = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+  return '@dc.' + [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function vpsJob(srv, kind, params, chain) {
+  const r = await post('job', { id: srv, kind, params, ...(chain ? { chain } : {}) });
   if (!r.ok) { out(`\n✘ ${r.out || r.error}\n`); return { ok: false, text: '' }; }
   out(`\n━━ ${r.title} (job ${r.job})\n`);
   return waitJob('vps', r.job, srv);
 }
 
-/* o.srv: server chọn lúc bấm (CORE-08). Chuỗi nhiều bước chỉ gửi tới server này, dù sau đó người dùng chọn server khác. */
+/* o.srv: server chọn lúc bấm (CORE-08). Chuỗi nhiều bước chỉ gửi tới server này, dù sau đó người dùng chọn server khác.
+ * Chuỗi deploy (prepare → build local → upload → activate) mang MỘT token và giữ app ngay từ đầu bằng deploy-hold:
+ * lần deploy thứ hai cùng app (từ tab khác, từ CI) bị vpsctl từ chối suốt cả lúc build và upload (CORE-05).
+ * Chuỗi dừng giữa chừng thì nhả dấu ngay; không nhả được (mất mạng, đóng trình duyệt) thì dấu tự hết hạn ở vpsctl. */
 export async function deployChain(name, spec, o) {
   const srv = o.srv ?? ctx.cur();
   if (!srv) { toast('Chưa chọn server', 'warn'); return; }
@@ -278,12 +289,16 @@ export async function deployChain(name, spec, o) {
     : o.activateOnly ? `Kích hoạt ${name} (${o.rel})` : `Deploy ${name}`;
   chain = trayAdd(title, 'c' + Date.now(), '<div class="muted small">Các bước chạy trên VPS / máy này. Đóng cửa sổ không dừng việc: theo dõi ở khay việc góc dưới.</div>', srv);
   trayOpen(chain);
-  let ok = false;
+  const tok = o.job ? null : newChainToken();
+  let ok = false, held = false;
   try {
     if (o.job) { ok = (await vpsJob(srv, o.job, [name])).ok; return; }
+    const h = await post('deploy-hold', { id: srv, app: name, chain: tok });
+    if (!h.ok) { out(`\n✘ ${h.out || h.error}\n`); return; }
+    held = true;
     let rel = o.rel;
     if (!rel) {
-      const p = await vpsJob(srv, 'app-prepare', [name, o.ref || '-', spec.static && o.copy ? 'copy-static' : '-']);
+      const p = await vpsJob(srv, 'app-prepare', [name, o.ref || '-', spec.static && o.copy ? 'copy-static' : '-'], tok);
       if (!p.ok) return;
       rel = (p.text.match(/^::release (\S+)$/m) || [])[1];
       if (!rel) { out('\n✘ không thấy mã release\n'); return; }
@@ -295,12 +310,16 @@ export async function deployChain(name, spec, o) {
       const lb = await waitJob('local', b.ljob);
       if (!lb.ok) { out('\n✘ build lỗi: release đã tạo nhưng chưa kích hoạt; site vẫn chạy bản cũ.\n'); return; }
       out('\n━━ Tải bản build lên VPS…\n');
-      const u = await post('app-upload', { id: srv, app: name, rel });
+      const u = await post('app-upload', { id: srv, app: name, rel, chain: tok });
       out((u.ok ? '✔ ' : '✘ ') + (u.out || u.error) + '\n');
       if (!u.ok) return;
     }
-    ok = (await vpsJob(srv, 'app-activate', [name, rel])).ok;
+    ok = (await vpsJob(srv, 'app-activate', [name, rel], tok)).ok;
   } finally {
+    // activate (đạt hay lỗi) tự nhả dấu ở vpsctl; mọi lối dừng khác thì nhả tại đây, TRƯỚC khi cho bấm Deploy lại
+    if (held && !ok) {
+      try { await post('deploy-release', { id: srv, app: name, chain: tok }); } catch (e) { /* mất mạng: dấu tự hết hạn */ }
+    }
     running = false;
     status(ok ? tag('ok', 'hoàn tất') : tag('bad', 'dừng do lỗi (xem log ở trên)'), ok ? 'done' : 'failed');
     // đã chuyển sang server khác: không tải lại danh sách / trang app của server đó với dữ liệu của chuỗi này
