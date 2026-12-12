@@ -8,6 +8,7 @@ Nguyên tắc (giống devctl của Dev Portal WSL):
 - đầu ra luôn là MỘT object JSON trên stdout: {"ok": true, ...} hoặc {"ok": false, "error": "..."};
 - chỉ dùng thư viện chuẩn của Python 3.10 (Ubuntu 22.04), không cài thêm gì.
 """
+import contextlib
 import errno
 import fcntl
 import fnmatch
@@ -948,24 +949,182 @@ def lock_precheck(kind, params):
         try_lock(n).close()
 
 
+# ---- dấu deploy theo app: phủ CẢ chuỗi deploy của dashboard (CORE-05, chủ dự án quyết định 2026-12-12)
+#
+# Khóa flock chỉ phủ từng job; chuỗi dashboard = prepare → build ở máy local → app-upload → activate nên giữa
+# các bước không có khóa nào. Dấu deploy lấp khoảng trống đó: file STATE_DIR/locks/deploy-<app>.json
+# {token, kind, start, expires}. Chuỗi mang một token (@dc.<16 hex>, dashboard sinh lúc bấm Deploy) tới mọi
+# bước; token khác với dấu còn hạn → Busy. Dấu tự hết hạn sau DEPLOY_TTL nên không kẹt mãi nếu trình duyệt
+# đóng giữa chừng. Nhả: activate/ci-deploy xong (kể cả lỗi), prepare lỗi, job-start không khởi chạy được,
+# hoặc lệnh deploy-release (dashboard gọi khi build/upload lỗi). Đọc-ghi dấu qua một flock ngắn riêng
+# (deploy-<app>.mark.lock, không lồng, không giữ qua lúc gọi hàm khác) nên không phá quy tắc "khóa app/heavy
+# chỉ lấy trong cmd__run". Người gọi cũ không có token: không đặt dấu nhưng vẫn bị dấu của chuỗi khác chặn.
+DEPLOY_TTL = 2400   # > 1800s (RuntimeMaxSec của build local) + upload; mỗi bước làm mới lại
+RE_CHAIN = re.compile(r"^@dc\.[0-9a-f]{16}$")
+CHAIN_KINDS = ("app-prepare", "app-activate", "app-ci-deploy")   # kind mang token chuỗi
+
+
+def new_chain_token():
+    return "@dc." + os.urandom(8).hex()
+
+
+def split_chain_token(args):
+    """Tách token chuỗi (đối số cuối, dạng @dc.<16 hex>) khỏi tham số job/lệnh. -> (args, token|None)"""
+    if args and RE_CHAIN.match(args[-1]):
+        return list(args[:-1]), args[-1]
+    return list(args), None
+
+
+def _deploy_path(app):
+    return LOCK_DIR + "/deploy-" + app + ".json"
+
+
+def _deploy_busy(app):
+    return Busy("Đang có thao tác khác chạy (deploy app %s): đợi xong rồi thử lại" % app)
+
+
+@contextlib.contextmanager
+def _deploy_txn(app):
+    """Đoạn găng ngắn đọc-sửa-ghi dấu (flock riêng, chờ tối đa 10s, không lồng)."""
+    os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+    f = open(LOCK_DIR + "/deploy-" + app + ".mark.lock", "a+")
+    try:
+        end = time.monotonic() + 10
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() > end:
+                    raise Fail("không khóa được dấu deploy của app %s" % app)
+                time.sleep(0.05)
+        yield
+    finally:
+        f.close()
+
+
+def _deploy_read(app):
+    try:
+        d = json.loads(read(_deploy_path(app), "{}") or "{}")
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("token"), str) else None
+
+
+def deploy_marker(app):
+    """Dấu còn hiệu lực của app, hoặc None (không có / hết hạn / hỏng)."""
+    d = _deploy_read(app)
+    try:
+        return d if d and float(d.get("expires", 0)) > time.time() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def deploy_check(app):
+    if deploy_marker(app):
+        raise _deploy_busy(app)
+
+
+def deploy_acquire(app, token, kind="deploy", probe=False):
+    """Đặt hoặc làm mới dấu cho `token`; dấu còn hạn của token khác → Busy.
+    probe=True (lệnh deploy-hold / app-upload): khi chưa là chủ dấu thì còn đòi app không có job đang chạy."""
+    with _deploy_txn(app):
+        d = deploy_marker(app)
+        if d and d["token"] != token:
+            raise _deploy_busy(app)
+        if probe and not d:
+            try_lock("app-" + app).close()
+        now = time.time()
+        tmp = _deploy_path(app) + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"token": token, "kind": kind, "start": (d or {}).get("start", int(now)),
+                       "expires": now + DEPLOY_TTL}, f)
+        os.replace(tmp, _deploy_path(app))
+
+
+def deploy_release(app, token):
+    """Nhả dấu nếu đúng token (kể cả đã hết hạn). True nếu đã xóa."""
+    with _deploy_txn(app):
+        d = _deploy_read(app)
+        if d and d["token"] == token:
+            os.unlink(_deploy_path(app))
+            return True
+    return False
+
+
+def deploy_start(kind, params, token):
+    """job-start và đầu cmd__run: kind app-* của chuỗi thì đặt/làm mới dấu, kind khác chỉ bị dấu chặn.
+    Trả token đang giữ (app-ci-deploy không token thì tự sinh, vì nó là chuỗi một job)."""
+    if not kind.startswith("app-"):
+        return None
+    app = params[0]
+    if kind == "app-ci-deploy" and not token:
+        token = new_chain_token()
+    if kind in CHAIN_KINDS and token:
+        deploy_acquire(app, token, kind)
+        return token
+    deploy_check(app)
+    return None
+
+
+def deploy_finish(kind, params, token, code):
+    """Cuối cmd__run: activate / ci-deploy xong (mọi mã thoát) và prepare lỗi thì nhả dấu; prepare xong thì làm mới."""
+    if not token or kind not in CHAIN_KINDS:
+        return
+    app = params[0]
+    try:
+        if kind != "app-prepare" or code != 0:
+            deploy_release(app, token)
+        else:
+            deploy_acquire(app, token, kind)
+    except Fail:
+        pass   # không để lỗi dấu chặn việc ghi mã thoát; dấu tự hết hạn
+
+
+def cmd_deploy_hold(args):
+    """deploy-hold <app> <token>: đặt/làm mới dấu deploy (dashboard gọi đầu chuỗi). Busy nếu app đang bận."""
+    if len(args) != 2 or not RE_APP.match(args[0]) or not RE_CHAIN.match(args[1]):
+        raise Fail("dùng: deploy-hold <app> <@dc.token>")
+    app_spec(args[0])
+    deploy_acquire(args[0], args[1], "deploy", probe=True)
+    return {"held": True, "ttl": DEPLOY_TTL}
+
+
+def cmd_deploy_release(args):
+    """deploy-release <app> <token>: nhả dấu của chuỗi (dashboard gọi khi build/upload lỗi)."""
+    if len(args) != 2 or not RE_APP.match(args[0]) or not RE_CHAIN.match(args[1]):
+        raise Fail("dùng: deploy-release <app> <@dc.token>")
+    return {"released": deploy_release(args[0], args[1])}
+
+
+
 def cmd_job_start(args):
+    args, token = split_chain_token(args)
     if not args or args[0] not in JOB_KINDS:
         raise Fail("job không hợp lệ. Có: " + ", ".join(JOB_KINDS))
     kind = args[0]
     check, title, heavy = JOB_KINDS[kind]
     params = check(list(args[1:]))
     lock_precheck(kind, params)
-    os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
-    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
-    log, meta, ex = job_paths(jid)
-    t = title.format(*params) if params else title
-    with open(meta, "w") as f:
-        json.dump({"id": jid, "kind": kind, "params": params, "title": t, "start": int(time.time())}, f, ensure_ascii=False)
-    open(log, "w").close()
-    run(["systemd-run", "--unit", "vpsctl-job-" + jid, "--collect", "--quiet",
-         "--property=StandardOutput=append:" + log, "--property=StandardError=append:" + log,
-         "--property=RuntimeMaxSec=3600", "--setenv=DEBIAN_FRONTEND=noninteractive",
-         "--setenv=LC_ALL=C.UTF-8", os.path.realpath(sys.argv[0]), "_run", jid, kind] + params, timeout=20, check=True)
+    token = deploy_start(kind, params, token)
+    try:
+        os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
+        jid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
+        log, meta, ex = job_paths(jid)
+        t = title.format(*params) if params else title
+        with open(meta, "w") as f:
+            json.dump({"id": jid, "kind": kind, "params": params, "title": t, "start": int(time.time())}, f, ensure_ascii=False)
+        open(log, "w").close()
+        run(["systemd-run", "--unit", "vpsctl-job-" + jid, "--collect", "--quiet",
+             "--property=StandardOutput=append:" + log, "--property=StandardError=append:" + log,
+             "--property=RuntimeMaxSec=3600", "--setenv=DEBIAN_FRONTEND=noninteractive",
+             "--setenv=LC_ALL=C.UTF-8", os.path.realpath(sys.argv[0]), "_run", jid, kind] + params
+            + ([token] if token else []), timeout=20, check=True)
+    except BaseException:
+        if token:   # không khởi chạy được: chuỗi chết, nhả dấu
+            deploy_release(params[0], token)
+        raise
     # dọn job cũ: giữ 40 bản gần nhất
     for m in sorted(glob.glob(JOBS_DIR + "/*.json"))[:-40]:
         old = os.path.basename(m)[:-5]
@@ -1840,9 +1999,14 @@ def cmd_app_buildenv(args):
 def cmd_app_upload(args):
     """app-upload <app> <rel>: nhận tar.gz (stdin) của thư mục build, giải nén vào releases/<rel>/<static>."""
     import tarfile, io
+    args, token = split_chain_token(args)
     if len(args) != 2 or not RE_REL.match(args[1]):
-        raise Fail("dùng: app-upload <app> <release>")
+        raise Fail("dùng: app-upload <app> <release> [token chuỗi]")
     s = app_spec(args[0])
+    if token:
+        deploy_acquire(s["name"], token, "app-upload", probe=True)   # bước giữa chuỗi: làm mới dấu
+    else:
+        deploy_check(s["name"])
     rel = args[1]
     rdir = app_dir(s["name"], "releases", rel)
     if not s["static"] or not os.path.isdir(rdir):
@@ -3614,28 +3778,36 @@ def cmd_ci(args):
     if len(words) != 2 or words[0] != "deploy" or not RE_SHA40.match(words[1]):
         _ci_out("✘ lệnh không cho phép. Chỉ có: buildenv | deploy <sha 40 ký tự>", 2)
     sha = words[1]
-    # Từ chối TRƯỚC khi nhận và ghi artifact: app hoặc việc nặng đang bận thì không đụng tới đĩa.
-    # Giới hạn đã biết: chuỗi deploy của dashboard (prepare → build → upload → activate) là nhiều job;
-    # phần chặn xuyên suốt chuỗi do dấu deploy theo app đảm nhiệm (xem deploy_acquire).
+    # Từ chối TRƯỚC khi nhận và ghi artifact: app / việc nặng đang bận, hoặc một chuỗi deploy của dashboard đang
+    # giữ app (prepare → build local → upload → activate gồm nhiều job, dấu deploy phủ cả khoảng giữa) thì không
+    # đụng tới đĩa.
+    token = new_chain_token()
     try:
         lock_precheck("app-ci-deploy", [s["name"], sha])
+        deploy_acquire(s["name"], token, "app-ci-deploy")
     except Fail as e:
         _ci_out("✘ %s" % e, 1)
-    os.makedirs(CI_DIR, mode=0o700, exist_ok=True)
     up = ci_upload_path(s["name"], sha)
-    data = sys.stdin.buffer.read(300 << 20)
-    if s.get("build"):
-        if len(data) < 20:
-            _ci_out("✘ app có bước build: gửi tar.gz bản build qua stdin", 1)
-        with open(up, "wb") as f:
-            f.write(data)
-        os.chmod(up, 0o600)
+    started = False
     try:
-        jid = cmd_job_start(["app-ci-deploy", s["name"], sha])["job"]
-    except Fail as e:
-        if os.path.exists(up):
-            os.unlink(up)
-        _ci_out("✘ %s" % e, 1)
+        os.makedirs(CI_DIR, mode=0o700, exist_ok=True)
+        data = sys.stdin.buffer.read(300 << 20)
+        if s.get("build"):
+            if len(data) < 20:
+                _ci_out("✘ app có bước build: gửi tar.gz bản build qua stdin", 1)
+            with open(up, "wb") as f:
+                f.write(data)
+            os.chmod(up, 0o600)
+        try:
+            jid = cmd_job_start(["app-ci-deploy", s["name"], sha, token])["job"]
+        except Fail as e:
+            _ci_out("✘ %s" % e, 1)
+        started = True
+    finally:
+        if not started:   # chưa có job nào nhận artifact: dọn file và nhả dấu (job đã chạy thì tự nhả khi xong)
+            if os.path.exists(up):
+                os.unlink(up)
+            deploy_release(s["name"], token)
     meta = json.loads(read(os.path.join(CI_DIR, s["name"] + ".json"), "{}") or "{}")
     meta["last"] = {"job": jid, "sha": sha, "time": int(time.time())}
     with open(os.path.join(CI_DIR, s["name"] + ".json"), "w") as f:
@@ -3710,14 +3882,16 @@ JOB_FUNCS = {
 
 def cmd__run(args):
     """Chạy bên trong unit vpsctl-job-<id> (do job-start tạo). In log ra stdout, ghi mã thoát vào <id>.exit."""
+    args, token = split_chain_token(args)
     if len(args) < 2 or not RE_JOB.match(args[0]) or args[1] not in JOB_KINDS:
         raise Fail("tham số _run không hợp lệ")
     jid, kind = args[0], args[1]
     params = JOB_KINDS[kind][0](list(args[2:]))
     code = 0
     t0 = time.monotonic()
-    held = []   # giữ tham chiếu tới hết sys.exit: đóng file là nhả khóa
+    held = []   # giữ tham chiếu tới lúc nhả: đóng file là nhả khóa
     try:
+        token = deploy_start(kind, params, token)   # dấu deploy (chuỗi dashboard / CI) trước, rồi tới flock
         held = [try_lock(n) for n in lock_names(kind, params)]
         JOB_FUNCS[kind](*params)
         say("\n✔ Xong (%ds)" % (time.monotonic() - t0))
@@ -3727,6 +3901,11 @@ def cmd__run(args):
     except Exception as e:   # lỗi bất ngờ: vẫn ghi mã thoát để dashboard không chờ mãi
         say("\n✘ Lỗi: %r" % e)
         code = 2
+    # Nhả khóa app/heavy rồi nhả/làm mới dấu TRƯỚC khi ghi .exit: dashboard thấy .exit là gửi bước kế ngay,
+    # lúc đó khóa và dấu phải đã đúng trạng thái (không đợi tiến trình thoát hẳn).
+    for f in held:
+        f.close()
+    deploy_finish(kind, params, token, code)
     if not DRY:
         with open(job_paths(jid)[2], "w") as f:
             f.write(str(code))
@@ -3899,7 +4078,9 @@ COMMANDS = {
     "app-get": (cmd_app_get, "app-get <app>: khai báo, release, deploy key"),
     "app-save": (cmd_app_save, "app-save (JSON qua stdin): lưu khai báo app"),
     "app-buildenv": (cmd_app_buildenv, "app-buildenv <app>: file env công khai để build frontend"),
-    "app-upload": (cmd_app_upload, "app-upload <app> <release> (tar.gz qua stdin): bản build static"),
+    "app-upload": (cmd_app_upload, "app-upload <app> <release> [token] (tar.gz qua stdin): bản build static"),
+    "deploy-hold": (cmd_deploy_hold, "deploy-hold <app> <token>: giữ app cho một chuỗi deploy (dashboard)"),
+    "deploy-release": (cmd_deploy_release, "deploy-release <app> <token>: nhả dấu deploy của chuỗi"),
     "app-logs": (cmd_app_logs, "app-logs <app> <app|access|error> [n]"),
     "app-pydiff": (cmd_app_pydiff, "app-pydiff <app> <release>: so gói Python với bản đang chạy"),
     "app-power": (cmd_app_power, "app-power <app> <start|stop>"),

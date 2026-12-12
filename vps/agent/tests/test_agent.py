@@ -663,7 +663,7 @@ class DeployMarker(unittest.TestCase):
         self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_A)["ok"])
         call = [c for c in m.run_calls if c and c[0] == "systemd-run"][-1]
         self.assertEqual(call[-1], TOKEN_A)
-        meta = json.loads(open(os.path.join(m.JOBS_DIR, self.jobs()[0])).read())
+        meta = _jload(os.path.join(m.JOBS_DIR, self.jobs()[0]))
         self.assertEqual(meta["params"], ["demo", "-", "-"], "token không nằm trong tham số job")
 
     def test_gap_between_jobs_is_covered_hold_upload_and_ci_are_refused(self):
@@ -739,9 +739,9 @@ class DeployMarker(unittest.TestCase):
         m.deploy_acquire("demo", TOKEN_A, "app-prepare")
         self.assertIn(BUSY_DEPLOY, self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)["error"])
         path = m.LOCK_DIR + "/deploy-demo.json"
-        d = json.load(open(path))
+        d = _jload(path)
         d["expires"] = time_now() - 1
-        json.dump(d, open(path, "w"))
+        _jdump(path, d)
         self.assertIsNone(self.marker(), "hết hạn thì coi như không có")
         self.assertTrue(self.start("app-prepare", "demo", "-", "-", token=TOKEN_B)["ok"])
         self.assertEqual(self.marker()["token"], TOKEN_B)
@@ -750,9 +750,9 @@ class DeployMarker(unittest.TestCase):
         m = self.m
         m.deploy_acquire("demo", TOKEN_A, "app-prepare")
         path = m.LOCK_DIR + "/deploy-demo.json"
-        d = json.load(open(path))
+        d = _jload(path)
         d["expires"] = time_now() + 5
-        json.dump(d, open(path, "w"))
+        _jdump(path, d)
         self.assertTrue(self.start("app-activate", "demo", REL_LOCK, token=TOKEN_A)["ok"])
         self.assertGreater(self.marker()["expires"], time_now() + m.DEPLOY_TTL - 60)
 
@@ -930,6 +930,16 @@ class DeployMarker(unittest.TestCase):
 def time_now():
     import time
     return time.time()
+
+
+def _jload(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def _jdump(path, d):
+    with open(path, "w") as f:
+        json.dump(d, f)
 
 
 def glob_jobs(d):
