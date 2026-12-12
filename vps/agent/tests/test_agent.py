@@ -12,10 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 
-from vpsctl_harness import AGENT, MAILCHECKER_LIKE, load_vpsctl, spec_copy, write_spec
+from vpsctl_harness import AGENT, MAILCHECKER_LIKE, capture, load_vpsctl, spec_copy, write_spec
 
 
 def _bytes(path):
@@ -2008,6 +2009,141 @@ class Preflight(unittest.TestCase):
         self.assertIn("Không kích hoạt; bản cũ vẫn phục vụ.", out)
         self.assertNotIn("systemctl start", out)
         self.assertNotIn("▸ ghi", out)
+
+    # -- ước lượng RAM và đĩa (stub unit_mem, meminfo, du, shutil.disk_usage)
+
+    REL_NEW = "20261211-120000-abc1234"
+    REL_OLD = "20261210-090000-1111111"
+
+    def stub(self, cur=None, avail=10**12, free=10**13, rel_size=0):
+        m = self.m
+        m.DRY = False
+        m.unit_mem = lambda unit: cur
+        m.meminfo = lambda: {"available": avail}
+        m.du = lambda path, timeout=30: rel_size
+        patcher = unittest.mock.patch.object(shutil, "disk_usage", lambda p: types.SimpleNamespace(total=10**14, used=0, free=free))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def activate_pf(self, spec, state, rel=None):
+        """preflight_activate: trả (None, dòng in ra) nếu đạt, hoặc (câu từ chối, dòng in ra)."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                self.m.preflight_activate(spec, rel or self.REL_NEW, state)
+                return None, buf.getvalue()
+            except self.m.Fail as e:
+                return str(e), buf.getvalue()
+
+    def test_preflight_estimate_bluegreen_uses_current_usage_capped_by_memory_max(self):
+        st = {"active": self.REL_OLD}
+        self.stub(cur=200 * MIB, avail=400 * MIB)   # min(400, max(250, 150)) + 150 = 400 MiB
+        err, out = self.activate_pf(spec_copy(), st)
+        self.assertIsNone(err, out)
+        self.assertIn("RAM trống ~400 MB (cần ~400 MB)", out)
+        self.stub(cur=200 * MIB, avail=400 * MIB - 1)
+        err, _ = self.activate_pf(spec_copy(), st)
+        self.assertIn("RAM trống ~399 MB, cần ~400 MB", err)
+        self.stub(cur=100 * MIB, avail=300 * MIB)   # max(125, 150) + 150 = 300 MiB: sàn 150 MiB
+        self.assertIsNone(self.activate_pf(spec_copy(), st)[0])
+        self.stub(cur=100 * MIB, avail=300 * MIB - 1)
+        self.assertIn("cần ~300 MB", self.activate_pf(spec_copy(), st)[0])
+        self.stub(cur=390 * MIB, avail=550 * MIB - 1)   # 1,25 x 390 vượt MemoryMax 400M nên bị chặn ở 400 + 150
+        self.assertIn("cần ~550 MB", self.activate_pf(spec_copy(), st)[0])
+
+    def test_preflight_estimate_without_reading_falls_back_to_memory_max_or_300(self):
+        st = {"active": self.REL_OLD}
+        self.stub(cur=None, avail=550 * MIB - 1)   # MemoryMax 400M + 150
+        self.assertIn("cần ~550 MB", self.activate_pf(spec_copy(), st)[0])
+        self.stub(cur=None, avail=450 * MIB - 1)   # không MemoryMax: 300 + 150
+        self.assertIn("cần ~450 MB", self.activate_pf(spec_copy(memory_max=None), st)[0])
+        self.stub(cur=None, avail=450 * MIB)
+        self.assertIsNone(self.activate_pf(spec_copy(memory_max=None), {})[0])   # deploy đầu tiên
+        self.stub(cur=(1 << 64) - 1, avail=450 * MIB)   # cgroup không giới hạn báo UINT64_MAX: coi như không có số đo
+        self.assertIsNone(self.activate_pf(spec_copy(memory_max=None), st)[0])
+
+    def test_preflight_same_release_restart_adds_old_instance_usage_to_available(self):
+        st = {"active": self.REL_NEW}
+        self.stub(cur=200 * MIB, avail=200 * MIB)   # cần 400 MiB, trống 200 + bản cũ đang giữ 200
+        self.assertIsNone(self.activate_pf(spec_copy(), st, self.REL_NEW)[0])
+        self.stub(cur=200 * MIB, avail=200 * MIB - 1)
+        self.assertIsNotNone(self.activate_pf(spec_copy(), st, self.REL_NEW)[0])
+        self.stub(cur=200 * MIB, avail=200 * MIB)   # bản khác bản đang chạy thì KHÔNG được cộng
+        self.assertIsNotNone(self.activate_pf(spec_copy(), {"active": self.REL_OLD}, self.REL_NEW)[0])
+
+    def test_preflight_static_only_skips_memory_but_checks_disk(self):
+        spec = spec_copy(python=None, memory_max=None, proxy=[], shared=[])
+        self.stub(avail=0, free=500 * MIB)
+        err, out = self.activate_pf(spec, None)
+        self.assertIsNone(err, out)
+        self.assertNotIn("RAM trống", out)
+        self.assertIn("đĩa trống ~500 MB (cần ~500 MB): đủ", out)
+        self.stub(avail=0, free=500 * MIB - 1)
+        self.assertIn("Đĩa trống ~499 MB, cần ~500 MB", self.activate_pf(spec, None)[0])
+
+    def test_preflight_disk_need_is_twice_release_size_over_500_mib(self):
+        st = {"active": self.REL_OLD}
+        spec = spec_copy(python=None, memory_max=None, proxy=[], shared=[])
+        self.stub(free=1000 * MIB, rel_size=300 * MIB)   # 2 x 300 > 500
+        self.assertIsNone(self.activate_pf(spec, st)[0])
+        self.stub(free=600 * MIB - 1, rel_size=300 * MIB)
+        self.assertIn("Đĩa trống ~599 MB, cần ~600 MB", self.activate_pf(spec, st)[0])
+
+    def test_preflight_refusal_in_job_changes_nothing(self):
+        m = self.m
+        write_spec(m, spec_copy(), {"active": self.REL_OLD, "port": 8100, "previous": None, "history": []})
+        os.makedirs(m.app_dir("demo", "releases", self.REL_NEW, "frontend", "dist"))
+        with open(m.app_dir("demo", "releases", self.REL_NEW, "frontend", "dist", "index.html"), "w") as f:
+            f.write("x")
+        self.stub(cur=200 * MIB, avail=MIB)
+        calls = []
+        m.sh = lambda *a, **k: calls.append(("sh", a)) or 0
+        m.write_file = lambda *a, **k: calls.append(("write_file", a))
+        m.site_probe = lambda s: calls.append(("site_probe", s["name"])) or {}
+        m.run = lambda argv, **k: calls.append(("run", argv)) or (0, "")
+        out = capture(m.job_app_activate, "demo", self.REL_NEW)
+        self.assertIn("!! Fail: RAM trống ~1 MB, cần ~400 MB", out)
+        self.assertIn("Không kích hoạt; bản cũ vẫn phục vụ.", out)
+        self.assertEqual([], [c for c in calls if c[0] in ("sh", "write_file", "site_probe")], calls)
+        self.assertEqual([], [c for c in calls if c[0] == "run" and c[1][:2] in (["systemctl", "start"], ["systemctl", "restart"], ["systemctl", "reload"])])
+        self.assertEqual(self.REL_OLD, m.app_state("demo")["active"])
+
+    # -- prepare: chỉ đĩa
+
+    def prepare_pf(self, spec, state):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                self.m.preflight_prepare(spec, state)
+                return None, buf.getvalue()
+            except self.m.Fail as e:
+                return str(e), buf.getvalue()
+
+    def test_preflight_prepare_refuses_one_byte_below_and_passes_at_equality(self):
+        spec, st = spec_copy(), {"active": self.REL_OLD}
+        self.stub(free=800 * MIB, rel_size=400 * MIB)   # max(500, 800) MiB
+        err, out = self.prepare_pf(spec, st)
+        self.assertIsNone(err, out)
+        self.assertIn("đĩa trống ~800 MB (cần ~800 MB): đủ", out)
+        self.assertNotIn("RAM", out)
+        self.stub(free=800 * MIB - 1, rel_size=400 * MIB)
+        err, _ = self.prepare_pf(spec, st)
+        self.assertIn("Đĩa trống ~799 MB, cần ~800 MB", err)
+        self.assertTrue(err.endswith("Không kích hoạt; bản cũ vẫn phục vụ."), err)
+
+    def test_preflight_prepare_without_active_release_needs_500_mib(self):
+        spec = spec_copy()
+        self.stub(free=500 * MIB, rel_size=999 * MIB)   # không có release đang chạy thì không đo kích thước
+        self.assertIsNone(self.prepare_pf(spec, {})[0])
+        self.stub(free=500 * MIB - 1)
+        self.assertIn("cần ~500 MB", self.prepare_pf(spec, {})[0])
+
+    def test_preflight_dry_without_overrides_prints_one_skip_line_in_activate_and_prepare(self):
+        m = self.m
+        write_spec(m, spec_copy(), {"active": self.REL_OLD, "port": 8100, "previous": None, "history": []})
+        line = "▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử"
+        self.assertEqual(1, capture(m.job_app_activate, "demo", self.REL_NEW).count(line))
+        self.assertEqual(1, capture(m.job_app_prepare, "demo").count(line))
 
 
 if __name__ == "__main__":
