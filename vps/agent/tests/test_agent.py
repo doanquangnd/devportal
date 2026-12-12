@@ -458,6 +458,155 @@ class Locks(unittest.TestCase):
         self.assertIn("✔ Xong", out)
 
 
+    # ---- cờ heavy trong JOB_KINDS
+
+    HEAVY = ("php-install", "php-ext", "redis-install", "pg-install", "fail2ban-install", "apt-update", "node-install",
+             "uv-install", "app-prepare", "app-ci-deploy", "app-backup", "backup-all", "app-restore")
+    LIGHT = ("app-activate", "app-init", "app-ssl", "app-delete", "app-adopt-cleanup", "php-tune")
+
+    def test_every_job_kind_is_a_triple_with_bool_heavy(self):
+        for kind, v in self.m.JOB_KINDS.items():
+            self.assertEqual(len(v), 3, kind)
+            self.assertIsInstance(v[2], bool, kind)
+
+    def test_heavy_flags(self):
+        for kind in self.HEAVY:
+            self.assertTrue(self.m.JOB_KINDS[kind][2], kind + " phải là việc nặng")
+        for kind in self.LIGHT:
+            self.assertFalse(self.m.JOB_KINDS[kind][2], kind + " không phải việc nặng")
+
+    def test_lock_names_order_heavy_then_app(self):
+        self.assertEqual(self.m.lock_names("app-prepare", ["demo", "-", "-"]), ["heavy", "app-demo"])
+        self.assertEqual(self.m.lock_names("app-activate", ["demo", REL_LOCK]), ["app-demo"])
+        self.assertEqual(self.m.lock_names("php-install", ["8.3"]), ["heavy"])
+        self.assertEqual(self.m.lock_names("swappiness", []), [])
+
+    def test_heavy_busy_refuses_heavy_but_not_light_job(self):
+        m = self.m
+        held = m.try_lock("heavy")
+        res = m.main(["job-start", "php-install", "8.3"])
+        self.assertFalse(res["ok"], res)
+        self.assertIn("Đang có thao tác khác chạy (việc nặng", res["error"])
+        res = m.main(["job-start", "app-activate", "demo", REL_LOCK])
+        self.assertTrue(res["ok"], "app-activate không nặng, app rảnh thì vẫn chạy: %s" % res)
+        held.close()
+
+    # ---- kernel nhả khóa khi tiến trình giữ bị giết
+
+    def test_sigkill_of_holder_releases_lock_immediately(self):
+        import signal
+        os.makedirs(self.m.LOCK_DIR, mode=0o700, exist_ok=True)
+        code = ("import fcntl,sys,time\n"
+                "f=open(%r,'a+')\nfcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+                "print('ok',flush=True)\ntime.sleep(60)\n") % (os.path.join(self.m.LOCK_DIR, "app-demo.lock"),)
+        child = subprocess.Popen([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        self.addCleanup(child.stdout.close)
+        self.assertEqual(child.stdout.readline().strip(), "ok")
+        with self.assertRaises(self.m.Busy):
+            self.m.try_lock("app-demo")
+        child.send_signal(signal.SIGKILL)
+        child.wait(timeout=10)
+        self.m.try_lock("app-demo").close()
+
+    # ---- không tự kẹt khi hàm job gọi lồng nhau
+
+    def test_ci_deploy_function_does_not_self_deadlock_with_locks_held(self):
+        import threading
+        m = self.m
+        held = [m.try_lock("heavy"), m.try_lock("app-demo")]
+        err = []
+
+        def go():
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.job_app_ci_deploy("demo", "0123456789abcdef0123456789abcdef01234567")
+            except Exception as e:   # noqa: BLE001
+                err.append(e)
+
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "job_app_ci_deploy kẹt khi harness đang giữ heavy + app-demo")
+        self.assertEqual(err, [])
+        for f in held:
+            f.close()
+
+    # ---- CI: pre-check trước khi ghi artifact, mỗi commit một file
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def test_ci_upload_path_is_per_commit(self):
+        m = self.m
+        p = m.ci_upload_path("demo", self.SHA)
+        self.assertTrue(p.endswith("demo-%s.upload.tar.gz" % self.SHA[:12]), p)
+        self.assertNotEqual(p, m.ci_upload_path("demo", "f" * 40))
+        self.assertEqual(os.path.dirname(p), m.CI_DIR)
+
+    def _ci(self, *args, data=b""):
+        m = self.m
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin = io.TextIOWrapper(io.BytesIO(data))
+        buf = io.StringIO()
+        sys.stdout = buf
+        try:
+            try:
+                m.cmd_ci(list(args))
+            except SystemExit as e:
+                return e.code, buf.getvalue()
+            return None, buf.getvalue()
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+
+    def test_ci_deploy_refused_before_upload_written_when_app_busy(self):
+        m = self.m
+        write_spec(m, spec_copy(build={"where": "local", "dir": "frontend", "cmd": "pnpm run build",
+                                       "out": "frontend/dist", "env_files": []}))
+        held = m.try_lock("app-demo")
+        code, out = self._ci("demo", "deploy " + self.SHA, data=b"x" * 64)
+        self.assertEqual(code, 1, out)
+        self.assertIn("✘ Đang có thao tác khác chạy (app demo)", out)
+        self.assertEqual([f for f in (os.listdir(m.CI_DIR) if os.path.isdir(m.CI_DIR) else []) if "upload" in f], [])
+        held.close()
+
+    def test_ci_deploy_removes_upload_when_job_start_fails(self):
+        m = self.m
+        write_spec(m, spec_copy(build={"where": "local", "dir": "frontend", "cmd": "pnpm run build",
+                                       "out": "frontend/dist", "env_files": []}))
+
+        def boom(argv, timeout=20, check=False, merge=False):
+            if argv and argv[0] == "systemd-run":
+                raise m.Fail("systemd-run lỗi")
+            return 0, ""
+
+        m.run = boom
+        code, out = self._ci("demo", "deploy " + self.SHA, data=b"x" * 64)
+        self.assertEqual(code, 1, out)
+        self.assertEqual([f for f in os.listdir(m.CI_DIR) if "upload" in f], [], "job-start lỗi thì phải xóa file upload")
+
+    def test_ci_deploy_job_reads_and_removes_the_per_commit_upload(self):
+        m = self.m
+        write_spec(m, spec_copy(build={"where": "local", "dir": "frontend", "cmd": "pnpm run build",
+                                       "out": "frontend/dist", "env_files": []}))
+        m.DRY = False
+        m.git_fetch = lambda s: os.path.join(self.tmp, "repo.git")
+        m.job_app_prepare = lambda name, ref, opt: REL_LOCK
+        m.job_app_activate = lambda name, rel: None
+        got = []
+        m.install_static = lambda s, rel, data: got.append(data) or {"files": 1, "bytes": 1}
+        os.makedirs(m.CI_DIR, mode=0o700, exist_ok=True)
+        up = m.ci_upload_path("demo", self.SHA)
+        other = m.ci_upload_path("demo", "f" * 40)
+        for path, body in ((up, b"mine"), (other, b"theirs")):
+            with open(path, "wb") as f:
+                f.write(body)
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.job_app_ci_deploy("demo", self.SHA)
+        self.assertEqual(got, [b"mine"])
+        self.assertFalse(os.path.exists(up))
+        self.assertTrue(os.path.exists(other), "artifact của commit khác không được đụng tới")
+
+
 def glob_jobs(d):
     return [f for f in os.listdir(d) if f.endswith(".json")] if os.path.isdir(d) else []
 
