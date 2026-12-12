@@ -849,15 +849,16 @@ def _php_ext(p):
     return [p[0]] + sorted(set(p[1:]))
 
 
-# kind -> (kiểm tra tham số, tiêu đề, dùng apt?)
+# kind -> (kiểm tra tham số, tiêu đề, việc nặng?). Việc nặng (apt, build, backup/restore) chạy từng cái một
+# (khóa heavy); mọi kind app-* còn bị khóa theo app (khóa app-<tên>).
 JOB_KINDS = {
     "php-install": (_one_of(PHP_VERSIONS, "phiên bản PHP"), "Cài PHP-FPM {0}", True),
     "php-ext": (_php_ext, "PHP {0}: cài extension", True),
     "php-tune": (_one_of(PHP_VERSIONS, "phiên bản PHP"), "PHP-FPM {0}: pool tiết kiệm RAM", False),
     "redis-install": (_none, "Cài Redis", True),
     "pg-install": (_one_of(PG_VERSIONS, "phiên bản PostgreSQL"), "Cài PostgreSQL {0}", True),
-    "node-install": (_one_of(NODE_MAJORS, "phiên bản Node"), "Cài Node {0}", False),
-    "uv-install": (_none, "Cài uv (Python)", False),
+    "node-install": (_one_of(NODE_MAJORS, "phiên bản Node"), "Cài Node {0}", True),
+    "uv-install": (_none, "Cài uv (Python)", True),
     "fail2ban-install": (_none, "Cài fail2ban (chặn dò mật khẩu SSH)", True),
     "mysql-tune": (_none, "MySQL: cấu hình cho RAM 2GB", False),
     "swappiness": (_none, "Kernel: vm.swappiness=10", False),
@@ -2416,7 +2417,7 @@ def cmd_app_pydiff(args):
 
 JOB_KINDS.update({
     "app-init": (_app_only, "App {0}: khởi tạo (user, thư mục, deploy key, Python)", False),
-    "app-prepare": (_app_prepare_args, "App {0}: chuẩn bị release", False),
+    "app-prepare": (_app_prepare_args, "App {0}: chuẩn bị release", True),
     "app-activate": (_app_rel, "App {0}: kích hoạt {1}", False),
     "app-ssl": (_app_only, "App {0}: chứng chỉ SSL", False),
     "app-adopt-cleanup": (_app_only, "App {0}: dọn unit cũ sau khi chuyển", False),
@@ -3441,9 +3442,9 @@ def job_app_delete(name, dbmode):
 
 JOB_KINDS.update({
     "app-db-create": (_app_only, "App {0}: tạo database", False),
-    "app-backup": (_app_only, "App {0}: backup", False),
-    "app-restore": (_restore_args, "App {0}: restore {1} ({2})", False),
-    "backup-all": (_none, "Backup mọi app", False),
+    "app-backup": (_app_only, "App {0}: backup", True),
+    "app-restore": (_restore_args, "App {0}: restore {1} ({2})", True),
+    "backup-all": (_none, "Backup mọi app", True),
     "backup-schedule": (_one_of(("on", "off"), "on|off"), "Lịch backup: {0}", False),
     "app-delete": (_app_delete_args, "App {0}: gỡ ({1})", False),
 })
@@ -3461,6 +3462,13 @@ JOB_KINDS.update({
 # Lỗi (kể cả health không đạt → giữ bản cũ) → job failed → cảnh báo Telegram có sẵn, kèm vài dòng log cuối.
 
 CI_DIR = STATE_DIR + "/ci"
+
+
+def ci_upload_path(name, sha):
+    """Artifact CI lưu theo từng commit: push thứ hai cùng lúc không ghi đè bản của deploy đang chờ."""
+    return os.path.join(CI_DIR, "%s-%s.upload.tar.gz" % (name, sha[:12]))
+
+
 RE_SHA40 = re.compile(r"^[0-9a-f]{40}$")
 RE_PUBKEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}$")
 
@@ -3606,8 +3614,15 @@ def cmd_ci(args):
     if len(words) != 2 or words[0] != "deploy" or not RE_SHA40.match(words[1]):
         _ci_out("✘ lệnh không cho phép. Chỉ có: buildenv | deploy <sha 40 ký tự>", 2)
     sha = words[1]
+    # Từ chối TRƯỚC khi nhận và ghi artifact: app hoặc việc nặng đang bận thì không đụng tới đĩa.
+    # Giới hạn đã biết: chuỗi deploy của dashboard (prepare → build → upload → activate) là nhiều job;
+    # phần chặn xuyên suốt chuỗi do dấu deploy theo app đảm nhiệm (xem deploy_acquire).
+    try:
+        lock_precheck("app-ci-deploy", [s["name"], sha])
+    except Fail as e:
+        _ci_out("✘ %s" % e, 1)
     os.makedirs(CI_DIR, mode=0o700, exist_ok=True)
-    up = os.path.join(CI_DIR, s["name"] + ".upload.tar.gz")
+    up = ci_upload_path(s["name"], sha)
     data = sys.stdin.buffer.read(300 << 20)
     if s.get("build"):
         if len(data) < 20:
@@ -3618,6 +3633,8 @@ def cmd_ci(args):
     try:
         jid = cmd_job_start(["app-ci-deploy", s["name"], sha])["job"]
     except Fail as e:
+        if os.path.exists(up):
+            os.unlink(up)
         _ci_out("✘ %s" % e, 1)
     meta = json.loads(read(os.path.join(CI_DIR, s["name"] + ".json"), "{}") or "{}")
     meta["last"] = {"job": jid, "sha": sha, "time": int(time.time())}
@@ -3652,7 +3669,7 @@ def _ci_deploy_args(p):
 
 def job_app_ci_deploy(name, sha):
     s = app_spec(name)
-    up = os.path.join(CI_DIR, name + ".upload.tar.gz")
+    up = ci_upload_path(name, sha)
     say("▶ Deploy từ GitHub Actions: commit %s" % sha[:10])
     try:
         if not DRY:
@@ -3674,7 +3691,7 @@ def job_app_ci_deploy(name, sha):
 
 
 JOB_KINDS.update({
-    "app-ci-deploy": (_ci_deploy_args, "App {0}: deploy từ GitHub ({1:.7})", False),
+    "app-ci-deploy": (_ci_deploy_args, "App {0}: deploy từ GitHub ({1:.7})", True),
 })
 
 JOB_FUNCS = {
