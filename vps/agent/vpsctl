@@ -9,6 +9,7 @@ Nguyên tắc (giống devctl của Dev Portal WSL):
 - chỉ dùng thư viện chuẩn của Python 3.10 (Ubuntu 22.04), không cài thêm gì.
 """
 import contextlib
+import copy
 import errno
 import fcntl
 import fnmatch
@@ -915,6 +916,7 @@ def running_jobs():
 # KHÔNG BAO GIỜ lấy khóa app/heavy trong hàm job: flock không reentrant, lần mở+khóa thứ hai trong cùng
 # tiến trình sẽ chờ mãi (job_app_ci_deploy → job_app_prepare → job_app_activate gọi lồng nhau).
 LOCK_DIR = STATE_DIR + "/locks"
+HELD_LOCKS = None   # tên khóa job đang chạy giữ (cmd__run đặt); None khi hàm job được gọi ngoài cmd__run
 
 
 class Busy(Fail):
@@ -954,6 +956,14 @@ def lock_names(kind, params):
         names.append("heavy")
     if kind.startswith("app-"):
         names.append("app-" + params[0])
+    elif kind in ("leftover-trash", "leftover-delete"):
+        owner = leftover_owner(params[0], params[1])
+        if owner:
+            names.append("app-" + owner)
+    elif kind == "trash-restore":
+        owner = trash_owner(params[0])
+        if owner:
+            names.append("app-" + owner)
     return names
 
 
@@ -1734,6 +1744,8 @@ RE_DOMAIN = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 RE_REPO = re.compile(r"^(git@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+\.git|https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+?(\.git)?)$")
 RE_GITREF = re.compile(r"^(?!.*\.\.)(?!/)[A-Za-z0-9._/-]{1,100}$")
 RE_REL_PATH = re.compile(r"^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._@/-]{1,200}$")
+RE_ADOPT_FROM = re.compile(r"^/(home|srv|var/www|opt)/[A-Za-z0-9._/-]{1,200}$")   # test thay được để dùng cây tạm
+RE_ADOPT_VHOST = re.compile(r"^/etc/nginx/(sites-available|sites-enabled|conf\.d)/[A-Za-z0-9._-]{1,120}$")
 RE_LOC = re.compile(r"^(= )?/[A-Za-z0-9._/-]{0,100}$")
 RE_CMD = re.compile(r"^[A-Za-z0-9 ._/=:,@+${}-]{1,300}$")
 
@@ -1815,9 +1827,9 @@ def app_validate(d, old=None):
     if a:
         _v(isinstance(a, dict), "adopt phải là object")
         aa = {"from": a.get("from") or None, "unit": a.get("unit") or None, "vhost": a.get("vhost") or None}
-        _v(aa["from"] is None or re.match(r"^/(home|srv|var/www|opt)/[A-Za-z0-9._/-]{1,200}$", aa["from"]) and ".." not in aa["from"], "adopt.from")
+        _v(aa["from"] is None or RE_ADOPT_FROM.match(aa["from"]) and ".." not in aa["from"], "adopt.from")
         _v(aa["unit"] is None or RE_UNIT.match(aa["unit"]), "adopt.unit")
-        _v(aa["vhost"] is None or re.match(r"^/etc/nginx/(sites-available|sites-enabled|conf\.d)/[A-Za-z0-9._-]{1,120}$", aa["vhost"]), "adopt.vhost")
+        _v(aa["vhost"] is None or RE_ADOPT_VHOST.match(aa["vhost"]), "adopt.vhost")
         s["adopt"] = aa
     else:
         s["adopt"] = None
@@ -4165,7 +4177,8 @@ def leftover_guard(typ, path):
             why.append("là thư mục home của user %s" % pw.pw_name)
             break
     try:
-        owner = _uid_name(os.lstat(path).st_uid)
+        # đường dẫn chưa tồn tại (đang khôi phục từ thùng rác): xét chủ của thư mục cha
+        owner = _uid_name(os.lstat(path if os.path.lexists(path) else (os.path.dirname(path.rstrip("/")) or "/")).st_uid)
         if owner in PROTECTED_USERS:
             why.append("thuộc user được bảo vệ (%s)" % owner)
     except OSError:
@@ -4690,7 +4703,8 @@ def trash_put(item, reason):
             raise Fail("bản nén không đọc lại được hoặc sai nội dung: nguồn còn nguyên")
         meta = {"id": tid, "type": item["type"], "item_id": item["id"], "rule": item["rule"], "app": item.get("app"),
                 "original_path": path, "uid": st.st_uid, "gid": st.st_gid, "mode": stat.S_IMODE(st.st_mode), "size": size,
-                "time": now, "expires_at": now + TRASH_KEEP, "reason": reason, "spec_field": item.get("spec_field")}
+                "time": now, "expires_at": now + TRASH_KEEP, "reason": reason, "spec_field": item.get("spec_field"),
+                "spec_value": item.get("spec_value")}
         tmp = man + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(meta, f, ensure_ascii=False, indent=1)
@@ -4730,21 +4744,87 @@ def cmd_trash_list(args):
     return {"items": items, "free": trash_free()}
 
 
+LEFT_ID_RE = {"unit": RE_LEFT_UNIT, "dir": RE_APP, "backup": RE_APP}
+LEFT_SPEC_FIELD = {"unit-adopted": "adopt.unit", "adopt-dir": "adopt.from", "vhost-adopted": "adopt.vhost"}
+PROBE_SETTLE = 2   # giây chờ trước khi đo lại site sau khi dọn (test đặt 0)
+
+
 def _leftover_args(p):
-    if len(p) != 2 or p[0] != "backup" or not RE_APP.match(p[1]):
-        raise Fail("tham số: backup <tên thư mục backup>")
+    if len(p) != 2 or p[0] not in LEFT_ID_RE or not LEFT_ID_RE[p[0]].match(p[1]):
+        raise Fail("tham số: <unit|dir|backup> <id>")
     return p
 
 
 JOB_KINDS["leftover-trash"] = (_leftover_args, "Dọn đồ còn sót: {0} {1}", True)
 
 
-def job_leftover_trash(typ, ident):
-    """Chuyển một mục còn sót vào thùng rác: chạy lại phát hiện, hàng rào, rồi mới nén và xóa nguồn."""
-    say("▶ Dọn đồ còn sót: %s %s" % (typ, ident))
+def leftover_owner(typ, ident):
+    """App sở hữu mục (để khóa app-<tên> và xoá khóa spec): dir → app trùng tên; unit/vhost → app đã chuyển xong mà
+    adopt.unit / adopt.vhost nhắc tới; backup → None. Đọc khoan dung: spec hỏng không làm hỏng việc xác định khóa."""
+    try:
+        if typ == "dir":
+            return ident if RE_APP.match(ident or "") and os.path.isfile(APPS_DIR + "/" + ident + ".json") else None
+        owner = None
+        for name, ad, done in _left_specs():
+            if not done:
+                continue
+            if typ == "unit" and ad.get("unit") == ident:
+                owner = name
+            elif typ == "vhost" and isinstance(ad.get("vhost"), str) and os.path.basename(ad["vhost"]) == ident:
+                owner = name
+        return owner
+    except Exception:
+        return None
+
+
+def _adopt_spec(name, key, value):
+    """Spec đã validate của app với adopt.<key> đặt thành value. Spec đang lưu được truyền làm `old` cho app_validate:
+    không có nó app_validate cấp lại cặp cổng (quét cả chính spec này) và site đang chạy mất cổng của nó."""
+    cur = load_spec(name)
+    d = copy.deepcopy(cur)
+    ad = dict(d.get("adopt") or {})
+    ad[key] = value
+    d["adopt"] = ad
+    return app_validate(d, cur)
+
+
+def _owner_lock_check(owner):
+    """Khóa app mà cmd__run đang giữ phải đúng app sở hữu mà job vừa xác định lại (không thì thử lại)."""
+    if HELD_LOCKS is None:
+        return
+    if [n[4:] for n in HELD_LOCKS if n.startswith("app-")] != ([owner] if owner else []):
+        raise Fail("app sở hữu đã đổi trong lúc chạy: thử lại")
+
+
+def _site_codes():
+    return {s["domain"]: site_code(s["domain"]) for s in all_specs() if s.get("domain")}
+
+
+def _ok_code(c):
+    return str(c)[:1] in ("2", "3")
+
+
+def _site_worse(before):
+    """[(domain, trước, sau)] của site đang 2xx/3xx mà giờ không còn."""
+    if PROBE_SETTLE and not DRY:
+        time.sleep(PROBE_SETTLE)
+    res = []
+    for d, b in before.items():
+        a = site_code(d)
+        say("  %s: trước %s → sau %s" % (d, b, a))
+        if _ok_code(b) and not _ok_code(a):
+            res.append((d, b, a))
+    return res
+
+
+def _left_prepare(typ, ident):
+    """Dùng chung cho dọn vào thùng rác và xoá vĩnh viễn: phát hiện lại, app sở hữu, hàng rào, chặn cứng, trường spec.
+    Trả (item, owner, key); key là khóa trong khối adopt cần xoá (None nếu mục không gắn với spec)."""
     item = next((c for c in leftover_detect(keep_guarded=True) if c["type"] == typ and c["id"] == ident), None)
     if item is None:
         raise Fail("không còn là mục còn sót: %s %s" % (typ, ident))
+    owner = leftover_owner(typ, ident)
+    _owner_lock_check(owner)
     refused = item.pop("guard")
     if refused:
         raise Fail("hàng rào an toàn từ chối %s %s: %s" % (typ, ident, "; ".join(refused)))
@@ -4752,13 +4832,143 @@ def job_leftover_trash(typ, ident):
     blocks = leftover_blocks(item)
     if blocks:
         raise Fail("còn đang dùng, không dọn: " + "; ".join(blocks))
+    field = LEFT_SPEC_FIELD.get(item["rule"]) if owner else None
+    key = None
+    if field:
+        key = field.split(".", 1)[1]
+        item["spec_field"] = field
+        item["spec_value"] = (load_spec(owner).get("adopt") or {}).get(key)
+        _adopt_spec(owner, key, None)   # kiểm tra trước khi đụng vào mục: spec không hợp lệ thì từ chối ngay
+    return item, owner, key
+
+
+def _left_after(item, owner, key):
+    """Sau khi nguồn đã biến mất: nạp lại systemd cho unit, rồi xoá trường adopt trong spec (việc CUỐI CÙNG)."""
+    if item["type"] == "unit":
+        sh(["systemctl", "daemon-reload"])
+        sh(["systemctl", "reset-failed", item["id"]], check=False)
+    if key:
+        spec_save(_adopt_spec(owner, key, None))
+        say("▸ spec %s: đã xoá adopt.%s" % (owner, key))
+
+
+def job_leftover_trash(typ, ident):
+    """Chuyển một mục còn sót vào thùng rác: chạy lại phát hiện, hàng rào, đo site, nén, xóa nguồn, xoá trường spec,
+    đo lại site (site xấu đi thì khôi phục từ bản nén vừa làm)."""
+    say("▶ Dọn đồ còn sót: %s %s" % (typ, ident))
+    item, owner, key = _left_prepare(typ, ident)
     if DRY:
         say("$ tar --numeric-owner --xattrs --acls -C %s -cf - %s | nice -n 19 ionice -c3 gzip -1 > %s/<id>.tar.gz.part"
             % (os.path.dirname(item["path"]), os.path.basename(item["path"]), TRASH_DIR))
         say("$ gzip -t, tar -tzf, ghi manifest, đổi tên .part, rồi rm -rf --one-file-system (DRY: không làm gì)")
         return
+    before = _site_codes()
+    say("▶ Site đang chạy (đo trước): " + (", ".join("%s=%s" % kv for kv in before.items()) or "không có"))
     tid = trash_put(item, "Còn sót sau khi chuyển app (%s)" % item["rule"])
+    _left_after(item, owner, key)
+    worse = _site_worse(before)
+    if worse:
+        d, b, a = worse[0]
+        say("✘ site %s xấu đi sau khi dọn: khôi phục từ %s" % (d, tid))
+        trash_restore_entry(tid)
+        raise Fail("Site %s đổi từ %s sang %s sau khi dọn: đã khôi phục lại" % (d, b, a))
     say("✔ đã chuyển vào thùng rác: %s (giữ 7 ngày)" % tid)
+
+
+def trash_manifest(tid):
+    """Manifest của một mục thùng rác, đã kiểm tra hình dạng. Fail nếu id sai, mục không còn hoặc manifest hỏng."""
+    if not isinstance(tid, str) or not RE_TRASH_ID.match(tid):
+        raise Fail("mã thùng rác không hợp lệ")
+    man = TRASH_DIR + "/" + tid + ".json"
+    if not os.path.isfile(man):
+        raise Fail("không có mục %s trong thùng rác" % tid)
+    try:
+        d = json.loads(read(man))
+    except ValueError:
+        raise Fail("manifest của %s hỏng" % tid)
+    if not isinstance(d, dict) or d.get("id") != tid or d.get("type") not in LEFTOVER_TYPES \
+            or not isinstance(d.get("original_path"), str) or not d["original_path"].startswith("/"):
+        raise Fail("manifest của %s không hợp lệ" % tid)
+    return d
+
+
+def trash_owner(tid):
+    """App cần khóa khi khôi phục mục này: app ghi trong manifest nếu spec của nó còn. Không bao giờ raise."""
+    try:
+        app = trash_manifest(tid).get("app")
+        if isinstance(app, str) and RE_APP.match(app) and os.path.isfile(APPS_DIR + "/" + app + ".json"):
+            return app
+    except Exception:
+        pass
+    return None
+
+
+def _archive_ok(arc, base):
+    """Mọi thành viên của bản nén phải là <base> hoặc nằm dưới <base>/, không tuyệt đối, không có thành phần '..'."""
+    t = subprocess.Popen(["tar", "-tzf", arc], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         env={"PATH": RUN_PATH, "LC_ALL": "C.UTF-8"}, text=True, errors="replace")
+    n, ok = 0, True
+    for ln in t.stdout:
+        ln = ln.rstrip("\n")
+        if ln.startswith("/") or ".." in ln.split("/") or not (ln == base or ln.startswith(base + "/")):
+            ok = False
+            break
+        n += 1
+    t.stdout.close()
+    if not ok:
+        t.kill()
+    return t.wait() == 0 and ok and n >= 1
+
+
+def trash_restore_entry(tid):
+    """Đưa mục từ thùng rác về đúng chỗ cũ (chủ, quyền như cũ). Từ chối nếu chỗ cũ đã có lại, hàng rào không cho, hoặc bản nén
+    có thành viên trốn ra ngoài tên của mục. Đặt lại trường spec nếu app còn và trường đang trống. Unit chỉ nạp lại systemd
+    (không enable, không start). Trả manifest."""
+    man = trash_manifest(tid)
+    typ, path = man["type"], man["original_path"].rstrip("/") or "/"
+    arc = TRASH_DIR + "/" + tid + ".tar.gz"
+    if not os.path.isfile(arc):
+        raise Fail("mục %s không còn bản nén" % tid)
+    base, parent = os.path.basename(path), os.path.dirname(path)
+    if os.path.lexists(path):
+        raise Fail("%s đã có lại ở chỗ cũ: không khôi phục" % path)
+    why = leftover_guard(typ, path)
+    if why:
+        raise Fail("hàng rào an toàn từ chối khôi phục %s: %s" % (path, "; ".join(why)))
+    if not base or not _archive_ok(arc, base):
+        raise Fail("bản nén %s có thành viên ngoài %s hoặc không đọc được: không giải nén" % (tid, base))
+    if not os.path.isdir(parent):
+        raise Fail("thư mục cha %s không còn: không khôi phục" % parent)
+    say("▸ khôi phục %s về %s" % (tid, path))
+    sh(["tar", "--numeric-owner", "--xattrs", "--acls", "-xpzf", arc, "-C", parent])
+    if not os.path.lexists(path):
+        raise Fail("giải nén xong mà %s không xuất hiện: mục vẫn còn trong thùng rác" % path)
+    if typ == "unit":
+        sh(["systemctl", "daemon-reload"])
+    _left_reset_spec(man, path)
+    for f in (arc, TRASH_DIR + "/" + tid + ".json"):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+    return man
+
+
+def _left_reset_spec(man, path):
+    """Đặt lại adopt.<key> của app sở hữu khi app còn và trường đang trống. Lỗi ở đây chỉ cảnh báo: file đã về đúng chỗ."""
+    app, field = man.get("app"), man.get("spec_field")
+    if field not in LEFT_SPEC_FIELD.values() or not isinstance(app, str) or not RE_APP.match(app) \
+            or not os.path.isfile(APPS_DIR + "/" + app + ".json"):
+        return
+    key = field.split(".", 1)[1]
+    try:
+        if (load_spec(app).get("adopt") or {}).get(key):
+            return
+        val = man.get("spec_value") or (man.get("item_id") if key == "unit" else path)
+        spec_save(_adopt_spec(app, key, val))
+        say("▸ spec %s: đã đặt lại adopt.%s" % (app, key))
+    except Fail as e:
+        say("⚠ không đặt lại được adopt.%s của %s: %s" % (key, app, e))
 
 
 JOB_FUNCS = {
@@ -4778,6 +4988,7 @@ JOB_FUNCS = {
 
 def cmd__run(args):
     """Chạy bên trong unit vpsctl-job-<id> (do job-start tạo). In log ra stdout, ghi mã thoát vào <id>.exit."""
+    global HELD_LOCKS
     args, token = split_chain_token(args)
     if len(args) < 2 or not RE_JOB.match(args[0]) or args[1] not in JOB_KINDS:
         raise Fail("tham số _run không hợp lệ")
@@ -4788,7 +4999,9 @@ def cmd__run(args):
     held = []   # giữ tham chiếu tới lúc nhả: đóng file là nhả khóa
     try:
         token = deploy_start(kind, params, token)   # dấu deploy (chuỗi dashboard / CI) trước, rồi tới flock
-        held = [try_lock(n) for n in lock_names(kind, params)]
+        HELD_LOCKS = lock_names(kind, params)   # job dọn đồ so lại app sở hữu với khóa đang giữ (HELD_LOCKS)
+        for n in HELD_LOCKS:
+            held.append(try_lock(n))   # lần lấy sau bị Busy thì khóa đã lấy vẫn nằm trong held để được nhả
         JOB_FUNCS[kind](*params)
         say("\n✔ Xong (%ds)" % (time.monotonic() - t0))
     except Fail as e:
@@ -4801,6 +5014,7 @@ def cmd__run(args):
     # lúc đó khóa và dấu phải đã đúng trạng thái (không đợi tiến trình thoát hẳn).
     for f in held:
         f.close()
+    HELD_LOCKS = None
     deploy_finish(kind, params, token, code)
     if not DRY:
         with open(job_paths(jid)[2], "w") as f:

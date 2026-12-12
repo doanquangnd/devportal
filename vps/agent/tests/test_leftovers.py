@@ -8,6 +8,7 @@ Không bao giờ quét hay sửa /etc/systemd, /etc/nginx, /home hay /var/backup
 import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -174,9 +175,10 @@ class Tracer(LeftoverBase):
         self.assertTrue(os.path.exists(src))
         self.assertFalse(os.path.exists(m.TRASH_DIR))
 
-    def test_tracer_params_check_accepts_only_backup_with_app_name(self):
+    def test_tracer_params_check_accepts_known_types_with_matching_ids(self):
         m = self.m
-        for bad in ([], ["backup"], ["unit", "x.service"], ["backup", "Bad Name"], ["backup", "a/b"], ["backup", "a", "b"]):
+        for bad in ([], ["backup"], ["unit", "x"], ["unit", "../x.service"], ["dir", "Bad Name"], ["backup", "Bad Name"],
+                    ["backup", "a/b"], ["backup", "a", "b"], ["nope", "a"]):
             with self.assertRaises(m.Fail, msg=bad):
                 m.JOB_KINDS["leftover-trash"][0](list(bad))
         self.assertEqual(m.JOB_KINDS["leftover-trash"][0](["backup", "baktest"]), ["backup", "baktest"])
@@ -734,6 +736,250 @@ class Blocks(LeftoverBase):
                     alltext += fh.read()
         self.assertNotIn("MARKER-INSIDE-CONTENT", alltext)
         self.assertNotIn("MARKER-REF-LINE", alltext)
+
+
+class Removal(LeftoverBase):
+    """Dọn unit, thư mục cũ, vhost: khóa app sở hữu, chặn cứng, đo site trước/sau, spec xoá cuối cùng, tự khôi phục
+    khi site xấu đi, và giữ nguyên cặp cổng của app (blocker đã duyệt của kế hoạch 01-12)."""
+
+    def setUp(self):
+        super().setUp()
+        m = self.m
+        os.makedirs(os.path.join(self.old, "backend"))
+        os.makedirs(os.path.join(self.old, "dist"))
+        m.PROTECTED_USERS = ("fakeprot",)
+        m.PROBE_SETTLE = 0
+        # app_validate chỉ nhận /home|/srv|... và /etc/nginx/...: cho phép cây tạm của test (app_validate vẫn chạy thật)
+        m.RE_ADOPT_FROM = re.compile(r"^/[A-Za-z0-9._/-]{1,300}$")
+        m.RE_ADOPT_VHOST = re.compile(r"^/[A-Za-z0-9._/-]{1,300}$")
+        self.sh_calls = []
+        real_sh = m.sh
+
+        def rec(argv, check=True, env=None, cwd=None):
+            self.sh_calls.append(list(argv))
+            if argv[0] == "systemctl":
+                return 0
+            return real_sh(argv, check=check, env=env, cwd=cwd)
+
+        m.sh = rec
+        self.codes = {}
+
+        def site(d):
+            seq = self.codes.get(d, ["200"])
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        m.site_code = site
+
+    def repo(self, name="demo"):
+        repo = os.path.join(self.m.APPS_ROOT, name, "repo.git")
+        os.makedirs(os.path.dirname(repo), exist_ok=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        kw = dict(check=True, env=env, capture_output=True, text=True)
+        subprocess.run(["git", "init", "-q", "--bare", repo], **kw)
+        tree = subprocess.run(["git", "--git-dir", repo, "mktree"], input="", **kw).stdout.strip()
+        sha = subprocess.run(["git", "--git-dir", repo, "commit-tree", tree, "-m", "x"], **kw).stdout.strip()
+        subprocess.run(["git", "--git-dir", repo, "update-ref", "refs/remotes/origin/main", sha], **kw)
+
+    def adopted_unit(self):
+        self.adopt(unit="old-app.service")
+        return unit_file(self.m, "old-app.service", wd=os.path.join(self.old, "backend"))
+
+    def entries(self, suffix=".json"):
+        d = self.m.TRASH_DIR
+        return sorted(n for n in os.listdir(d) if n.endswith(suffix)) if os.path.isdir(d) else []
+
+    def adopt_block(self, name="demo"):
+        return self.m.load_spec(name)["adopt"]
+
+    def spec_disk(self, name="demo"):
+        with open(os.path.join(self.m.APPS_DIR, name + ".json")) as fh:
+            return json.load(fh)
+
+    def restore(self, tid):
+        with open(os.path.join(self.tmp, "restore.out"), "w") as fh, contextlib.redirect_stdout(fh):
+            return self.m.trash_restore_entry(tid)
+
+    def called(self, *argv):
+        return list(argv) in self.sh_calls
+
+    # ---- tracer: unit và thư mục cũ đi hết đường
+
+    def test_unit_adopted_end_to_end_clears_only_adopt_unit_last(self):
+        m = self.m
+        f = self.adopted_unit()
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(f))
+        self.assertTrue(self.called("systemctl", "daemon-reload"), self.sh_calls)
+        self.assertTrue(any(c[:2] == ["systemctl", "reset-failed"] for c in self.sh_calls), self.sh_calls)
+        self.assertEqual(self.adopt_block(), {"from": self.old, "unit": None, "vhost": None})
+        ents = self.entries()
+        self.assertEqual(len(ents), 1)
+        self.assertIn("-unit-old-app.service", ents[0])
+        with open(os.path.join(m.TRASH_DIR, ents[0])) as fh:
+            meta = json.load(fh)
+        self.assertEqual((meta["spec_field"], meta["spec_value"], meta["app"]), ("adopt.unit", "old-app.service", "demo"))
+        order = [c[:2] for c in self.sh_calls if c[0] in ("systemctl", "nice")]
+        self.assertLess(order.index(["nice", "-n"]), order.index(["systemctl", "daemon-reload"]), "nguồn bị xoá trước khi nạp lại systemd")
+
+    def test_adopt_dir_end_to_end_clears_only_adopt_from(self):
+        self.adopt(unit="old-app.service")
+        os.chmod(self.old, 0o750)
+        put(os.path.join(self.old, "backend", "main.py"), "print(1)\n", 0o640)
+        self.repo()
+        code, out = self.run_job("dir", "demo")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertEqual(self.adopt_block(), {"from": None, "unit": "old-app.service", "vhost": None})
+        ents = self.entries()
+        self.assertEqual(len(ents), 1)
+        self.assertIn("-dir-demo", ents[0])
+        self.assertFalse(any(c[:2] == ["systemctl", "daemon-reload"] for c in self.sh_calls), "dir không cần nạp lại systemd")
+
+    def test_unit_orphan_without_owner_leaves_every_spec_untouched(self):
+        m = self.m
+        unit_file(m, "old-app.service", wd=os.path.join(self.tmp, "gone"))
+        write_spec(m, spec_copy(adopt=None), {"active": "r1"})
+        before = self.spec_disk()
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.spec_disk(), before)
+        self.assertTrue(self.called("systemctl", "daemon-reload"))
+        self.assertEqual(len(self.entries()), 1)
+
+    # ---- site xấu đi thì tự khôi phục
+
+    def test_probe_worse_after_trash_restores_source_spec_and_fails(self):
+        f = self.adopted_unit()
+        os.chmod(f, 0o640)
+        before_spec = self.spec_disk()
+        self.codes = {"demo.example.com": ["200", "502"]}
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("đổi từ 200 sang 502 sau khi dọn: đã khôi phục lại", out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o640)
+        self.assertEqual(self.adopt_block()["unit"], "old-app.service")
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(self.entries(".tar.gz"), [])
+        self.assertEqual(self.spec_disk()["ports"], before_spec["ports"])
+
+    def test_probe_not_worse_when_site_was_already_down(self):
+        self.adopted_unit()
+        self.codes = {"demo.example.com": ["502", "502"]}
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 0, out)
+
+    # ---- blocker đã duyệt: ports giữ nguyên qua xoá và khôi phục
+
+    def assertSameRender(self, a, b):
+        m = self.m
+        self.assertEqual(a["ports"], [8100, 8101])
+        self.assertEqual(b["ports"], a["ports"])
+        self.assertEqual(m.render_vhost(a, "20260101-000000-abcdef0", a["ports"][0]),
+                         m.render_vhost(b, "20260101-000000-abcdef0", b["ports"][0]))
+        self.assertEqual(m.render_unit(a), m.render_unit(b))
+
+    def test_without_old_app_validate_would_move_the_ports(self):
+        """Chứng minh rủi ro có thật: app_validate không có old cấp lại cặp cổng (mailchecker 8100/8101 → 8102/8103)."""
+        self.adopted_unit()
+        cur = self.m.load_spec("demo")
+        self.assertEqual(self.m.app_validate(cur)["ports"], [8102, 8103])
+        self.assertEqual(self.m.app_validate(cur, cur)["ports"], [8100, 8101])
+
+    def test_ports_vhost_and_unit_are_identical_after_clear_and_after_restore_for_unit(self):
+        m = self.m
+        self.adopted_unit()
+        before = m.load_spec("demo")
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 0, out)
+        cleared = m.load_spec("demo")
+        self.assertSameRender(before, cleared)
+        self.assertEqual(self.spec_disk()["ports"], [8100, 8101])
+        self.assertEqual(cleared, dict(before, adopt=dict(before["adopt"], unit=None)),
+                         "ngoài adopt.unit, không trường nào của spec được đổi")
+        self.restore(self.entries()[0][:-5])
+        restored = m.load_spec("demo")
+        self.assertSameRender(before, restored)
+        self.assertEqual(restored, before)
+        self.assertEqual(self.spec_disk()["ports"], [8100, 8101])
+
+    def test_ports_vhost_and_unit_are_identical_after_clear_and_after_restore_for_dir(self):
+        m = self.m
+        self.adopt()
+        put(os.path.join(self.old, "backend", "main.py"), "x")
+        self.repo()
+        before = m.load_spec("demo")
+        code, out = self.run_job("dir", "demo")
+        self.assertEqual(code, 0, out)
+        cleared = m.load_spec("demo")
+        self.assertSameRender(before, cleared)
+        self.assertEqual(cleared, dict(before, adopt=dict(before["adopt"], **{"from": None})))
+        self.restore(self.entries()[0][:-5])
+        restored = m.load_spec("demo")
+        self.assertSameRender(before, restored)
+        self.assertEqual(restored, before)
+
+    def test_adopt_spec_helper_passes_old_even_with_other_apps_present(self):
+        m = self.m
+        self.adopted_unit()
+        write_spec(m, spec_copy(name="other", domain="other.example.com", ports=[8102, 8103], adopt=None), {"active": "r"})
+        self.assertEqual(m._adopt_spec("demo", "unit", None)["ports"], [8100, 8101])
+        self.assertEqual(m._adopt_spec("other", "unit", "x.service")["ports"], [8102, 8103])
+
+    # ---- khóa app sở hữu
+
+    def test_lock_names_carry_the_owner_app(self):
+        m = self.m
+        self.adopted_unit()
+        self.assertEqual(m.lock_names("leftover-trash", ["dir", "demo"]), ["heavy", "app-demo"])
+        self.assertEqual(m.lock_names("leftover-trash", ["unit", "old-app.service"]), ["heavy", "app-demo"])
+        self.assertEqual(m.lock_names("leftover-trash", ["unit", "other.service"]), ["heavy"])
+        self.assertEqual(m.lock_names("leftover-trash", ["backup", "baktest"]), ["heavy"])
+        self.assertEqual(m.leftover_owner("backup", "demo"), None)
+
+    def test_owner_changed_between_lock_and_job_fails_and_changes_nothing(self):
+        m = self.m
+        f = self.adopted_unit()
+        with unittest.mock.patch.object(m, "leftover_owner", side_effect=["demo", None]):
+            code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("app sở hữu đã đổi trong lúc chạy", out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(self.adopt_block()["unit"], "old-app.service")
+
+    def test_job_runs_under_the_owner_lock_so_a_second_job_for_that_app_is_busy(self):
+        m = self.m
+        self.adopted_unit()
+        held = m.try_lock("app-demo")
+        try:
+            code, out = self.run_job("unit", "old-app.service")
+        finally:
+            held.close()
+        self.assertEqual(code, 1, out)
+        self.assertIn("app demo", out)
+        self.assertEqual(self.entries(), [])
+
+    def test_second_trash_of_the_same_unit_fails_and_changes_nothing(self):
+        self.adopted_unit()
+        self.assertEqual(self.run_job("unit", "old-app.service")[0], 0)
+        before = (self.entries(), self.spec_disk())
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertIn("không còn là mục còn sót", out)
+        self.assertEqual((self.entries(), self.spec_disk()), before)
+
+    def test_invalid_spec_refuses_before_anything_is_removed(self):
+        m = self.m
+        f = self.adopted_unit()
+        d = self.spec_disk()
+        d["domain"] = "not a domain"
+        write_spec(m, d, {"active": "r", "adopted": 1})
+        code, out = self.run_job("unit", "old-app.service")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.entries(), [])
 
 
 if __name__ == "__main__":
