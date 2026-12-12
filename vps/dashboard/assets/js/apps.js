@@ -1,14 +1,14 @@
 /* VPS Portal: tab App — danh sách app, khai báo (JSON), deploy (chuẩn bị → build local → tải lên → kích hoạt), release, log. */
-import { $, esc, fmtBytes, get, post, toast, toastResult } from './core.js';
-import { openCon } from './manage.js';
+import { $, ago, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
+import { openCon, trayAdd, trayAppend, trayOpen, trayStatus } from './manage.js';
 
 let ctx = null;
 let apps = null;
 let running = false;      // đang chạy chuỗi deploy (không cho bấm chồng)
 
-const tag = (cls, text, title = '') => `<span class="tag ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 const sid = () => encodeURIComponent(ctx.cur());
-const when = (t) => (t ? new Date(t * 1000).toLocaleString('vi-VN') : '–');
+/** báo trang app (apppage.js) tải lại dữ liệu của app này */
+const changed = (name) => document.dispatchEvent(new CustomEvent('vps:app-changed', { detail: name }));
 
 const TEMPLATE = {
   name: 'demo',
@@ -27,41 +27,46 @@ const TEMPLATE = {
 };
 
 /* ---------- danh sách ---------- */
+/** Tải danh sách app; báo cho sidebar / Tổng quan qua sự kiện vps:apps. */
+export async function fetchApps() {
+  const id = ctx.cur();
+  const r = await get('apps', '&id=' + sid()).catch((e) => ({ ok: false, error: e.message }));
+  if (id !== ctx.cur()) return { ok: false, stale: true };
+  if (r.ok) { apps = r.apps; document.dispatchEvent(new CustomEvent('vps:apps', { detail: apps })); }
+  return r;
+}
+/** Mức + nhãn trạng thái của một app (dùng chung: bảng app, sidebar, Tổng quan). */
+export function appState(a) {
+  if (!a.active) return ['', 'chưa deploy'];
+  if (a.state === 'static') return ['ok', 'đang phục vụ'];
+  return a.state === 'active' ? ['ok', 'đang chạy'] : ['bad', a.state === 'inactive' ? 'đã tắt' : a.state === 'failed' ? 'lỗi' : a.state || '?'];
+}
 export async function loadApps() {
   const box = $('#c-apps');
-  const r = await get('apps', '&id=' + sid()).catch((e) => ({ ok: false, error: e.message }));
+  const r = await fetchApps();
+  if (r.stale) return;
   if (!r.ok) { box.innerHTML = `<h2>App</h2><div class="err">${esc(r.error)}</div>`; return; }
-  apps = r.apps;
-  const state = (a) => {
-    if (!a.active) return tag('', 'chưa chạy');
-    if (a.state === 'static') return tag('ok', 'static');
-    return a.state === 'active' ? tag('ok', 'đang chạy') : tag('bad', a.state || '?');
-  };
-  box.innerHTML = `<div class="chart-head"><h2>App</h2><div class="actions">
+  box.innerHTML = `<div class="chart-head"><h2>Tất cả app</h2><div class="actions">
       <button type="button" class="sm" data-a="reload">Tải lại</button>
       <button type="button" class="sm primary" data-a="new">Thêm app</button></div></div>
     ${apps.length ? `<div class="scroll"><table>
-      <tr><th>App</th><th>Trạng thái</th><th>Release</th><th>RAM</th><th></th></tr>
+      <tr><th>App</th><th>Trạng thái</th><th>Release đang chạy</th><th class="num">RAM</th><th></th></tr>
       ${apps.map((a) => `<tr>
-        <td><b>${esc(a.name)}</b> <span class="muted small">${esc(a.type)}</span><br>
-          <a href="${a.ssl ? 'https' : 'http'}://${esc(a.domain)}/" target="_blank" rel="noopener" class="small">${esc(a.domain)}</a>
-          ${a.ssl ? '' : tag('warn', 'chưa SSL')}</td>
-        <td>${state(a)}${a.port ? ` <span class="muted small mono">:${a.port}</span>` : ''}${+a.restarts ? ' ' + tag('warn', a.restarts + ' lần restart') : ''}</td>
-        <td class="small">${a.release ? `<span class="mono">${esc((a.release.sha || '').slice(0, 7))}</span> ${esc(a.release.subject || '')}<br><span class="muted">${when(a.release.time)}</span>` : '–'}</td>
-        <td class="small">${a.memory ? fmtBytes(a.memory) : '–'}</td>
+        <td><a class="row-title" href="${ctx.href('app', a.name)}">${esc(a.name)}</a> <span class="muted small">${esc(a.type)}</span>
+          <div class="small"><a href="${a.ssl ? 'https' : 'http'}://${esc(a.domain)}/" target="_blank" rel="noopener">${esc(a.domain)}</a>
+          ${a.ssl ? '' : tag('warn', 'chưa SSL')}</div></td>
+        <td>${tag(...appState(a))}${+a.restarts ? ' ' + tag('warn', a.restarts + ' lần tự chạy lại') : ''}</td>
+        <td class="small">${a.release ? `<span class="mono">${esc((a.release.sha || '').slice(0, 7))}</span> ${esc(a.release.subject || '')}<div class="muted">${esc(ago(a.release.time))}</div>` : '<span class="muted">chưa có</span>'}</td>
+        <td class="num small">${a.memory ? fmtBytes(a.memory) : '–'}</td>
         <td><div class="actions nowrap">
+          <a class="btn sm" href="${ctx.href('app', a.name)}">Mở</a>
           <button type="button" class="sm primary" data-a="deploy" data-app="${esc(a.name)}">Deploy</button>
-          <button type="button" class="sm" data-a="detail" data-app="${esc(a.name)}">Chi tiết</button>
-          <button type="button" class="sm" data-a="logs" data-app="${esc(a.name)}">Log</button>
-          ${a.active && a.type.includes('python') ? (a.state === 'active'
-            ? `<button type="button" class="sm danger" data-a="stop" data-app="${esc(a.name)}">Tắt</button>`
-            : `<button type="button" class="sm" data-a="start" data-app="${esc(a.name)}">Bật</button>`) : ''}
         </div></td></tr>`).join('')}</table></div>`
-      : '<div class="muted">Chưa có app. Bấm "Thêm app" để khai báo (hoặc tạo từ một unit đang chạy).</div>'}`;
+      : '<div class="empty-state"><b>Chưa có app</b><div class="muted">Khai báo app (repo, domain, cách chạy) rồi deploy từ git. Có thể tạo từ một unit systemd đang chạy.</div><button type="button" class="primary" data-a="new">Thêm app</button></div>'}`;
 }
 
 /* ---------- khai báo (JSON) ---------- */
-async function editApp(name) {
+export async function editApp(name) {
   let spec = TEMPLATE, title = 'Thêm app';
   if (name) {
     const r = await get('app', `&id=${sid()}&app=${encodeURIComponent(name)}`);
@@ -93,6 +98,8 @@ async function editApp(name) {
     toast(r.out);
     d.close();
     loadApps();
+    changed(s.name);
+    if (!name) location.hash = ctx.href('app', s.name);
   });
 }
 
@@ -136,90 +143,12 @@ async function scanToSpec(unit) {
   toast('Đã điền gợi ý: kiểm tra lại trước khi lưu', 'ok', 5000);
 }
 
-/* ---------- chi tiết: deploy key, release, thao tác ---------- */
-async function detail(name) {
-  const r = await get('app', `&id=${sid()}&app=${encodeURIComponent(name)}`);
-  if (!r.ok) { toastResult(r); return; }
-  const s = r.spec, st = r.state || {};
-  const d = $('#dlg');
-  d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(820px,94vw)">
-    <div class="head"><b>App ${esc(name)}</b> <span class="muted small">${esc(s.domain)}</span></div>
-    <div class="kv">
-      <div>Thư mục</div><div class="mono small">/srv/apps/${esc(name)}</div>
-      <div>User</div><div class="mono small">${esc(s.user)}</div>
-      <div>Cổng</div><div class="mono small">${esc(s.ports.join(' / '))}${st.port ? ` (đang dùng ${st.port})` : ''}</div>
-      <div>Vhost</div><div class="mono small">${esc(r.vhost)}</div>
-      <div>Deploy key</div><div>${r.deploy_key ? `<div class="mono small" style="word-break:break-all">${esc(r.deploy_key)}</div>
-        <div class="muted small">Dán vào GitHub → repo → Settings → Deploy keys (chỉ đọc).</div>` : '<span class="muted">chưa có (bấm Khởi tạo)</span>'}</div>
-      <div>Push-to-deploy</div><div>${ciCell(r)}</div>
-      ${s.adopt ? `<div>Chuyển từ</div><div class="small"><span class="mono">${esc(s.adopt.from || '')}</span> · unit <span class="mono">${esc(s.adopt.unit || '')}</span>
-        ${st.adopted ? tag('ok', 'đã chuyển ' + when(st.adopted)) : tag('warn', 'chưa chuyển')}</div>` : ''}
-    </div>
-    <div class="actions" style="margin:10px 0">
-      <button type="button" class="sm" data-d="app-init">Khởi tạo / cập nhật (user, thư mục, key, Python)</button>
-      <button type="button" class="sm" data-d="edit">Sửa khai báo</button>
-      ${st.active ? '<button type="button" class="sm" data-d="app-ssl">SSL (certbot)</button>' : ''}
-      ${st.adopted && s.adopt?.unit ? '<button type="button" class="sm" data-d="app-adopt-cleanup">Dọn unit cũ</button>' : ''}
-    </div>
-    <h3 class="invh">Release</h3>
-    ${r.releases.length ? `<div class="scroll"><table><tr><th>Release</th><th>Commit</th><th>Static</th><th></th></tr>
-      ${r.releases.map((x) => `<tr><td class="mono small">${esc(x.id)}${x.id === st.active ? ' ' + tag('ok', 'đang chạy') : x.id === st.previous ? ' ' + tag('', 'trước') : ''}</td>
-        <td class="small"><span class="mono">${esc((x.sha || '').slice(0, 7))}</span> ${esc(x.subject || '')}</td>
-        <td class="small">${esc(x.static || '–')}</td>
-        <td>${x.id !== st.active ? `<button type="button" class="sm" data-d="activate" data-rel="${esc(x.id)}">${x.static === 'pending' ? 'Build + kích hoạt' : 'Kích hoạt'}</button>` : ''}</td></tr>`).join('')}</table></div>`
-      : '<div class="muted">Chưa có release.</div>'}
-    <div class="actions" style="justify-content:flex-end;margin-top:10px"><button value="cancel" formnovalidate>Đóng</button></div>
-  </form>`;
-  d.showModal();
-  d.querySelector('form').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-d]');
-    if (!b) return;
-    const k = b.dataset.d;
-    if (k === 'edit') { d.close(); editApp(name); return; }
-    if (k.startsWith('ci-')) { ciAction(name, s, r, k, d); return; }
-    if (k === 'activate') {
-      const x = r.releases.find((y) => y.id === b.dataset.rel);
-      d.close();
-      if (s.static && x.static === 'pending') deployChain(name, s, { rel: x.id });
-      else if (confirm(`Kích hoạt release ${x.id} (${(x.sha || '').slice(0, 7)})?\nBản mới chạy song song, health OK mới chuyển nginx: không gián đoạn.`)) deployChain(name, s, { rel: x.id, activateOnly: true });
-      return;
-    }
-    const msg = {
-      'app-init': `Khởi tạo app ${name}?\nTạo user ${s.user} (nếu chưa có), /srv/apps/${name}, deploy key, chép file shared từ bản cũ (nếu có), cài Python ${s.python?.version || ''} bằng uv.\nKhông đụng site đang chạy.`,
-      'app-ssl': `Lấy/kiểm tra chứng chỉ Let's Encrypt cho ${s.domain}?\nDNS phải trỏ về VPS. nginx chỉ reload.`,
-      'app-adopt-cleanup': `Gỡ file unit cũ ${s.adopt?.unit} (chuyển vào backup)? Thư mục mã nguồn cũ vẫn giữ.`,
-    }[k];
-    if (!confirm(msg)) return;
-    d.close();
-    deployChain(name, s, { job: k });
-  });
-}
-
 /* ---------- push-to-deploy (GitHub Actions) ---------- */
-function ciCell(r) {
-  const c = r.ci || {};
-  const gh = /github\.com[:/]/.test(r.spec.repo || '');
-  if (!c.enabled) {
-    return `<span class="muted small">tắt</span>
-      <div class="actions" style="margin-top:4px">
-        ${gh ? '<button type="button" class="sm" data-d="ci-on-gh">Bật (đặt secrets bằng gh)</button>' : ''}
-        <button type="button" class="sm" data-d="ci-on">Bật (tự chép secrets)</button></div>
-      <div class="muted small">Push lên <span class="mono">${esc(r.spec.branch)}</span> → GitHub Actions build → VPS deploy. Key riêng chỉ chạy được deploy của app này.</div>`;
-  }
-  const l = c.last;
-  return `${tag('ok', 'bật')} <span class="mono small">${esc(c.fingerprint || '')}</span>
-    <div class="small">${l ? `Lần cuối: ${when(l.time)} · commit <span class="mono">${esc(l.sha.slice(0, 7))}</span> · job <span class="mono">${esc(l.job)}</span>` : '<span class="muted">chưa có lần deploy nào từ GitHub</span>'}</div>
-    <div class="actions" style="margin-top:4px">
-      <button type="button" class="sm" data-d="ci-yaml">Workflow</button>
-      ${gh ? '<button type="button" class="sm" data-d="ci-on-gh">Đổi key (gh)</button>' : '<button type="button" class="sm" data-d="ci-on">Đổi key</button>'}
-      <button type="button" class="sm" data-d="ci-off">Tắt</button></div>`;
-}
-
-function copyBtn(id) {
+export function copyBtn(id) {
   return `<button type="button" class="sm" data-copy="${id}">Chép</button>`;
 }
 
-function ciShow(name, res) {
+export function ciShow(name, res) {
   const d = $('#dlg');
   const sec = res.secrets ? Object.entries(res.secrets) : [];
   d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(820px,94vw)">
@@ -242,28 +171,35 @@ function ciShow(name, res) {
   d.showModal();
 }
 
-async function ciAction(name, s, r, k, d) {
+export async function ciAction(name, s, r, k, d = null) {
+  d = d || { close() {} };
   if (k === 'ci-yaml') { d.close(); ciShow(name, { workflow: r.ci.workflow, path: r.ci.path, repo: r.ci.repo }); return; }
   if (k === 'ci-off') {
-    if (!confirm(`Tắt push-to-deploy của ${name}?\nGỡ key GitHub Actions khỏi VPS: workflow trên GitHub sẽ báo lỗi kết nối cho tới khi bật lại.`)) return;
+    if (!(await ask({ title: `Tắt push-to-deploy của ${name}?`, danger: true, ok: 'Tắt',
+      body: 'Gỡ key GitHub Actions khỏi VPS. Bật lại sẽ sinh key mới và phải đặt lại secret VPS_SSH_KEY.',
+      impact: ['Lần push tới: workflow trên GitHub báo lỗi kết nối, VPS không deploy', 'Site đang chạy không bị ảnh hưởng'] }))) return;
     d.close();
     toastResult(await post('ci-disable', { id: ctx.cur(), app: name }));
+    changed(name);
     return;
   }
   const gh = k === 'ci-on-gh';
   const again = r.ci?.enabled ? '\nKey cũ bị thay: workflow dùng key cũ sẽ không vào được nữa.' : '';
-  if (!confirm(gh
-    ? `Bật push-to-deploy cho ${name}?\n- Sinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name})\n- Đặt secrets VPS_HOST, VPS_PORT, VPS_SSH_KEY, VPS_KNOWN_HOSTS cho repo bằng gh${again}`
-    : `Bật push-to-deploy cho ${name}?\nSinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name}); private key hiện một lần để chép vào GitHub.${again}`)) return;
+  if (!(await ask({ title: `${r.ci?.enabled ? 'Đổi key' : 'Bật'} push-to-deploy cho ${name}?`, ok: r.ci?.enabled ? 'Đổi key' : 'Bật', danger: !!r.ci?.enabled,
+    body: gh ? `Sinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name}), rồi đặt 4 secrets cho repo bằng gh.`
+      : `Sinh key mới, gắn lên VPS (chỉ chạy được deploy của ${name}). Private key hiện một lần để chép vào GitHub.`,
+    impact: again ? ['Key cũ bị thay: workflow dùng key cũ không vào được nữa'] : [] }))) return;
   d.close();
   const res = await post('ci-enable', { id: ctx.cur(), app: name, gh });
   if (!res.ok) { toastResult(res); return; }
+  changed(name);
   ciShow(name, res);
 }
 
 /* ---------- chuỗi deploy ---------- */
-function deployDialog(name) {
-  const a = apps.find((x) => x.name === name);
+export function deployDialog(name) {
+  const a = apps?.find((x) => x.name === name);
+  if (!a) { toast('Chưa tải danh sách app', 'warn'); return; }
   const d = $('#dlg');
   d.innerHTML = `<form method="dialog" class="newform">
     <div class="head"><b>Deploy ${esc(name)}</b></div>
@@ -284,13 +220,10 @@ function deployDialog(name) {
   }, { once: true });
 }
 
-const out = (t) => {
-  const pre = $('#con-out');
-  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  pre.textContent += t;
-  if (atBottom) pre.scrollTop = pre.scrollHeight;
-};
-const status = (h) => { $('#con-status').innerHTML = h; };
+/* chuỗi deploy ghi log + trạng thái vào mục của nó trong khay việc */
+let chain = null;
+const out = (t) => trayAppend(chain, t);
+const status = (h, state = null) => trayStatus(chain, h, state);
 
 /** Theo dõi một job (VPS hoặc local) tới khi xong. Trả { ok, text }. */
 function waitJob(kind, id) {
@@ -319,11 +252,13 @@ async function vpsJob(kind, params) {
   return waitJob('vps', r.job);
 }
 
-async function deployChain(name, spec, o) {
-  if (running) { toast('Đang có chuỗi deploy chạy', 'err'); return; }
+export async function deployChain(name, spec, o) {
+  if (running) { toast('Đang có một chuỗi deploy chạy: đợi xong (xem khay việc góc dưới)', 'warn'); return; }
   running = true;
-  openCon(o.job ? `App ${name}` : `Deploy ${name}`, '<div class="muted small">Job chạy trên VPS / máy này. Đóng cửa sổ không dừng job đang chạy, nhưng các bước tiếp theo sẽ không được bắt đầu.</div>');
-  status(tag('acc', 'đang chạy…'));
+  const title = o.job ? { 'app-init': `App ${name}: khởi tạo`, 'app-ssl': `App ${name}: SSL`, 'app-adopt-cleanup': `App ${name}: dọn unit cũ` }[o.job] || `App ${name}`
+    : o.activateOnly ? `Kích hoạt ${name} (${o.rel})` : `Deploy ${name}`;
+  chain = trayAdd(title, 'c' + Date.now(), '<div class="muted small">Các bước chạy trên VPS / máy này. Đóng cửa sổ không dừng việc: theo dõi ở khay việc góc dưới.</div>');
+  trayOpen(chain);
   let ok = false;
   try {
     if (o.job) { ok = (await vpsJob(o.job, [name])).ok; return; }
@@ -348,24 +283,25 @@ async function deployChain(name, spec, o) {
     ok = (await vpsJob('app-activate', [name, rel])).ok;
   } finally {
     running = false;
-    status(ok ? tag('ok', 'hoàn tất') : tag('bad', 'dừng do lỗi (xem log ở trên)'));
+    status(ok ? tag('ok', 'hoàn tất') : tag('bad', 'dừng do lỗi (xem log ở trên)'), ok ? 'done' : 'failed');
     loadApps();
+    changed(name);
   }
 }
 
 /* ---------- log ---------- */
-function appLogs(name) {
+export function appLogs(name) {
   openCon('Log app ' + name, `<div class="actions" style="margin-bottom:8px">
       <select id="al-kind"><option value="app">Tiến trình (journal)</option><option value="error">nginx error</option><option value="access">nginx access</option></select>
       <select id="al-n"><option>100</option><option selected>300</option><option>1000</option></select>
       <button type="button" class="sm" id="al-reload">Tải lại</button></div>`);
   const load = async () => {
-    status('đang tải…');
+    $('#con-status').textContent = 'đang tải…';
     const r = await get('app-logs', `&id=${sid()}&app=${encodeURIComponent(name)}&kind=${$('#al-kind').value}&n=${$('#al-n').value}`).catch((e) => ({ ok: false, error: e.message }));
     const pre = $('#con-out');
     pre.textContent = r.ok ? (r.text || '(trống)') : '';
     pre.scrollTop = pre.scrollHeight;
-    status(r.ok ? '' : `<span class="err">${esc(r.error)}</span>`);
+    $('#con-status').innerHTML = r.ok ? '' : `<span class="err">${esc(r.error)}</span>`;
   };
   $('#al-reload').onclick = load;
   $('#al-kind').onchange = load;
@@ -373,21 +309,26 @@ function appLogs(name) {
   load();
 }
 
-async function power(name, action) {
-  if (action === 'stop' && !confirm(`Tắt tiến trình của ${name}?\nAPI của app sẽ trả lỗi 502 cho tới khi bật lại (phần static vẫn phục vụ).`)) return;
+export async function power(name, action) {
+  if (action === 'stop' && !(await ask({ title: `Tắt tiến trình của ${name}?`, danger: true, ok: 'Tắt',
+    body: 'Tiến trình dừng cho tới khi bấm Bật. Không tự chạy lại khi máy khởi động.',
+    impact: ['API của app trả lỗi 502', 'Phần static (trang web) vẫn phục vụ', 'Cảnh báo "tiến trình app dừng" có thể được gửi'] }))) return;
   const r = await post('app-power', { id: ctx.cur(), app: name, action });
   toastResult(r);
   loadApps();
+  changed(name);
 }
 
 export function initApps(c) {
   ctx = c;
-  $('#subtabs').addEventListener('click', (e) => { if (e.target.closest('[data-sub=apps]')) loadApps(); });
+  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'apps') loadApps(); });
   $('#c-apps').addEventListener('click', (e) => {
     const b = e.target.closest('[data-a]');
-    if (!b) return;
-    const a = b.dataset.app;
-    ({ reload: () => loadApps(), new: () => editApp(null), deploy: () => deployDialog(a), detail: () => detail(a),
-       logs: () => appLogs(a), stop: () => power(a, 'stop'), start: () => power(a, 'start') })[b.dataset.a]?.();
+    if (b) appCmd(b.dataset.a, b.dataset.app);
   });
+}
+/** Thao tác app, gọi được từ trang khác (Tổng quan, sidebar). */
+export function appCmd(k, a) {
+  ({ reload: () => loadApps(), new: () => editApp(null), deploy: () => deployDialog(a), detail: () => { location.hash = ctx.href('app', a); },
+     logs: () => appLogs(a), stop: () => power(a, 'stop'), start: () => power(a, 'start') })[k]?.();
 }

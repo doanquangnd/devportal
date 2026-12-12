@@ -17,6 +17,28 @@ export const num = (n) => Number(n ?? 0).toLocaleString('vi-VN');
 export const pct = (a, b) => (b ? Math.min(100, Math.round(a / b * 100)) : 0);
 export const level = (p) => (p >= 90 ? 'bad' : p >= 75 ? 'warn' : '');
 
+/* ---------- Nhãn trạng thái: luôn có biểu tượng + chữ, không chỉ dựa vào màu ----------
+ * ok ✓ · warn ▲ · bad ✕ · acc (đang chạy / thông tin) · '' (trung tính).
+ * Ký hiệu mà module cũ tự ghi ở đầu chữ được thay bằng ký hiệu chuẩn của mức đó. */
+const ICON = { ok: '✓', warn: '▲', bad: '✕' };
+export function tag(cls, text, title = '') {
+  const lv = String(cls || '').split(' ')[0];
+  let t = String(text ?? '');
+  if (ICON[lv]) t = t.replace(/^\s*[✓✔▲●✕✘]\s*/, '');
+  const icon = ICON[lv] ? `<span class="ic" aria-hidden="true">${ICON[lv]}</span>` : '';
+  return `<span class="tag ${esc(cls)}"${title ? ` title="${esc(title)}"` : ''}>${icon}${t ? `<span>${esc(t)}</span>` : `<span class="sr-only">${{ ok: 'ổn', warn: 'chú ý', bad: 'lỗi' }[lv] || ''}</span>`}</span>`;
+}
+/* trạng thái systemd → tiếng Việt */
+export const SVC_STATE = { running: 'đang chạy', exited: 'đã chạy xong', dead: 'đã dừng', inactive: 'đã dừng', failed: 'lỗi',
+  activating: 'đang khởi động', deactivating: 'đang dừng', reloading: 'đang nạp lại', 'auto-restart': 'đang thử chạy lại', waiting: 'đang chờ' };
+export const svcLabel = (s) => (s.active === 'active' ? SVC_STATE[s.sub] || s.sub : SVC_STATE[s.active] || s.active);
+export const svcLevel = (s) => (s.active === 'active' ? 'ok' : s.active === 'failed' || (s.enabled === 'enabled' && s.active === 'inactive') ? 'bad' : '');
+export const ago = (t) => {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 60 ? 'vừa xong' : s < 3600 ? `${Math.round(s / 60)} phút trước` : s < 86400 ? `${Math.round(s / 3600)} giờ trước`
+    : s < 7 * 86400 ? `${Math.round(s / 86400)} ngày trước` : new Date(t * 1000).toLocaleDateString('vi-VN');
+};
+
 
 /* ---------- Toast: thông báo ngắn góc dưới phải ---------- */
 export function toast(msg, type = 'ok', ms) {
@@ -49,11 +71,66 @@ export function toastResult(r, okMsg) {
   toast(r.ok ? text.split('\n')[0] : text, r.ok ? 'ok' : 'bad');
 }
 
+/* ---------- Hộp xác nhận (thay confirm() của trình duyệt) ----------
+ * ask('Câu hỏi?\nGiải thích…')  hoặc  ask({ title, body, impact: [..], danger, ok, typed })
+ * danger: nút xác nhận màu đỏ, con trỏ mặc định ở nút Hủy. typed: phải gõ đúng chuỗi này mới bấm được.
+ * Trả Promise<boolean>. */
+export function ask(o) {
+  if (typeof o === 'string') { const [t, ...rest] = o.split('\n'); o = { title: t, body: rest.join('\n') }; }
+  const { title, body = '', impact = [], danger = false, ok = 'Tiếp tục', cancel = 'Hủy', typed = null } = o;
+  let d = document.getElementById('ask');
+  if (!d) {
+    d = document.createElement('dialog');
+    d.id = 'ask';
+    d.className = 'ask';
+    d.dataset.nobusy = '';
+    d.setAttribute('aria-labelledby', 'ask-t');
+    d.setAttribute('aria-describedby', 'ask-b');
+    document.body.appendChild(d);
+  }
+  const para = (s) => String(s).split('\n').filter((x) => x.trim()).map((x) => `<p>${esc(x)}</p>`).join('');
+  d.classList.toggle('is-danger', danger);
+  d.innerHTML = `<form method="dialog">
+    <div class="ask-head">${danger ? '<span class="ask-ic" aria-hidden="true">!</span>' : ''}<h2 id="ask-t">${esc(title)}</h2></div>
+    <div id="ask-b" class="ask-body">${para(body)}
+      ${impact.length ? `<div class="ask-impact"><div class="small muted">Ảnh hưởng</div><ul>${impact.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      ${typed ? `<label class="fld"><span>Gõ <b class="mono">${esc(typed)}</b> để xác nhận</span><input type="text" id="ask-typed" autocomplete="off" spellcheck="false"></label>` : ''}</div>
+    <div class="actions ask-foot"><button value="cancel" formnovalidate>${esc(cancel)}</button>
+      <button value="ok" class="${danger ? 'danger solid' : 'primary'}" id="ask-ok"${typed ? ' disabled' : ''}>${esc(ok)}</button></div></form>`;
+  if (typed) d.querySelector('#ask-typed').addEventListener('input', (e) => { d.querySelector('#ask-ok').disabled = e.target.value.trim() !== typed; });
+  return new Promise((resolve) => {
+    d.returnValue = '';
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+    d.showModal();
+    (typed ? d.querySelector('#ask-typed') : danger ? d.querySelector('button[value=cancel]') : d.querySelector('#ask-ok')).focus();
+  });
+}
+
+/* ---------- Menu ⋯ (details.menu): đóng khi bấm ra ngoài / Esc / cuộn; menu trong bảng dùng vị trí cố định để không bị cắt ---------- */
+document.addEventListener('click', (e) => {
+  document.querySelectorAll('details.menu[open]').forEach((m) => {
+    if (!m.contains(e.target) || e.target.closest('.menu-actions button')) m.open = false;
+  });
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach((m) => { m.open = false; m.querySelector('summary').focus(); }); });
+document.addEventListener('toggle', (e) => {
+  const m = e.target;
+  if (!(m instanceof HTMLDetailsElement) || !m.classList.contains('rowmenu') || !m.open) return;
+  const r = m.querySelector('summary').getBoundingClientRect(), pop = m.querySelector('.menu-pop');
+  pop.style.position = 'fixed';
+  pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  pop.style.top = r.bottom + 8 + 'px';
+  const h = pop.offsetHeight;
+  if (r.bottom + 8 + h > innerHeight - 8) pop.style.top = Math.max(8, r.top - 8 - h) + 'px';
+}, true);
+addEventListener('scroll', () => document.querySelectorAll('details.rowmenu[open]').forEach((m) => { m.open = false; }), true);
+
 /* ---------- Nút đang chạy: nút vừa bấm bị khóa + hiện vòng xoay cho tới khi API trả lời ---------- */
 let lastBtn = null, lastAt = 0;
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
-  if (b) { lastBtn = b; lastAt = performance.now(); }
+  // nút trong hộp xác nhận không tính: vòng xoay phải hiện ở nút đã mở hộp xác nhận
+  if (b && !b.closest('[data-nobusy]')) { lastBtn = b; lastAt = performance.now(); }
 }, true);
 function claimButton() {
   // chỉ gắn với nút được bấm ngay trước đó (hộp thoại confirm có thể làm chậm vài giây)

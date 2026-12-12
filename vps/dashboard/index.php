@@ -375,52 +375,62 @@ if ($act !== '') {
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <title>VPS Portal</title>
 <script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
-<link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
 <link rel="stylesheet" href="assets/vendor/uPlot.min.css">
-<link rel="stylesheet" href="assets/vps.css?v=<?= (int) @filemtime(__DIR__ . '/assets/vps.css') ?>">
+<link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
 </head>
 <body>
-<aside class="sidebar" id="sidebar">
-  <div class="brand"><span class="logo">VP</span><span>VPS Portal</span></div>
-  <nav id="nav">
-    <div class="navgroup">Server</div>
-    <div id="srv-nav"></div>
-    <a data-tab="add" title="Thêm server"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Thêm server</span></a>
+<a class="skip" href="#main">Bỏ qua menu</a>
+<aside class="sidebar" id="sidebar" aria-label="Điều hướng">
+  <div class="brand"><span class="logo" aria-hidden="true">VP</span><span>VPS Portal</span></div>
+  <div class="srv-pick"><label for="srv-pick">Server</label><select id="srv-pick"></select></div>
+  <nav id="subtabs" aria-label="Trang của server">
+    <a data-sub="overview" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span class="nav-label">Tổng quan</span></a>
+    <div class="navgroup">App</div>
+    <div id="nav-apps"></div>
+    <a data-sub="apps" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span class="nav-label">Tất cả app</span></a>
+    <div class="navgroup">Máy chủ</div>
+    <a data-sub="monitor" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 7 4-14 3 7h4"/></svg><span class="nav-label">Giám sát</span></a>
+    <a data-sub="alerts" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg><span class="nav-label">Cảnh báo</span><span class="count" id="nav-alerts" hidden></span></a>
+    <a data-sub="services" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span class="nav-label">Dịch vụ</span></a>
+    <a data-sub="backup" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-label">Backup</span></a>
+    <a data-sub="install" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8l9 5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg><span class="nav-label">Cài phần mềm</span></a>
+    <a data-sub="security" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span class="nav-label">Bảo mật &amp; kiểm kê</span></a>
+    <a data-sub="jobs" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4M14 10v4M10 16v4"/></svg><span class="nav-label">Job</span></a>
   </nav>
   <div class="side-foot muted small">Dashboard chạy ở máy này, SSH vào VPS bằng user <span class="mono"><?= PANEL_USER ?></span>.</div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
-<div class="content">
+<div class="content" id="main" tabindex="-1">
 <header>
   <div class="top">
-    <button type="button" class="menubtn" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
-    <h1 id="page-title">VPS Portal</h1>
+    <button type="button" class="menubtn icon" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <div class="titles">
+      <h1 id="page-title">VPS Portal</h1>
+      <div class="srv-line" id="srv-line" hidden></div>
+    </div>
     <div class="bar-actions">
-      <span id="stamp"></span>
-      <label><input type="checkbox" id="auto" checked> <span>tự làm mới (30s)</span></label>
-      <button id="reload">Làm mới</button>
+      <span id="stamp" class="muted small" aria-live="polite"></span>
+      <label class="check small"><input type="checkbox" id="auto" checked> <span>Tự làm mới</span></label>
+      <button type="button" class="sm" id="reload">Làm mới</button>
+      <details class="menu" id="srv-menu" hidden>
+        <summary class="btn sm icon" aria-label="Thao tác với server"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
+        <div class="menu-pop" id="srv-menu-pop"></div>
+      </details>
     </div>
   </div>
 </header>
 
 <main id="tab-server" class="tab" hidden>
   <div class="banner" id="srv-banner" hidden></div>
-  <section class="card wide" id="c-head"></section>
-  <div class="segs subtabs wide" id="subtabs" role="tablist">
-    <button type="button" class="seg on" data-sub="overview">Tổng quan</button>
-    <button type="button" class="seg" data-sub="apps">App</button>
-    <button type="button" class="seg" data-sub="monitor">Giám sát</button>
-    <button type="button" class="seg" data-sub="backup">Backup</button>
-    <button type="button" class="seg" data-sub="install">Cài đặt</button>
-    <button type="button" class="seg" data-sub="inventory">Kiểm kê</button>
-    <button type="button" class="seg" data-sub="jobs">Job</button>
-  </div>
   <div class="contents" data-pane="overview">
+    <section class="card wide attn-card" id="c-attn"><h2>Cần chú ý</h2><div class="muted">đang kiểm tra…</div></section>
     <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
-    <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>
-    <section class="card" id="c-security"><h2>Bảo mật &amp; cấu hình</h2><div class="muted">đang tải…</div></section>
-    <section class="card" id="c-versions"><h2>Phần mềm đã cài</h2><div class="muted">đang tải…</div></section>
-    <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
+    <section class="card" id="c-ov-apps"><h2>App</h2><div class="muted">đang tải…</div></section>
+    <section class="card" id="c-ov-jobs"><h2>Việc gần đây</h2><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="app" hidden>
+    <section class="card wide ap-head" id="ap-head"><div class="muted">đang tải…</div></section>
+    <div class="contents" id="ap-body"></div>
   </div>
   <div class="contents" data-pane="apps" hidden>
     <section class="card wide" id="c-apps"><div class="muted">đang tải…</div></section>
@@ -428,7 +438,13 @@ if ($act !== '') {
   <div class="contents" data-pane="monitor" hidden>
     <section class="card wide" id="m-now"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="m-charts"></section>
+  </div>
+  <div class="contents" data-pane="alerts" hidden>
     <section class="card wide" id="m-alerts"><div class="muted">đang tải…</div></section>
+  </div>
+  <div class="contents" data-pane="services" hidden>
+    <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-ports"><h2>Cổng đang mở</h2><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="backup" hidden>
     <section class="card wide" id="c-backup"><div class="muted">đang tải…</div></section>
@@ -439,17 +455,18 @@ if ($act !== '') {
     <section class="card" id="c-i-runtime"></section>
     <section class="card" id="c-i-system"></section>
   </div>
-  <div class="contents" data-pane="inventory" hidden>
-    <section class="card wide" id="c-inv"><div class="muted">Bấm tab Kiểm kê để tải.</div></section>
+  <div class="contents" data-pane="security" hidden>
+    <section class="card wide" id="c-security"><h2>Tình trạng bảo mật</h2><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-audit"><h2>Kiểm tra bất thường</h2><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-inv"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="jobs" hidden>
     <section class="card wide" id="c-jobs"><div class="muted">đang tải…</div></section>
   </div>
 </main>
 
-<dialog id="con">
-  <div class="head"><b id="con-title"></b><button type="button" id="con-close">Đóng</button></div>
+<dialog id="con" aria-labelledby="con-title">
+  <div class="head"><b id="con-title"></b><button type="button" class="sm" id="con-close">Đóng</button></div>
   <div id="con-extra"></div>
   <pre class="log" id="con-out"></pre>
   <div class="muted" id="con-status" style="margin-top:8px"></div>

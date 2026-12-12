@@ -1,9 +1,11 @@
-/* VPS Portal: danh sách server, trạng thái một server (qua vpsctl status), thêm server. */
-import { $, $$, esc, fmtBytes, fmtDur, get, level, pct, post, toast, toastResult } from './core.js';
-import { initManage, onStatus, resetServer, serviceActions } from './manage.js';
-import { initApps } from './apps.js';
+/* VPS Portal: khung điều hướng (sidebar theo việc + địa chỉ #srv=…&p=…), trạng thái server (vpsctl status), thêm server. */
+import { $, $$, ago, ask, esc, fmtBytes, fmtDur, get, level, pct, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
+import { initManage, onStatus, resetServer, serviceActions, showSub, SUBS, currentSub } from './manage.js';
+import { appState, fetchApps, initApps } from './apps.js';
 import { initMonitor, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
+import { initOverview, loadOverview, renderOverview } from './overview.js';
+import { initAppPage, resetAppPage } from './apppage.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang xem
@@ -11,43 +13,99 @@ let st = null;           // trạng thái gần nhất { ok, ..., live, cached }
 let netPrev = null;      // để tính tốc độ mạng giữa hai lần làm mới
 let timer = null;
 
-const ago = (t) => {
-  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
-  return s < 60 ? `${s} giây trước` : s < 3600 ? `${Math.round(s / 60)} phút trước` : s < 86400 ? `${Math.round(s / 3600)} giờ trước` : new Date(t * 1000).toLocaleString('vi-VN');
-};
-const tag = (cls, text, title = '') => `<span class="tag ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
+const TITLES = { overview: 'Tổng quan', app: 'App', apps: 'Tất cả app', monitor: 'Giám sát', alerts: 'Cảnh báo', services: 'Dịch vụ', backup: 'Backup',
+  install: 'Cài phần mềm', security: 'Bảo mật & kiểm kê', jobs: 'Job' };
 
-/* ---------- điều hướng ---------- */
+/* ---------- địa chỉ: #srv=<id>&p=<trang>&app=<tên> | #add ---------- */
+function href(sub = 'overview', app = null, id = cur) {
+  const q = new URLSearchParams({ srv: id || '' });
+  if (sub && sub !== 'overview') q.set('p', sub);
+  if (app) q.set('app', app);
+  return '#' + q.toString();
+}
+function parseHash() {
+  const h = location.hash.slice(1);
+  if (h === 'add') return { view: 'add' };
+  const q = new URLSearchParams(h);
+  return { view: 'server', id: q.get('srv'), sub: q.get('p') || 'overview', app: q.get('app'), tab: q.get('t') };
+}
+function route() {
+  const r = parseHash();
+  if (r.view === 'add' || !servers.length) { show('add'); return; }
+  const id = servers.some((s) => s.id === r.id) ? r.id : servers[0].id;
+  const fresh = id !== cur;
+  if (fresh) show('server', id);
+  let sub = SUBS.includes(r.sub) ? r.sub : 'overview';
+  if (sub === 'app' && !r.app) sub = 'apps';
+  showSub(sub, r.app, r.tab);
+  if (fresh && sub !== 'overview' && sub !== 'apps') fetchApps();   // sidebar cần danh sách app
+  setTitle();
+  setSidebar(false);
+}
+window.addEventListener('hashchange', () => { if (/^#(srv=|add$)/.test(location.hash)) route(); });
+
+/* ---------- sidebar ---------- */
 function setSidebar(open) {
   document.body.classList.toggle('nav-open', open);
   $('#scrim').hidden = !open;
 }
 $('#menubtn').addEventListener('click', () => setSidebar(!document.body.classList.contains('nav-open')));
 $('#scrim').addEventListener('click', () => setSidebar(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setSidebar(false); $('#srv-menu').open = false; } });
 
 function show(view, id) {
   cur = view === 'server' ? id : null;
   $$('.tab').forEach((t) => (t.hidden = t.id !== 'tab-' + view));
-  $$('#nav a').forEach((a) => a.classList.toggle('on', view === 'server' ? a.dataset.srv === id : a.dataset.tab === view));
-  const s = servers.find((x) => x.id === id);
-  $('#page-title').textContent = view === 'server' ? (s?.name || id) : 'Thêm server';
-  document.title = $('#page-title').textContent + ' · VPS Portal';
-  history.replaceState(null, '', view === 'server' ? '#srv=' + id : '#add');
-  setSidebar(false);
-  if (view === 'server') { st = null; netPrev = null; resetServer(); resetMonitor(); renderServer(); loadStatus(); } else renderSetup();
+  $('#subtabs').hidden = view !== 'server';
+  $('#srv-menu').hidden = view !== 'server';
+  $('#srv-line').hidden = view !== 'server';
+  $('#srv-pick').value = view === 'server' ? id : '__add';
+  if (view === 'server') {
+    st = null; netPrev = null;
+    $('#nav-apps').innerHTML = '';
+    resetServer(); resetMonitor(); resetAppPage(); renderNav(); renderServer(); loadStatus();
+  } else { renderSetup(); setTitle(); }
 }
-$('#nav').addEventListener('click', (e) => {
-  const a = e.target.closest('a');
-  if (!a) return;
-  if (a.dataset.srv) show('server', a.dataset.srv);
-  else if (a.dataset.tab === 'add') show('add');
-});
+
+function setTitle() {
+  const s = servers.find((x) => x.id === cur);
+  const sub = currentSub(), app = parseHash().app;
+  const t = !cur ? 'Thêm server' : sub === 'app' && app ? app : TITLES[sub] || 'Tổng quan';
+  $('#page-title').textContent = t;
+  document.title = (s ? `${t} · ${s.name}` : t) + ' · VPS Portal';
+}
 
 function renderNav() {
-  $('#srv-nav').innerHTML = servers.map((s) => `<a data-srv="${esc(s.id)}" title="${esc(s.host)}">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
-      <span>${esc(s.name)}</span></a>`).join('') || '<div class="muted small" style="padding:4px 14px">chưa có server</div>';
+  $('#srv-pick').innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+    + '<option value="__add">＋ Thêm server…</option>';
+  $('#srv-pick').value = cur || '__add';
+  $$('#subtabs a[data-sub]').forEach((a) => { a.href = href(a.dataset.sub, a.dataset.app); });
 }
+$('#srv-pick').addEventListener('change', (e) => {
+  location.hash = e.target.value === '__add' ? '#add' : href('overview', null, e.target.value);
+});
+
+/* app trong sidebar: chấm trạng thái + tên, bấm mở app */
+document.addEventListener('vps:apps', (e) => {
+  $('#nav-apps').innerHTML = e.detail.map((a) => {
+    const [lvl, label] = appState(a);
+    return `<a data-sub="app" data-app="${esc(a.name)}" href="${href('app', a.name)}" title="${esc(a.domain)}">
+      <span class="dot ${lvl}" aria-hidden="true"></span><span class="nav-label">${esc(a.name)}</span><span class="sr-only"> (${esc(label)})</span></a>`;
+  }).join('');
+  const r = parseHash();
+  if (r.sub === 'app' && r.app) {
+    const a = $(`#nav-apps a[data-app="${CSS.escape(r.app)}"]`);
+    if (a) { a.classList.add('on'); a.setAttribute('aria-current', 'page'); }
+  }
+});
+document.addEventListener('vps:alerts', (e) => {
+  const n = e.detail;
+  const c = $('#nav-alerts');
+  c.hidden = !n;
+  c.textContent = n;
+  c.title = n + ' cảnh báo đang có';
+});
+document.addEventListener('vps:sub', setTitle);
 
 async function loadServers() {
   const d = await get('servers');
@@ -67,43 +125,49 @@ async function loadStatus() {
   st = r;
   renderServer();
   onStatus();
+  if (currentSub() === 'overview') loadOverview(); else renderOverview();
   if (r.ok) syncBackups(true);   // kéo bản backup mới về máy (một lần mỗi server mỗi lần mở trang)
-  $('#stamp').textContent = r.ok ? `cập nhật ${new Date().toLocaleTimeString('vi-VN')} · ${r._ms} ms` : 'mất kết nối';
+  $('#stamp').textContent = r.ok ? `Cập nhật ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : 'Mất kết nối';
+  $('#stamp').title = r.ok ? `vpsctl trả lời trong ${r._ms} ms` : '';
 }
+
+const curStatus = () => (st?.ok ? st : st?.cached || null);
 
 function renderServer() {
   const s = servers.find((x) => x.id === cur);
   if (!s) return;
-  const d = st?.ok ? st : st?.cached || null;
+  const d = curStatus();
   const ban = $('#srv-banner');
   if (st && !st.ok) {
     ban.hidden = false;
-    ban.innerHTML = `<b>Không lấy được trạng thái.</b> <span style="white-space:pre-wrap">${esc(st.error)}</span>
-      ${st.cached ? `<div class="muted small">Đang hiện số liệu lưu lúc ${esc(ago(st.cached.time))}.</div>` : ''}`;
+    ban.innerHTML = `${tag('bad', 'Không kết nối được')} <span style="white-space:pre-wrap">${esc(st.error)}</span>
+      ${st.cached ? `<div class="muted small">Đang hiện số liệu lưu ${esc(ago(st.cached.time))}.</div>` : ''}`;
   } else ban.hidden = true;
 
-  $('#c-head').innerHTML = `<div class="chart-head"><h2>${esc(s.name)}</h2>
-      <div class="actions"><button type="button" class="sm" data-act="test">Kiểm tra kết nối</button>
-        <button type="button" class="sm" data-act="edit">Sửa</button>
-        <button type="button" class="sm danger" data-act="delete">Xóa khỏi dashboard</button></div></div>
-    <div class="kv">
+  /* dòng thông tin server dưới tiêu đề trang */
+  const conn = !st ? '' : st.ok ? 'ok' : 'bad';
+  $('#srv-line').innerHTML = `<span class="dot ${conn}" aria-hidden="true"></span><b>${esc(s.name)}</b>
+    ${d ? `<span>${esc(d.os.name)}</span><span>chạy ${esc(fmtDur(d.uptime))}</span>` : `<span class="mono">${esc(s.host)}</span>`}`;
+  $('#srv-menu-pop').innerHTML = `<div class="kv small">
       <div>SSH</div><div class="mono">${esc(s.user)}@${esc(s.host)}:${esc(s.port)}</div>
-      <div>Host key</div><div class="mono small">${s.fingerprint ? esc(s.fingerprint) : '<span class="muted">chưa kết nối lần nào</span>'}
-        ${s.fingerprint ? '<button type="button" class="sm linkbtn" data-act="forget" title="Dùng khi cài lại VPS (host key đổi)">Quên host key</button>' : ''}</div>
-      ${d ? `<div>Hệ điều hành</div><div>${esc(d.os.name)} · ${esc(d.os.arch)} · kernel <span class="mono">${esc(d.os.kernel)}</span>${d.os.virt ? ' · ' + esc(d.os.virt) : ''}</div>
-      <div>Hostname</div><div class="mono">${esc(d.os.hostname)}</div>
-      <div>Chạy liên tục</div><div>${fmtDur(d.uptime)}</div>
-      <div>vpsctl</div><div class="mono">${esc(d.version)}</div>` : ''}
-    </div>`;
+      <div>Host key</div><div class="mono">${s.fingerprint ? esc(s.fingerprint) : '<span class="muted">chưa kết nối lần nào</span>'}</div>
+      ${d ? `<div>Hostname</div><div class="mono">${esc(d.os.hostname)}</div>
+      <div>Máy</div><div>${esc(d.os.arch)} · kernel <span class="mono">${esc(d.os.kernel)}</span>${d.os.virt ? ' · ' + esc(d.os.virt) : ''}</div>
+      <div>vpsctl</div><div class="mono">${esc(d.version)}</div>` : ''}</div>
+    <div class="menu-actions">
+      <button type="button" data-act="test">Kiểm tra kết nối</button>
+      <button type="button" data-act="edit">Sửa thông tin kết nối</button>
+      ${s.fingerprint ? '<button type="button" data-act="forget" title="Dùng khi cài lại VPS (host key đổi)">Quên host key…</button>' : ''}
+      <button type="button" class="danger" data-act="delete">Xóa khỏi dashboard…</button></div>`;
+
   if (!d) {
     $('#kpis').innerHTML = `<div class="muted">${st ? 'Chưa có số liệu.' : 'đang tải…'}</div>`;
-    ['#c-services', '#c-security', '#c-versions', '#c-ports'].forEach((q) => { $(q).innerHTML = $(q).querySelector('h2').outerHTML + '<div class="muted">–</div>'; });
+    ['#c-services', '#c-security', '#c-ports'].forEach((q) => { $(q).innerHTML = $(q).querySelector('h2').outerHTML + '<div class="muted">–</div>'; });
     return;
   }
   renderKpis(d);
   renderServices(d);
   renderSecurity(d);
-  renderVersions(d);
   renderPorts(d);
 }
 
@@ -120,62 +184,45 @@ function renderKpis(d) {
     net = `↓ ${fmtBytes((d.net.rx - netPrev.rx) / dt)}/s`;
     netSub = `↑ ${fmtBytes((d.net.tx - netPrev.tx) / dt)}/s`;
   }
+  const bar = (p) => `<div class="kpi-bar" aria-hidden="true"><i class="${level(p)}" style="width:${p}%"></i></div>`;
   $('#kpis').innerHTML = [
-    kpi('CPU', d.cpu.pct + '%', `${d.cpus} nhân · load ${d.load.join(' / ')}${d.cpu.steal >= 5 ? ' ' + tag('warn', 'steal ' + d.cpu.steal + '%', 'Host của nhà cung cấp đang giành CPU') : ''}`, level(d.cpu.pct)),
-    kpi('RAM', memP + '%', `${fmtBytes(m.used)} / ${fmtBytes(m.total)} · còn ${fmtBytes(m.available)}`, level(memP)),
-    kpi('Swap', m.swap_total ? swapP + '%' : '–', m.swap_total ? `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}` : tag('warn', 'chưa có swap', 'VPS 2GB nên có swap 2GB'), m.swap_total ? level(swapP) : ''),
-    kpi('Ổ đĩa /', root ? diskP + '%' : '–', root ? `${fmtBytes(root.used)} / ${fmtBytes(root.total)} · trống ${fmtBytes(root.free)}` : '', level(diskP)),
+    kpi('CPU', d.cpu.pct + '%', `${d.cpus} nhân · tải ${d.load.join(' / ')}${d.cpu.steal >= 5 ? ' ' + tag('warn', 'steal ' + d.cpu.steal + '%', 'Host của nhà cung cấp đang giành CPU') : ''}` + bar(d.cpu.pct), level(d.cpu.pct)),
+    kpi('RAM', memP + '%', `${fmtBytes(m.used)} / ${fmtBytes(m.total)} · còn ${fmtBytes(m.available)}` + bar(memP), level(memP)),
+    kpi('Swap', m.swap_total ? swapP + '%' : '–', (m.swap_total ? `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}` : tag('warn', 'chưa có swap', 'VPS 2GB nên có swap 2GB')) + bar(swapP), m.swap_total ? level(swapP) : ''),
+    kpi('Ổ đĩa /', root ? diskP + '%' : '–', (root ? `${fmtBytes(root.used)} / ${fmtBytes(root.total)} · trống ${fmtBytes(root.free)}` : '') + bar(diskP), level(diskP)),
     kpi('Mạng', net, netSub),
   ].join('');
 }
 
+const ENABLED = { enabled: 'tự chạy', disabled: 'không tự chạy', static: 'theo dịch vụ khác', masked: 'bị chặn', 'enabled-runtime': 'tự chạy (tạm)' };
 function renderServices(d) {
-  const rows = d.services.map((s) => {
-    const cls = s.active === 'active' ? 'ok' : s.active === 'failed' ? 'bad' : '';
-    return `<tr><td><b>${esc(s.unit.replace(/\.service$/, ''))}</b><div class="muted small">${esc(s.desc)}</div></td>
-      <td>${tag(cls, s.active === 'active' ? s.sub : s.active)}${s.restarts ? tag('warn', s.restarts + ' lần restart') : ''}</td>
-      <td>${s.enabled === 'enabled' ? '<span class="muted">tự chạy</span>' : esc(s.enabled)}</td>
+  const rows = d.services.map((s) => `<tr><td><b>${esc(s.unit.replace(/\.service$/, ''))}</b><div class="muted small">${esc(s.desc)}</div></td>
+      <td>${tag(svcLevel(s), svcLabel(s))}${s.restarts ? ' ' + tag('warn', s.restarts + ' lần tự chạy lại') : ''}</td>
+      <td class="small">${esc(ENABLED[s.enabled] || s.enabled)}</td>
       <td class="num">${s.mem != null ? fmtBytes(s.mem) : '–'}</td>
       <td class="num">${s.uptime != null ? fmtDur(s.uptime) : '–'}</td>
-      <td>${serviceActions(s)}</td></tr>`;
-  }).join('');
+      <td>${serviceActions(s)}</td></tr>`).join('');
   const total = d.services.reduce((a, s) => a + (s.mem || 0), 0);
   $('#c-services').innerHTML = `<h2>Dịch vụ</h2><div class="scroll"><table>
-    <tr><th>Dịch vụ</th><th>Trạng thái</th><th>Khởi động</th><th class="num">RAM</th><th class="num">Đã chạy</th><th></th></tr>${rows}
-    <tr><td colspan="3" class="muted">Tổng RAM các dịch vụ trên</td><td class="num"><b>${fmtBytes(total)}</b></td><td colspan="2"></td></tr></table></div>
-    <div class="actions" style="margin-top:8px"><span class="muted small">Log file:</span>
-      ${['nginx-error', 'nginx-access', 'mysql-error', 'syslog', 'auth', 'fail2ban'].map((f) => `<button type="button" class="sm" data-log-file="${f}">${f}</button>`).join('')}</div>
-    <div class="muted small">Reload: nạp lại cấu hình, không gián đoạn. Restart/Dừng nginx, PHP, MySQL… sẽ làm site gián đoạn: luôn hỏi lại. nginx luôn được kiểm tra <span class="mono">nginx -t</span> trước.</div>`;
+    <tr><th>Dịch vụ</th><th>Trạng thái</th><th>Khi khởi động máy</th><th class="num">RAM</th><th class="num">Đã chạy</th><th></th></tr>${rows}
+    <tr class="total"><td colspan="3">Tổng RAM các dịch vụ trên</td><td class="num"><b>${fmtBytes(total)}</b></td><td colspan="2"></td></tr></table></div>
+    <p class="note">Reload nạp lại cấu hình, không gián đoạn. Restart hoặc dừng nginx, PHP, MySQL làm site gián đoạn nên luôn hỏi lại; nginx luôn được kiểm tra bằng <span class="mono">nginx -t</span> trước.</p>
+    <div class="actions"><span class="muted small">Log hệ thống:</span>
+      ${['nginx-error', 'nginx-access', 'mysql-error', 'syslog', 'auth', 'fail2ban'].map((f) => `<button type="button" class="sm" data-log-file="${f}">${f}</button>`).join('')}</div>`;
 }
 
 function renderSecurity(d) {
   const x = d.security, m = d.mem;
   const items = [
-    [x.ssh_password ? 'bad' : 'ok', 'SSH đăng nhập bằng mật khẩu', x.ssh_password ? 'đang BẬT' : 'đã tắt', 'Nên tắt (PasswordAuthentication no) khi đã dùng key'],
-    [x.ssh_root === 'yes' ? 'warn' : 'ok', 'SSH bằng root', x.ssh_root, 'prohibit-password: root chỉ vào được bằng key'],
-    [x.ufw === 'active' ? 'ok' : 'warn', 'Tường lửa ufw', x.ufw ?? 'không rõ', 'Chỉ nên mở 22/80/443'],
+    [x.ssh_password ? 'bad' : 'ok', 'SSH đăng nhập bằng mật khẩu', x.ssh_password ? 'đang bật' : 'đã tắt', 'Nên tắt (PasswordAuthentication no) khi đã dùng key'],
+    [x.ssh_root === 'yes' ? 'warn' : 'ok', 'SSH bằng root', x.ssh_root === 'prohibit-password' ? 'chỉ bằng key' : x.ssh_root === 'no' ? 'không cho phép' : x.ssh_root, ''],
+    [x.ufw === 'active' ? 'ok' : 'warn', 'Tường lửa ufw', x.ufw === 'active' ? 'đang bật' : x.ufw ?? 'không rõ', 'Chỉ nên mở 22/80/443'],
     [m.swap_total ? 'ok' : 'warn', 'Swap', m.swap_total ? fmtBytes(m.swap_total) : 'chưa có', 'RAM 2GB: nên có swap 2GB, swappiness 10'],
     [x.reboot_required ? 'warn' : 'ok', 'Cần khởi động lại', x.reboot_required ? 'có (sau cập nhật kernel)' : 'không', ''],
   ];
   if (x.updates != null) items.push([x.security_updates ? 'warn' : 'ok', 'Gói chờ cập nhật', `${x.updates}${x.security_updates ? ` (${x.security_updates} bảo mật)` : ''}`, '']);
-  $('#c-security').innerHTML = `<h2>Bảo mật &amp; cấu hình</h2><div class="kv">${items.map(([c, k, v, hint]) =>
+  $('#c-security').innerHTML = `<h2>Tình trạng bảo mật</h2><div class="kv">${items.map(([c, k, v, hint]) =>
     `<div>${esc(k)}</div><div>${tag(c, v, hint)}</div>`).join('')}</div>`;
-}
-
-function renderVersions(d) {
-  const v = d.versions;
-  const list = (a) => (a && a.length ? a.map((x) => tag('acc', x)).join('') : '<span class="muted">chưa cài</span>');
-  const one = (x) => (x ? `<span class="mono">${esc(x)}</span>` : '<span class="muted">chưa cài</span>');
-  $('#c-versions').innerHTML = `<h2>Phần mềm đã cài</h2><div class="kv">
-    <div>nginx</div><div>${one(v.nginx)}</div>
-    <div>PHP-FPM</div><div>${list(v.php_fpm)}</div>
-    <div>${v.mariadb ? 'MariaDB' : 'MySQL'}</div><div>${one(v.mysql)}</div>
-    <div>PostgreSQL</div><div>${list(v.postgresql)}</div>
-    <div>Redis</div><div>${one(v.redis)}</div>
-    <div>Node</div><div>${v.node.length ? list(v.node) : one(v.node_system)}</div>
-    <div>Python</div><div>${one(v.python3)}${v.uv ? ' · uv ' + esc(v.uv) : ''}</div>
-    <div>git</div><div>${one(v.git)}</div>
-    <div>certbot</div><div>${one(v.certbot)}</div></div>`;
 }
 
 function renderPorts(d) {
@@ -185,11 +232,11 @@ function renderPorts(d) {
     <td>${esc(p.proc || '–')}${p.pid ? ` <span class="muted small">pid ${esc(p.pid)}</span>` : ''}</td></tr>`).join('');
   $('#c-ports').innerHTML = `<h2>Cổng đang mở</h2><div class="scroll"><table>
     <tr><th>Cổng</th><th>Địa chỉ</th><th>Phạm vi</th><th>Tiến trình</th></tr>${rows}</table></div>
-    <div class="muted small">"Mở ra ngoài" chưa chắc đã truy cập được từ internet: còn tùy tường lửa (ufw, firewall của nhà cung cấp).</div>`;
+    <p class="note">"Mở ra ngoài" chưa chắc truy cập được từ internet: còn tùy tường lửa (ufw, firewall của nhà cung cấp).</p>`;
 }
 
-/* ---------- thao tác trên server ---------- */
-$('#tab-server').addEventListener('click', async (e) => {
+/* ---------- menu ⋯ của server ---------- */
+$('#srv-menu').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || !cur) return;
   const s = servers.find((x) => x.id === cur);
@@ -197,22 +244,24 @@ $('#tab-server').addEventListener('click', async (e) => {
   if (a === 'test') {
     const r = await post('server-test', { id: cur });
     toastResult(r);
-    if (r.ok) { await loadServers(); renderNav(); show('server', cur); }
+    if (r.ok) { await loadServers(); renderServer(); loadStatus(); }
   } else if (a === 'delete') {
-    if (!confirm(`Xóa ${s.name} khỏi dashboard?\nVPS không bị thay đổi (user panel, vpsctl vẫn còn).`)) return;
+    if (!(await ask({ title: `Xóa ${s.name} khỏi dashboard?`, danger: true, ok: 'Xóa khỏi dashboard', body: 'Chỉ xóa khỏi danh sách ở máy này. VPS không bị thay đổi: user panel, vpsctl, app đang chạy vẫn còn; thêm lại được bất cứ lúc nào.' }))) return;
     const r = await post('server-delete', { id: cur });
     toastResult(r);
-    if (r.ok) { await loadServers(); servers.length ? show('server', servers[0].id) : show('add'); }
+    if (r.ok) { await loadServers(); cur = null; location.hash = servers.length ? href('overview', null, servers[0].id) : '#add'; route(); }
   } else if (a === 'forget') {
-    if (!confirm(`Quên host key của ${s.host}?\nChỉ làm khi bạn biết chắc VPS vừa được cài lại. Nếu không, host key đổi có thể là dấu hiệu bị giả mạo.`)) return;
+    if (!(await ask({ title: `Quên host key của ${s.host}?`, danger: true, ok: 'Quên host key', body: 'Lần kết nối tới sẽ tin host key mới mà không hỏi.', impact: ['Chỉ làm khi biết chắc VPS vừa được cài lại', 'Nếu không, host key đổi có thể là dấu hiệu bị giả mạo (MITM)'] }))) return;
     toastResult(await post('hostkey-forget', { id: cur }));
     await loadServers(); renderServer();
   } else if (a === 'edit') {
+    history.pushState(null, '', '#add');
     show('add');
     const f = $('#srvForm');
     f.dataset.edit = s.id;
     f.name.value = s.name; f.host.value = s.host; f.port.value = s.port; f.user.value = s.user;
     f.querySelector('button[type=submit]').textContent = 'Lưu thay đổi';
+    $('#page-title').textContent = 'Sửa server ' + s.name;
   }
 });
 
@@ -246,31 +295,35 @@ $('#srvForm').addEventListener('submit', async (e) => {
   toast(r.out);
   delete f.dataset.edit; f.reset();
   await loadServers();
-  show('server', r.id);
+  cur = null;
+  location.hash = href('overview', null, r.id);
   const t = await post('server-test', { id: r.id });
   toastResult(t);
   if (t.ok) { await loadServers(); renderServer(); }
 });
 
 /* ---------- làm mới ---------- */
-$('#reload').addEventListener('click', () => loadStatus());
+$('#reload').addEventListener('click', () => {
+  loadStatus();
+  const r = parseHash();
+  if (currentSub() === 'app') document.dispatchEvent(new CustomEvent('vps:app-changed', { detail: r.app }));
+  else if (currentSub() !== 'overview') showSub(currentSub(), r.app, r.tab);
+});
 function schedule() {
   clearInterval(timer);
   timer = setInterval(() => { if ($('#auto').checked && !document.hidden && cur) loadStatus(); }, 30000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cur && $('#auto').checked) loadStatus(); });
 
-initManage({ cur: () => cur, status: () => (st?.ok ? st : st?.cached || null), reload: () => loadStatus() });
-initApps({ cur: () => cur });
+initManage({ cur: () => cur, status: curStatus, reload: () => loadStatus() });
+initApps({ cur: () => cur, href: (sub, app) => href(sub, app) });
+initAppPage({ cur: () => cur, href: (sub, app) => href(sub, app) });
 initMonitor({ cur: () => cur });
 initBackup({ cur: () => cur });
+initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app) });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }
-  const h = location.hash.slice(1);
-  const id = h.startsWith('srv=') ? h.slice(4) : null;
-  if (id && servers.some((s) => s.id === id)) show('server', id);
-  else if (h !== 'add' && servers.length) show('server', servers[0].id);
-  else show('add');
+  route();
   schedule();
 })();

@@ -1,13 +1,13 @@
 /* VPS Portal: tab Backup — database theo app, lịch backup, bản backup trên VPS / ở máy, restore. */
-import { $, esc, fmtBytes, get, post, toast, toastResult } from './core.js';
+import { $, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
 import { followJob } from './manage.js';
 
 let ctx = null;
 let data = null;
 const synced = new Set();   // server đã tự đồng bộ trong lần mở trang này
 
-const tag = (cls, text, title = '') => `<span class="tag ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 const sid = () => encodeURIComponent(ctx.cur());
+const changed = () => document.dispatchEvent(new CustomEvent('vps:backup-changed'));
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('vi-VN') : '–');
 /* tên file <app>-YYYYmmdd-HHMMSS[-pre].tar → thời điểm (giờ VPS) */
 const fileTime = (f) => { const m = f.match(/-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-pre)?\.tar$/); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : f; };
@@ -32,7 +32,7 @@ export async function loadBackup() {
     ${apps.length ? apps.map(([name, a]) => appBlock(name, a, r.local[name] || {})).join('') : '<div class="muted">Chưa có app.</div>'}`;
 }
 
-function appBlock(name, a, local) {
+export function appBlock(name, a, local) {
   const remote = new Map(a.backups.map((b) => [b.file, b]));
   const files = [...new Set([...remote.keys(), ...Object.keys(local)])].sort().reverse();
   const dbs = a.databases.length
@@ -76,11 +76,10 @@ function restoreDialog(app, file) {
 }
 
 async function startJob(kind, params, confirmMsg = '') {
-  if (confirmMsg && !confirm(confirmMsg)) return;
+  if (confirmMsg && !(await ask(confirmMsg))) return;
   const r = await post('job', { id: ctx.cur(), kind, params });
   if (!r.ok) { toastResult(r); return; }
   followJob(r.job, r.title);
-  $('#con').addEventListener('close', () => loadBackup(), { once: true });
 }
 
 /** Kéo bản backup còn thiếu về máy. quiet: chạy nền khi mở dashboard, chỉ báo khi có bản mới / lỗi. */
@@ -90,13 +89,19 @@ export async function syncBackups(quiet = false) {
   if (quiet) { if (synced.has(id)) return; synced.add(id); }
   const r = await post('backup-sync', { id });
   if (!quiet || !r.ok || r.got?.length) toastResult(r);
-  if (!$('#tab-server [data-pane=backup]').hidden) loadBackup();
+  changed();
 }
 
 export function initBackup(c) {
   ctx = c;
-  $('#subtabs').addEventListener('click', (e) => { if (e.target.closest('[data-sub=backup]')) loadBackup(); });
-  $('#c-backup').addEventListener('click', async (e) => {
+  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'backup') loadBackup(); });
+  document.addEventListener('vps:backup-changed', () => { if (!$('#tab-server [data-pane=backup]').hidden) loadBackup(); });
+  document.addEventListener('vps:job-done', changed);
+  $('#c-backup').addEventListener('click', onBackupClick);
+}
+
+/** Nút trong khối backup (trang Backup và tab Backup của trang app). */
+export async function onBackupClick(e) {
     const b = e.target.closest('[data-b]');
     if (!b) return;
     const app = b.dataset.app;
@@ -106,15 +111,14 @@ export function initBackup(c) {
       case 'restore': restoreDialog(app, b.dataset.file); break;
       case 'db-create': startJob('app-db-create', [app], `Tạo database cho ${app}?\nUser riêng + mật khẩu ngẫu nhiên, ghi vào /srv/apps/${app}/shared/.vpsportal-db.env. Database đã có thì giữ nguyên.`); break;
       case 'sched-on': startJob('backup-schedule', ['on'], 'Bật backup hằng ngày lúc 03:30 (giờ VPS) cho mọi app?\nGiữ 7 bản trên VPS; dashboard tự kéo bản mới về máy khi mở.'); break;
-      case 'sched-off': startJob('backup-schedule', ['off'], 'Tắt lịch backup hằng ngày?'); break;
+      case 'sched-off': startJob('backup-schedule', ['off'], { title: 'Tắt lịch backup hằng ngày?', danger: true, ok: 'Tắt lịch', body: 'Bản backup đang có vẫn giữ. Chỉ còn backup khi bấm "Backup ngay".' }); break;
       case 'push': {
-        if (!confirm(`Đưa ${b.dataset.file} từ máy lên VPS? (để restore)`)) return;
+        if (!(await ask({ title: 'Đưa bản backup lên VPS?', ok: 'Đưa lên', body: `${b.dataset.file}\nChép từ máy này lên VPS (kiểm tra SHA256) để restore được. Chưa ghi đè gì.` }))) return;
         const r = await post('backup-push', { id: ctx.cur(), app, file: b.dataset.file });
         toastResult(r);
-        loadBackup();
+        changed();
         break;
       }
       default:
     }
-  });
 }

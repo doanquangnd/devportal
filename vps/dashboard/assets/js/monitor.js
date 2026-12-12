@@ -1,7 +1,7 @@
 /* VPS Portal: tab Giám sát — biểu đồ lịch sử (uPlot), tình trạng app, cảnh báo Telegram.
  * Số liệu do timer vpsctl-collect trên VPS thu mỗi phút; ở đây chỉ đọc (metrics <khoảng>). */
 import uPlot from '../vendor/uPlot.esm.js';
-import { $, esc, fmtBytes, get, post, toast, toastResult } from './core.js';
+import { $, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
 import { followJob } from './manage.js';
 
 const RANGES = ['1h', '6h', '24h', '7d'];
@@ -36,7 +36,6 @@ const order = { apps: [], svc: [] };
 let timer = null;
 let alertsData = null;
 
-const tag = (cls, text, title = '') => `<span class="tag ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 const sid = () => encodeURIComponent(ctx.cur());
 
 function theme() {
@@ -161,11 +160,11 @@ async function loadAlerts() {
   const c = r.config;
   const n = (k, label, unit, lo, hi) => `<label class="thr"><span>${label}</span><span><input type="number" name="${k}" value="${esc(c[k])}" min="${lo}" max="${hi}"> ${unit}</span></label>`;
   const kindTag = { fire: tag('bad', '● lỗi'), remind: tag('warn', '▲ vẫn lỗi'), ok: tag('ok', '✓ ổn') };
-  box.innerHTML = `<div class="chart-head"><h2>Cảnh báo</h2><div>${c.enabled ? tag('ok', '✓ đang gửi Telegram') : tag('', 'chưa bật gửi')}</div></div>
+  box.innerHTML = `<div class="chart-head"><h2>Cảnh báo qua Telegram</h2><div>${c.enabled ? tag('ok', '✓ đang gửi Telegram') : tag('', 'chưa bật gửi')}</div></div>
     ${r.tg_error ? `<div class="banner">Gửi Telegram lỗi: ${esc(r.tg_error)} (sẽ thử lại mỗi phút)</div>` : ''}
     ${r.alert_error ? `<div class="banner">Lỗi khi xét cảnh báo: <span class="mono">${esc(r.alert_error)}</span></div>` : ''}
-    <h3 class="invh">Đang lỗi</h3>
-    ${r.active.length ? `<ul class="plain">${r.active.map((a) => `<li>${tag('bad', '●')} ${esc(a.text)} <span class="muted small">từ ${new Date(a.since * 1000).toLocaleString('vi-VN')}</span></li>`).join('')}</ul>` : `<div>${tag('ok', '✓')} Không có</div>`}
+    <h3 class="invh">Đang có vấn đề</h3>
+    ${r.active.length ? `<ul class="plain">${r.active.map((a) => `<li>${tag('bad', 'lỗi')} ${esc(a.text)} <span class="muted small">từ ${new Date(a.since * 1000).toLocaleString('vi-VN')}</span></li>`).join('')}</ul>` : `<div>${tag('ok', 'Không có')}</div>`}
     <h3 class="invh">Gần đây</h3>
     ${r.log.length ? `<div class="scroll" style="max-height:220px"><table>${r.log.map((l) => `<tr><td class="small nowrap">${new Date(l.t * 1000).toLocaleString('vi-VN')}</td><td>${kindTag[l.kind] || ''}</td><td class="small">${esc(l.text)}</td></tr>`).join('')}</table></div>` : '<div class="muted">Chưa có sự kiện.</div>'}
     <h3 class="invh">Cấu hình (lưu trên VPS, gửi thẳng từ VPS)</h3>
@@ -225,7 +224,6 @@ export function loadMonitor() {
     }).observe(box);
   }
   loadMetrics();
-  loadAlerts();
   clearInterval(timer);
   timer = setInterval(() => { if (!document.hidden && !$('#tab-server [data-pane=monitor]').hidden) loadMetrics(); }, 60000);
 }
@@ -240,8 +238,8 @@ export function resetMonitor() {
 
 export function initMonitor(c) {
   ctx = c;
-  $('#subtabs').addEventListener('click', (e) => { if (e.target.closest('[data-sub=monitor]')) loadMonitor(); });
-  $('[data-pane=monitor]').addEventListener('click', async (e) => {
+  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'monitor') loadMonitor(); else if (e.detail.sub === 'alerts') loadAlerts(); });
+  const onClick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.range && b.dataset.range !== range) {
@@ -252,7 +250,7 @@ export function initMonitor(c) {
     } else if (b.dataset.table) {
       if (hist?.ok) tableView(CHARTS.find((d) => d.id === b.dataset.table));
     } else if (b.dataset.m === 'install') {
-      if (!confirm('Bật thu số liệu trên VPS?\nCài timer vpsctl-collect (mỗi phút), thêm định dạng log nginx, cập nhật vhost app và reload nginx (không gián đoạn).')) return;
+      if (!(await ask({ title: 'Bật thu số liệu trên VPS?', ok: 'Bật', body: 'Cài timer vpsctl-collect (mỗi phút, ~0,1 giây CPU), thêm định dạng log nginx có thời gian xử lý, cập nhật vhost app.', impact: ['nginx reload (không gián đoạn)'] }))) return;
       const r = await post('job', { id: ctx.cur(), kind: 'monitor-install', params: [] });
       if (!r.ok) { toastResult(r); return; }
       followJob(r.job, r.title);
@@ -261,6 +259,8 @@ export function initMonitor(c) {
       toastResult(r);
       loadAlerts();
     }
-  });
+  };
+  $('[data-pane=monitor]').addEventListener('click', onClick);
+  $('[data-pane=alerts]').addEventListener('click', onClick);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (hist?.ok) CHARTS.forEach(drawChart); });
 }
