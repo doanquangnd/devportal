@@ -2593,11 +2593,22 @@ def preflight_activate(s, rel, st):
     _pf_report(avail, _pf_disk_free(), need_mem, need_disk)
 
 
+def preflight_prepare(s, st):
+    """Chỉ đĩa: cần chỗ cho một release mới cỡ release đang chạy. Từ chối trước khi lấy mã nguồn."""
+    if DRY and _pf_override("VPSCTL_PF_MEMAVAIL") is None and _pf_override("VPSCTL_PF_DISKFREE") is None:
+        say("▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử")
+        return
+    active = st.get("active")
+    size = du(app_dir(s["name"], "releases", active)) if active else 0
+    _pf_report(None, _pf_disk_free(), None, max(PF_DISK_MIN, 2 * (size or 0)))
+
+
 def job_app_prepare(name, ref="-", opt="-"):
     s = app_spec(name)
     ref = None if ref == "-" else ref
     if not os.path.isdir(app_dir(name, "releases")) and not DRY:
         raise Fail("app chưa khởi tạo: chạy Khởi tạo trước")
+    preflight_prepare(s, app_state(name))   # thiếu đĩa thì dừng trước khi fetch (CORE-06)
     say("▶ 1. Lấy mã nguồn")
     repo = git_fetch(s)
     sha = git_resolve(repo, ref, s["branch"])

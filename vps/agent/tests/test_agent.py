@@ -2125,7 +2125,7 @@ class Preflight(unittest.TestCase):
         err, out = self.prepare_pf(spec, st)
         self.assertIsNone(err, out)
         self.assertIn("đĩa trống ~800 MB (cần ~800 MB): đủ", out)
-        self.assertNotIn("RAM", out)
+        self.assertNotIn("RAM trống", out)
         self.stub(free=800 * MIB - 1, rel_size=400 * MIB)
         err, _ = self.prepare_pf(spec, st)
         self.assertIn("Đĩa trống ~799 MB, cần ~800 MB", err)

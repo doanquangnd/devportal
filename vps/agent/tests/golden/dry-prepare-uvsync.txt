@@ -1,3 +1,4 @@
+▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử
 ▶ 1. Lấy mã nguồn
 $ git -c core.hooksPath=/dev/null -c core.fsmonitor=false init -q --bare <ROOT>/srv/demo/repo.git
 $ git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C <ROOT>/srv/demo/repo.git remote add origin git@github.com:example/demo.git
