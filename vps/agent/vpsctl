@@ -4153,8 +4153,8 @@ def leftover_guard(typ, path):
         why.append("là symlink")
     elif os.path.ismount(path):
         why.append("là điểm mount")
-    if _under(path, APPS_ROOT):
-        why.append("nằm trong thư mục app đang chạy (%s)" % APPS_ROOT)
+    if _under(path, APPS_ROOT) or _under(APPS_ROOT, path):
+        why.append("là hoặc nằm trong hoặc chứa thư mục app đang chạy (%s)" % APPS_ROOT)
     roots = {"unit": [UNIT_DIR], "vhost": [NGX_AV, NGX_EN, NGX_CONFD], "dir": list(LEFTOVER_ROOTS), "backup": [BAK_ROOT]}[typ]
     if not any(_under(path, r) and path.rstrip("/") != r.rstrip("/") for r in roots):
         why.append("ngoài vùng được phép của loại %s" % typ)
@@ -4188,6 +4188,169 @@ def _left_backups():
     return res
 
 
+def _overlaps(a, b):
+    """Hai thư mục trùng nhau, cái này nằm trong cái kia hoặc ngược lại, theo ranh giới '/'. '/' là cha của mọi đường dẫn."""
+    pa, pb = a.rstrip("/") + "/", b.rstrip("/") + "/"
+    return a.rstrip("/") == b.rstrip("/") or a.startswith(pb) or b.startswith(pa)
+
+
+def _left_specs():
+    """[(tên app, khối adopt (dict, rỗng nếu null), đã chuyển xong?)] của mọi spec đọc được (spec hỏng bị bỏ qua)."""
+    res = []
+    for name in spec_names():
+        try:
+            d = load_spec(name, strict=False)
+            done = bool(app_state(name).get("adopted"))
+        except (Fail, ValueError, AttributeError):
+            continue   # spec hỏng không làm hỏng việc liệt kê; app_dir của nó vẫn được tính là đang dùng ở managed_uses
+        ad = d.get("adopt")
+        res.append((name, ad if isinstance(ad, dict) else {}, done))
+    return res
+
+
+def managed_uses(specs=None):
+    """Thư mục app quản lý đang dùng: APPS_ROOT/<app> của mọi spec, ACME_ROOT, và adopt.from của app CHƯA chuyển xong.
+    adopt.from / adopt.unit / adopt.vhost của app đã chuyển xong không phải là dùng (miễn trừ app chủ sở hữu, Pitfall 10)."""
+    specs = _left_specs() if specs is None else specs
+    uses = [app_dir(n) for n in spec_names()] + [ACME_ROOT]
+    uses += [ad["from"] for _, ad, done in specs if not done and isinstance(ad.get("from"), str) and ad["from"]]
+    return uses
+
+
+def dir_used(d, uses=None):
+    return any(_overlaps(d, u) for u in (managed_uses() if uses is None else uses))
+
+
+def _in_protected_home(p):
+    return any(_under(p, h) for h in _protected_homes())
+
+
+def _owner_app(points, specs):
+    """App đã chuyển xong mà adopt.from chứa một trong các thư mục (nhãn cho dashboard), không có thì None."""
+    for name, ad, done in specs:
+        if done and isinstance(ad.get("from"), str) and any(_under(p, ad["from"]) for p in points):
+            return name
+    return None
+
+
+UNIT_KEYS = ("WorkingDirectory", "RootDirectory", "User", "Group")
+RE_UNIT_KV = re.compile(r"^\s*([A-Za-z]+)\s*=\s*(.*?)\s*$")
+
+
+def _unit_props(name):
+    """Giá trị hiệu lực của UNIT_KEYS: file unit rồi các drop-in <unit>.d/*.conf theo thứ tự tên, lần gán cuối thắng
+    (gán rỗng là xóa). Chỉ trả giá trị các khóa này, không bao giờ trả dòng nào của file."""
+    props = {}
+    for f in [UNIT_DIR + "/" + name] + sorted(glob.glob(UNIT_DIR + "/" + name + ".d/*.conf")):
+        for line in read(f).splitlines():
+            if line.lstrip().startswith(("#", ";")):
+                continue
+            m = RE_UNIT_KV.match(line)
+            if m and m.group(1) in UNIT_KEYS:
+                props[m.group(1)] = m.group(2)
+    return props
+
+
+def _unit_dir(v):
+    """(trạng thái, đường dẫn) của giá trị WorkingDirectory/RootDirectory: 'none' (chưa đặt), 'ok', hoặc 'undecidable'
+    (chứa specifier %, ~, biến $, hoặc không tuyệt đối: không đoán)."""
+    v = v.strip().strip("\"'")
+    if v.startswith("-"):
+        v = v[1:]
+    if not v:
+        return "none", None
+    if "%" in v or "$" in v or v.startswith("~") or not v.startswith("/"):
+        return "undecidable", None
+    return "ok", v.rstrip("/") or "/"
+
+
+def _left_units(specs, uses):
+    """Luật 1 cho unit (unit-orphan) cộng nhãn unit-adopted: file *.service thật mà thư mục làm việc không ai dùng."""
+    res = []
+    names = set(spec_names())
+    adopted = {ad["unit"]: n for n, ad, done in specs if done and isinstance(ad.get("unit"), str)}
+    live = {ad["unit"] for _, ad, done in specs if not done and isinstance(ad.get("unit"), str)}
+    for f in sorted(glob.glob(UNIT_DIR + "/*.service")):
+        n = os.path.basename(f)
+        if not RE_LEFT_UNIT.match(n) or os.path.islink(f) or not os.path.isfile(f) or n in live:
+            continue
+        m = re.match(r"^app-([a-z][a-z0-9-]*)@\.service$", n)
+        if n.startswith("vpsctl-") or (m and m.group(1) in names):
+            continue   # file của chính agent
+        props = _unit_props(n)
+        if props.get("User") in PROTECTED_USERS or props.get("Group") in PROTECTED_USERS:
+            continue
+        vals, undecided = [], False
+        for key in ("WorkingDirectory", "RootDirectory"):
+            kind, p = _unit_dir(props.get(key, ""))
+            undecided = undecided or kind == "undecidable"
+            if kind == "ok":
+                vals.append(p)
+        by = adopted.get(n)
+        if undecided or (not vals and not by) or any(_in_protected_home(p) or dir_used(p, uses) for p in vals):
+            continue
+        res.append({"type": "unit", "id": n, "rule": "unit-adopted" if by else "unit-orphan",
+                    "app": by or _owner_app(vals, specs), "path": f, "points_to": vals})
+    return res
+
+
+RE_NGX_ROOT = re.compile(r'(?:^|[\s;{}])(?:root|alias)\s+("[^"]*"|\'[^\']*\'|[^;\s]+)\s*;')
+
+
+def _vhost_roots(path):
+    """Các thư mục root/alias của một file nginx (đã bỏ chú thích); None nếu có giá trị không quyết định được ($biến, tương đối)."""
+    txt = "\n".join(re.sub(r"(^|\s)#.*$", "", ln) for ln in read(path).splitlines())
+    vals = []
+    for m in RE_NGX_ROOT.finditer(txt):
+        v = m.group(1).strip("\"'")
+        if "$" in v or not v.startswith("/"):
+            return None
+        v = v.rstrip("/") or "/"
+        if v not in vals:
+            vals.append(v)
+    return vals
+
+
+def _left_vhosts(specs, uses):
+    """Luật 1 cho vhost (vhost-orphan) cộng nhãn vhost-adopted: file nginx thật mà mọi root/alias không ai dùng."""
+    res, seen = [], set()
+    adopted = {ad["vhost"]: n for n, ad, done in specs if done and isinstance(ad.get("vhost"), str)}
+    live = {ad["vhost"] for _, ad, done in specs if not done and isinstance(ad.get("vhost"), str)}
+    for d, only_conf in ((NGX_AV, False), (NGX_CONFD, True), (NGX_EN, False)):
+        if not os.path.isdir(d):
+            continue
+        for n in sorted(os.listdir(d)):
+            f = os.path.join(d, n)
+            if (only_conf and not n.endswith(".conf")) or not RE_LEFT_VHOST.match(n) or n.startswith("vpsportal-") \
+                    or os.path.islink(f) or not os.path.isfile(f) or n in seen or f in live:
+                continue
+            seen.add(n)
+            roots = _vhost_roots(f)
+            by = adopted.get(f)
+            if roots is None or (not roots and not by) or any(_in_protected_home(p) or dir_used(p, uses) for p in roots):
+                continue
+            res.append({"type": "vhost", "id": n, "rule": "vhost-adopted" if by else "vhost-orphan",
+                        "app": by or _owner_app(roots, specs), "path": f, "points_to": roots})
+    return res
+
+
+def _left_adopt_dirs(specs):
+    """Luật 2 (adopt-dir): thư mục adopt.from còn tồn tại của app đã chuyển xong."""
+    res = []
+    for name, ad, done in specs:
+        frm = ad.get("from")
+        if done and isinstance(frm, str) and frm and os.path.isdir(frm):
+            p = frm.rstrip("/") or "/"
+            res.append({"type": "dir", "id": name, "rule": "adopt-dir", "app": name, "path": p, "points_to": [p]})
+    return res
+
+
+def _left_candidates():
+    specs = _left_specs()
+    uses = managed_uses(specs)
+    return _left_units(specs, uses) + _left_vhosts(specs, uses) + _left_adopt_dirs(specs) + _left_backups()
+
+
 def _left_sort(items):
     return sorted(items, key=lambda c: (LEFTOVER_TYPES.index(c["type"]), c["id"]))
 
@@ -4196,7 +4359,7 @@ def leftover_detect(keep_guarded=False):
     """Mục còn sót theo D-04: [{type, id, rule, app, path, points_to}] đã qua hàng rào an toàn, sắp theo loại rồi id.
     keep_guarded=True (job dọn): giữ cả mục bị hàng rào từ chối, kèm khóa 'guard' liệt kê lý do."""
     res = []
-    for c in _left_backups():
+    for c in _left_candidates():
         g = leftover_guard(c["type"], c["path"])
         if g and not keep_guarded:
             continue
@@ -4213,6 +4376,13 @@ def trash_free():
         p = os.path.dirname(p)
     st = os.statvfs(p)
     return st.f_bavail * st.f_frsize
+
+
+def _left_size(path):
+    """Kích thước (byte) của mục; thư mục rỗng là 0 (du -sb tính cả chính thư mục), không đo được thì None."""
+    if os.path.isdir(path) and not os.path.islink(path) and not os.listdir(path):
+        return 0
+    return du(path, timeout=120)
 
 
 def _left_warn(c):
@@ -4237,7 +4407,7 @@ def cmd_leftovers(args):
     items = []
     for c in leftover_detect():
         it = dict(c)
-        it["size"] = du(c["path"], timeout=120)
+        it["size"] = _left_size(c["path"])
         try:
             st = os.lstat(c["path"])
             it["owner"], it["mtime"] = _uid_name(st.st_uid), int(st.st_mtime)
@@ -4258,7 +4428,7 @@ def trash_put(item, reason):
     st = os.lstat(path)
     size = item.get("size")
     if size is None:
-        size = du(path, timeout=120) or 0
+        size = _left_size(path) or 0
     free = trash_free()
     if free < size + TRASH_MARGIN:
         raise Fail("Không đủ chỗ trống để nén vào thùng rác (trống ~%d MB, cần ~%d MB). Dùng \"Xoá ngay\" nếu chắc chắn."

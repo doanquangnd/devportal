@@ -339,6 +339,7 @@ class Rules(LeftoverBase):
 
     def test_dir_outside_roots_or_inside_apps_root_or_a_home_directory_is_never_listed(self):
         m = self.m
+        os.makedirs(m.APPS_ROOT + "/demo")
         self.adopt(frm=m.APPS_ROOT + "/demo")
         self.assertEqual(self.ids(), [])
         outside = os.path.join(self.tmp, "outside")
