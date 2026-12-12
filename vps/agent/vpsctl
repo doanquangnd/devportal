@@ -2513,6 +2513,86 @@ def git_resolve(repo, ref, branch):
     raise Fail("không tìm thấy ref %s" % (ref or branch))
 
 
+# ----- kiểm tra RAM/đĩa trước khi kích hoạt hoặc chuẩn bị release (CORE-06)
+# Hằng số là ước lượng ban đầu theo CONTEXT (Preflight CORE-06, owner amendment 2026-12-12) và RESEARCH A1;
+# sẽ được hiệu chỉnh ở lần deploy có chủ máy theo dõi (Plan 01-09) từ các con số dòng "đủ" in ra bên dưới.
+MIB = 1024 * 1024
+PF_MARGIN = 150 * MIB     # chừa lại cho MySQL, nginx và site đang chạy
+PF_FLOOR = 150 * MIB      # sàn của ước lượng "bản chạy thêm": bản cũ đang dùng ít vẫn cần chừng này
+PF_FALLBACK = 300 * MIB   # không đọc được MemoryCurrent và không có memory_max
+PF_FACTOR = 1.25          # bản mới dùng nhiều hơn bản cũ đang chạy tối đa chừng này lần
+PF_DISK_MIN = 500 * MIB   # đĩa trống tối thiểu; còn phải >= 2 x kích thước release
+
+
+def _mem_bytes(v):
+    """memory_max dạng "<n>M" -> byte (n x 1024^2); không có hoặc sai dạng -> None."""
+    m = re.match(r"^(\d+)M$", v or "")
+    return int(m.group(1)) * MIB if m else None
+
+
+def preflight_check(avail, free, need_mem, need_disk):
+    """Thuần: None nếu đủ, ngược lại là câu từ chối. MB = MiB; số trống làm tròn xuống, số cần làm tròn lên
+    nên câu từ chối không bao giờ đọc như "đủ". Bằng nhau thì đạt. need_mem None = bỏ qua RAM (static-only)."""
+    tail = " Không kích hoạt; bản cũ vẫn phục vụ."
+    if need_mem is not None and avail < need_mem:
+        return "RAM trống ~%d MB, cần ~%d MB để chạy bản mới song song.%s" % (avail // MIB, -(-need_mem // MIB), tail)
+    if free < need_disk:
+        return "Đĩa trống ~%d MB, cần ~%d MB.%s" % (free // MIB, -(-need_disk // MIB), tail)
+    return None
+
+
+def _pf_override(var):
+    """VPSCTL_PF_* (byte) thay số đo thật khi test; sudo env_reset xóa chúng ở production."""
+    v = os.environ.get(var, "")
+    return int(v) if v.isdigit() else None
+
+
+def _pf_disk_free():
+    ov = _pf_override("VPSCTL_PF_DISKFREE")
+    if ov is not None:
+        return ov
+    p = APPS_ROOT
+    while not os.path.exists(p) and os.path.dirname(p) != p:   # thư mục gốc app chưa tạo: đo nơi chứa nó
+        p = os.path.dirname(p)
+    return shutil.disk_usage(p).free
+
+
+def _pf_report(avail, free, need_mem, need_disk):
+    """Chạy preflight_check; từ chối thì Fail, đạt thì in con số để hiệu chỉnh hằng số."""
+    msg = preflight_check(avail, free, need_mem, need_disk)
+    if msg:
+        raise Fail(msg)
+    disk = "đĩa trống ~%d MB (cần ~%d MB)" % (free // MIB, -(-need_disk // MIB))
+    mem = "RAM trống ~%d MB (cần ~%d MB), " % (avail // MIB, -(-need_mem // MIB)) if need_mem is not None else ""
+    say("▸ kiểm tra RAM/đĩa: %s%s: đủ" % (mem, disk))
+
+
+def preflight_activate(s, rel, st):
+    """Từ chối trước khi đụng bất cứ thứ gì (unit, vhost, reload, đo site) nếu thiếu RAM hoặc đĩa."""
+    ov_mem = _pf_override("VPSCTL_PF_MEMAVAIL")
+    if DRY and ov_mem is None and _pf_override("VPSCTL_PF_DISKFREE") is None:
+        say("▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử")   # không in số đo thật để golden không đổi theo máy
+        return
+    avail = need_mem = None
+    if s["python"]:   # chỉ app có tiến trình mới chạy thêm một bản
+        cur = unit_mem("app-%s.slice" % s["name"])
+        if cur is not None and cur >= 1 << 60:   # cgroup không giới hạn báo UINT64_MAX
+            cur = None
+        maxb = _mem_bytes(s.get("memory_max"))
+        if cur:
+            est = max(int(PF_FACTOR * cur), PF_FLOOR)
+            est = min(maxb, est) if maxb else est
+        else:
+            est = maxb or PF_FALLBACK
+        avail = ov_mem if ov_mem is not None else meminfo()["available"]
+        old_rel = st.get("active")
+        if old_rel and old_rel == rel and cur:   # khởi động lại đúng bản đang chạy: nó nhả RAM trước khi lên lại
+            avail += cur
+        need_mem = est + PF_MARGIN
+    need_disk = max(PF_DISK_MIN, 2 * (du(app_dir(s["name"], "releases", rel)) or 0))
+    _pf_report(avail, _pf_disk_free(), need_mem, need_disk)
+
+
 def job_app_prepare(name, ref="-", opt="-"):
     s = app_spec(name)
     ref = None if ref == "-" else ref
@@ -2626,6 +2706,7 @@ def job_app_activate(name, rel):
         raise Fail("release chưa có bản build static (%s/index.html)" % s["static"])
     old_rel, old_port = st.get("active"), st.get("port")
     say("▶ Kích hoạt %s (commit %s)%s" % (rel, (meta.get("sha") or "?")[:10], "  — đang chạy: " + old_rel if old_rel else ""))
+    preflight_activate(s, rel, st)   # thiếu RAM/đĩa thì dừng ở đây, chưa đụng gì (CORE-06)
     before = site_probe(s)
     say("  đo trước: " + ", ".join("%s=%s" % kv for kv in before.items()))
     port = None

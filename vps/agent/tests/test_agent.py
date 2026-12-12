@@ -1942,5 +1942,73 @@ class CappedGit(unittest.TestCase):
                 m.run_capped(kw["user"], ["/bin/true"], mem=kw["mem"])
 
 
+MIB = 1024 * 1024
+
+
+class Preflight(unittest.TestCase):
+    """CORE-06: từ chối kích hoạt/chuẩn bị khi thiếu RAM hoặc đĩa, trước khi đụng bất cứ thứ gì."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-preflight-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = load_vpsctl(self.tmp)
+        self.addCleanup(self._restore_env)
+        self._env = {k: os.environ.get(k) for k in ("VPSCTL_PF_MEMAVAIL", "VPSCTL_PF_DISKFREE")}
+        for k in self._env:
+            os.environ.pop(k, None)
+
+    def _restore_env(self):
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # -- hàm thuần
+
+    def test_preflight_mem_bytes_parses_mib(self):
+        self.assertEqual(419430400, self.m._mem_bytes("400M"))
+        self.assertIsNone(self.m._mem_bytes(None))
+        self.assertIsNone(self.m._mem_bytes("400"))
+
+    def test_preflight_check_equal_passes_one_byte_below_refuses(self):
+        c = self.m.preflight_check
+        self.assertIsNone(c(400 * MIB, 10**12, 400 * MIB, 500 * MIB))
+        msg = c(400 * MIB - 1, 10**12, 400 * MIB, 500 * MIB)
+        self.assertIn("RAM trống ~399 MB, cần ~400 MB", msg)
+        self.assertTrue(msg.endswith("Không kích hoạt; bản cũ vẫn phục vụ."), msg)
+        self.assertIsNone(c(0, 500 * MIB, None, 500 * MIB))
+        msg = c(0, 500 * MIB - 1, None, 500 * MIB)
+        self.assertIn("Đĩa trống ~499 MB, cần ~500 MB", msg)
+        self.assertTrue(msg.endswith("Không kích hoạt; bản cũ vẫn phục vụ."), msg)
+
+    def test_preflight_check_rounds_available_down_and_needed_up(self):
+        msg = self.m.preflight_check(int(300.1 * MIB), 10**12, int(300.9 * MIB), MIB)
+        self.assertIn("RAM trống ~300 MB, cần ~301 MB", msg)
+
+    def test_preflight_check_checks_memory_before_disk_and_skips_when_static(self):
+        both = self.m.preflight_check(0, 0, 100 * MIB, 500 * MIB)
+        self.assertIn("RAM trống", both)
+        self.assertNotIn("Đĩa trống", both)
+        self.assertIn("Đĩa trống", self.m.preflight_check(0, 0, None, 500 * MIB))
+
+    # -- CLI thật: bị từ chối thì không đụng gì
+
+    def test_preflight_cli_refuses_low_memory_activation_and_touches_nothing(self):
+        write_spec(self.m, spec_copy(), {"active": "20261210-090000-1111111", "port": 8100, "previous": None, "history": []})
+        env = dict(os.environ)
+        env.update({"VPSCTL_STATE": os.path.join(self.tmp, "st"), "VPSCTL_APPS_ROOT": os.path.join(self.tmp, "srv"),
+                    "VPSCTL_BACKUP_ROOT": os.path.join(self.tmp, "bak"), "VPSCTL_DRYRUN": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                    "VPSCTL_PF_MEMAVAIL": "1048576", "VPSCTL_PF_DISKFREE": "1099511627776"})
+        p = subprocess.run([sys.executable, AGENT, "_run", "20261212-000000-ab12", "app-activate", "demo", "20261211-120000-abc1234"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        out = p.stdout + p.stderr
+        self.assertEqual(1, p.returncode, out)
+        self.assertIn("RAM trống ~1 MB, cần ~550 MB", out)
+        self.assertIn("Không kích hoạt; bản cũ vẫn phục vụ.", out)
+        self.assertNotIn("systemctl start", out)
+        self.assertNotIn("▸ ghi", out)
+
+
 if __name__ == "__main__":
     unittest.main()

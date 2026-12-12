@@ -14,6 +14,7 @@ $ systemd-run --wait --pipe --collect -p User=app-demo -p MemoryMax=600M -p Memo
 Bước tiếp: build frontend ở máy local rồi tải lên (dashboard tự làm), sau đó Kích hoạt.
 ▶ Gắn bản build từ GitHub Actions
 ▶ Kích hoạt <TS>-0123456 (commit ?)  — đang chạy: <TS>-1111111
+▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử
   đo trước: /=200, /health=200
 ▶ 1. Chạy bản mới ở cổng 8101
 ▸ ghi <ROOT>/srv/demo/run/<TS>-0123456.env

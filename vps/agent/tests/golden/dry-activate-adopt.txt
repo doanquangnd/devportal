@@ -1,4 +1,5 @@
 ▶ Kích hoạt <TS>-abc1234 (commit ?)
+▸ kiểm tra RAM/đĩa: bỏ qua khi chạy thử
   đo trước: /=200, /health=200
 ▶ 0. Chép lại dữ liệu mới nhất từ bản cũ (trừ .env)
 ▸ backend/app.db
