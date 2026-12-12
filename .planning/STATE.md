@@ -117,6 +117,7 @@ None yet.
   - 01-12: RESOLVED by 01-12 (2026-12-12): `_adopt_spec` passes the loaded spec as `old` to `app_validate` on every clear and restore of `adopt.*`; tests assert ports, rendered vhost and unit are identical before and after (commit c6d1fbc).
   - CORE-05: RESOLVED by 01-04 (2026-12-12): per-app deploy marker covers the whole chain (prepare → local build → upload → activate), proven by unit tests only. Still open for 01-09 step 4: live-test a second deploy during build/upload (see 01-04-SUMMARY "For the 01-09 executor").
   - Open warnings: 01-03 AST gate misses pathlib reads; 01-11 branch A should judge CLEAN-03 on FlashPanel-era items + panel footprint only.
+- [Phase 1, owner deferral 2026-12-13]: Owner chose to defer the live-VPS plans 01-09 (paused at Task 2 checkpoint: owner-attended mailchecker deploy/rollback; Task 1 done, vpsctl 0.9.0 live on srv143), 01-10 and 01-11, and to continue with Phase 01.1 (local code only). Phase 1 stays open (10/13 plans) and is not verified until these return; resume with `/gsd-execute-phase 1`.
 
 ### Roadmap Evolution
 
