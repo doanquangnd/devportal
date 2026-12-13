@@ -19,7 +19,7 @@
 - [x] **UI-04**: Máy chủ & kết nối shows the command-path strip, the server table (status, latency, agent, OS, reason on failure, "cũ" agent tag), connection details with 4 checks, connection actions, and the agent allowlist grouped
 - [x] **UI-05**: Website & app shows server RAM split by component, search and type filters, the app table per spec (type, status, RAM, SSL days left, release sha, Deploy), and unmanaged sites from inventory with "Nhận quản lý"
 - [x] **UI-06**: App page follows the spec: header (status, domain, runtime, port, slice), tabs Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt, releases table with Rollback, right column with Git, deploy key and push-to-deploy
-- [ ] **UI-07**: Giám sát follows the spec: range buttons, 6 KPI tiles with coloured remark, charts, services table (version, RAM, restarts 24h, ports, actions), app 1-hour table
+- [x] **UI-07**: Giám sát follows the spec: range buttons, 6 KPI tiles with coloured remark, charts, services table (version, RAM, restarts 24h, ports, actions), app 1-hour table
 - [ ] **UI-08**: Ctrl K palette jumps to any screen, server or app
 - [ ] **UI-09**: Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) and confirm dialogs use the same system
 - [x] **UI-10**: Spec mock data is replaced by real data from each server; nothing in the UI is hard-coded sample data
@@ -209,7 +209,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | UI-04 | Phase 01.1 | Complete |
 | UI-05 | Phase 01.1 | Complete |
 | UI-06 | Phase 01.1 | Complete |
-| UI-07 | Phase 01.1 | Pending |
+| UI-07 | Phase 01.1 | Complete |
 | UI-08 | Phase 01.1 | Pending |
 | UI-09 | Phase 01.1 | Pending |
 | UI-10 | Phase 01.1 | Complete |

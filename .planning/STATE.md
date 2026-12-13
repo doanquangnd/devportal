@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-06-PLAN.md
-last_updated: "2026-12-13T06:58:28.127Z"
+stopped_at: Completed 01.1-08-PLAN.md
+last_updated: "2026-12-13T07:12:43.684Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: 8da063abd83e1033829ad5aeeddf488513858519
+state_head: 95aeee4b0dcac7054f73b28c2a3098a5dcdf6b2d
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 17
+  completed_plans: 18
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 8 of 11
+Plan: 9 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -73,6 +73,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01.1 P05 | 45min | 3 tasks | 11 files |
 | Phase 01.1 P07 | 35min | 3 tasks | 7 files |
 | Phase 01.1 P06 | 18min | 3 tasks | 7 files |
+| Phase 01.1 P08 | 13 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -123,6 +124,9 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Bản chưa build giữ data-p=activate nhưng nhãn Build + kích hoạt; mọi bản khác ngoài bản đang chạy là Rollback
 - [Phase 01.1]: 01.1-06: checks tách lỗi SSH (conn false) khỏi lỗi sudo (conn true); server-test trả thêm conn
 - [Phase 01.1]: 01.1-06: calls / commands chỉ gửi sau khi status đã tải và hasFeature đúng; mô tả đầu trang qua DESCS (serversDesc) vì setTitle chạy sau vps:sub
+- [Phase 01.1]: Plan 01.1-08: mức màu sáu ô chỉ số dùng barLevel (70 / 85) cho CPU, RAM, Swap, Đĩa để khớp thẻ server; Tải theo load1 chia số nhân.
+- [Phase 01.1]: Plan 01.1-08: công tắc quy tắc, nút Gửi thử tin nhắn và form cảnh báo dùng server chụp từ data-srv trước await; lưu lỗi thì hoàn công tắc, thành công thì đọc lại trạng thái từ agent mà không vẽ lại thẻ (giữ tiêu điểm bàn phím).
+- [Phase 01.1]: Plan 01.1-08: renderMonitorStatus do app.js gọi sau mỗi lần có trạng thái mới; monitor.js đọc ctx.status() nên bảng Dịch vụ và công tắc theo hasFeature (ram, app-1h, alert-rules) lùi về cách cũ trên agent 0.9.0.
 
 ### Pending Todos
 
@@ -157,6 +161,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T06:58:28.069Z
-Stopped at: Completed 01.1-06-PLAN.md
+Last session: 2026-12-13T07:12:43.619Z
+Stopped at: Completed 01.1-08-PLAN.md
 Resume file: None
