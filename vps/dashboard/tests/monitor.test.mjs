@@ -1,10 +1,11 @@
 /* UI-07 / MON-01 / MON-02: trang Giám sát (monitor.js): sáu ô chỉ số, hai biểu đồ chính, giao diện ép sáng / tối. */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installFakeDom } from './fake-dom.mjs';
 
 const dom = installFakeDom();
-const { kpiTiles, renderKpis, MAIN_CHARTS, CHARTS, seriesFor, dark, initMonitor, servicesTable, apps1hTable } = await import('../assets/js/monitor.js');
+const { kpiTiles, renderKpis, MAIN_CHARTS, CHARTS, seriesFor, dark, initMonitor, servicesTable, apps1hTable, rulesCard, onRuleToggle, onRuleChange, sendTest } = await import('../assets/js/monitor.js');
 after(() => dom.dispose());
 
 const status = (over = {}) => ({
@@ -237,4 +238,141 @@ test('apps1hTable: tên app được escape; không có app thì báo trống', 
   assert.ok(!html.includes('<b>x</b>'));
   assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
   assert.match(apps1hTable(m1h({}), {}, null), /Chưa có app/);
+});
+
+/* ---------- quy tắc cảnh báo (MON-02, D-06) ---------- */
+const cfg = (over = {}) => ({
+  enabled: true, telegram_token: '', chat_id: '123456789', ram_avail_pct: 10, swap_pct: 80, disk_pct: 85, cpu_pct: 95,
+  down_minutes: 3, ssl_days: 14, remind_hours: 6,
+  rules: { site: true, ram: true, disk: true, svc: true, ssl: true, job: true, swap: true, cpu: true }, ...over,
+});
+const feat = (...f) => ({ features: f });
+const switches = (html) => [...html.matchAll(/<input\b[^>]*role="switch"[^>]*>/g)].map((m) => m[0]);
+
+let CUR = 'A';
+let ST = feat('alert-rules');
+const useServer = (id, st = feat('alert-rules')) => { CUR = id; ST = st; initMonitor({ cur: () => CUR, status: () => ST }); dom.requests.length = 0; };
+const toasts = [];
+const realCreate = document.createElement;
+document.createElement = (...a) => { const el = realCreate(...a); toasts.push(el); return el; };
+const toastClasses = () => toasts.map((e) => e.className).filter(Boolean);
+
+test('rulesCard: tám công tắc native role="switch" theo thứ tự site, ram, disk, svc, ssl, job rồi nhóm Khác (swap, cpu)', () => {
+  useServer('A');
+  const html = rulesCard(cfg(), feat('alert-rules'), 'A');
+  const sw = switches(html);
+  assert.equal(sw.length, 8);
+  assert.deepEqual(sw.map((x) => x.match(/data-rule="(\w+)"/)[1]), ['site', 'ram', 'disk', 'svc', 'ssl', 'job', 'swap', 'cpu']);
+  for (const x of sw) { assert.match(x, /type="checkbox"/); assert.match(x, /data-srv="A"/); assert.match(x, /\schecked/); assert.ok(!/disabled/.test(x)); }
+  assert.ok(html.indexOf('>Khác<') > html.indexOf('data-rule="job"') && html.indexOf('>Khác<') < html.indexOf('data-rule="swap"'));
+  assert.ok(!/style="/.test(html));
+});
+
+test('rulesCard: nhãn dùng ngưỡng thật của server', () => {
+  const html = rulesCard(cfg({ down_minutes: 5, ram_avail_pct: 20, disk_pct: 88, ssl_days: 21, swap_pct: 70, cpu_pct: 90 }), feat('alert-rules'), 'A');
+  for (const t of ['Site không phản hồi (health lỗi 5 lần liên tiếp)', 'RAM trên 80% trong 5 phút', 'Đĩa trên 88%', 'SSL còn dưới 21 ngày',
+    'Deploy lỗi hoặc tự rollback (mọi job lỗi)', 'Swap trên 70% trong 10 phút', 'CPU trên 90% trong 15 phút']) assert.ok(html.includes(t), 'thiếu nhãn: ' + t);
+  const d = rulesCard(cfg(), feat('alert-rules'), 'A');
+  for (const t of ['Site không phản hồi (health lỗi 3 lần liên tiếp)', 'RAM trên 90% trong 5 phút', 'Đĩa trên 85%', 'SSL còn dưới 14 ngày']) assert.ok(d.includes(t), 'thiếu nhãn: ' + t);
+});
+
+test('rulesCard: "Dịch vụ dừng bất thường" kèm ghi chú D-06, chưa phân biệt dừng có chủ đích', () => {
+  const html = rulesCard(cfg(), feat('alert-rules'), 'A');
+  assert.ok(html.includes('Dịch vụ dừng bất thường'));
+  assert.ok(html.includes('Báo cả khi dịch vụ bị dừng từ dashboard; bản này chưa phân biệt dừng có chủ đích.'));
+});
+
+test('rulesCard: công tắc phản ánh config.rules (luật tắt không có checked)', () => {
+  const sw = switches(rulesCard(cfg({ rules: { site: true, ram: false, disk: true, svc: true, ssl: true, job: true, swap: false, cpu: true } }), feat('alert-rules'), 'A'));
+  const off = sw.filter((x) => !/\schecked/.test(x)).map((x) => x.match(/data-rule="(\w+)"/)[1]);
+  assert.deepEqual(off, ['ram', 'swap']);
+});
+
+test('rulesCard: config không có rules (agent 0.9.0) thì công tắc bị khoá kèm lời nhắc cập nhật', () => {
+  const { rules, ...old } = cfg();
+  const html = rulesCard(old, feat('calls'), 'A');
+  const sw = switches(html);
+  assert.equal(sw.length, 8);
+  for (const x of sw) assert.match(x, /\sdisabled/);
+  assert.match(html, /vpsctl 0\.10\.0/);
+});
+
+test('rulesCard: status không khai alert-rules cũng khoá công tắc; chưa có status thì cho thử', () => {
+  for (const x of switches(rulesCard(cfg(), feat('calls'), 'A'))) assert.match(x, /\sdisabled/);
+  for (const x of switches(rulesCard(cfg(), null, 'A'))) assert.ok(!/disabled/.test(x));
+});
+
+test('rulesCard: nút "Gửi thử tin nhắn" mang data-srv, mục "Ngưỡng và Telegram" thu gọn chứa form cũ', () => {
+  const html = rulesCard(cfg(), feat('alert-rules'), 'A');
+  assert.match(html, /<button[^>]*data-m="test"[^>]*data-srv="A"[^>]*>Gửi thử tin nhắn<\/button>/);
+  const det = html.match(/<details class="sec"(?![^>]*\bopen\b)[^>]*>[\s\S]*?<\/details>/)[0];
+  assert.match(det, /Ngưỡng và Telegram/);
+  assert.match(det, /<form id="alertForm"[^>]*data-srv="A"/);
+  for (const k of ['telegram_token', 'chat_id', 'ram_avail_pct', 'swap_pct', 'disk_pct', 'cpu_pct', 'down_minutes', 'ssl_days', 'remind_hours', 'enabled']) assert.ok(det.includes(`name="${k}"`), 'form thiếu ' + k);
+  assert.ok(html.indexOf('Gửi thử tin nhắn') < html.indexOf('Ngưỡng và Telegram'));
+});
+
+test('rulesCard: chat_id và id server được escape', () => {
+  const html = rulesCard(cfg({ chat_id: '"><script>x</script>' }), feat('alert-rules'), 'A"><img src=x>');
+  assert.ok(!html.includes('<script>') && !html.includes('<img'));
+});
+
+test('onRuleToggle: gửi alert-config tới server đã chụp lúc bấm (A) dù đang chọn server khác (B)', async () => {
+  useServer('B');
+  dom.onFetch((req) => (dom.kindOf(req) === 'alert-config' ? { ok: true, out: 'ok' } : { ok: true }));
+  const r = await onRuleToggle({ rule: 'ram', srv: 'A' }, false);
+  assert.equal(r.ok, true);
+  const post = dom.requests.find((q) => dom.kindOf(q) === 'alert-config');
+  assert.equal(post.method, 'POST');
+  assert.deepEqual(post.body, { id: 'A', config: { rules: { ram: false } } });
+  assert.ok(dom.requests.every((q) => dom.serverOf(q) !== 'B'), 'không được đụng server B');
+  assert.ok(!dom.requests.some((q) => dom.kindOf(q) === 'alerts'), 'không nạp lại cảnh báo khi server đã đổi');
+});
+
+test('onRuleToggle: thành công trên server đang chọn thì đọc lại trạng thái từ agent', async () => {
+  useServer('A');
+  dom.onFetch((req) => (dom.kindOf(req) === 'alert-config' ? { ok: true, out: 'ok' }
+    : dom.kindOf(req) === 'alerts' ? { ok: true, config: cfg({ rules: { ...cfg().rules, ram: false } }), active: [], log: [] } : { ok: true }));
+  const r = await onRuleToggle({ rule: 'ram', srv: 'A' }, false);
+  assert.equal(r.ok, true);
+  const again = dom.requests.filter((q) => dom.kindOf(q) === 'alerts');
+  assert.equal(again.length, 1);
+  assert.equal(dom.serverOf(again[0]), 'A');
+});
+
+test('onRuleChange: lưu lỗi thì công tắc về trạng thái cũ, mở khoá lại và hiện toast lỗi', async () => {
+  useServer('A');
+  toasts.length = 0;
+  dom.onFetch((req) => (dom.kindOf(req) === 'alert-config' ? { ok: false, out: 'rules: khóa lạ' } : { ok: true }));
+  const input = { checked: false, disabled: false, dataset: { rule: 'ram', srv: 'A' } };   // người dùng vừa gạt tắt
+  const p = onRuleChange(input);
+  assert.equal(input.disabled, true, 'khoá công tắc trong lúc lưu');
+  const r = await p;
+  assert.equal(r.ok, false);
+  assert.equal(input.checked, true);
+  assert.equal(input.disabled, false);
+  assert.ok(toastClasses().some((c) => /toast bad/.test(c)), 'phải có toast lỗi: ' + toastClasses());
+});
+
+test('onRuleChange: lưu được thì giữ trạng thái người dùng chọn', async () => {
+  useServer('A');
+  dom.onFetch((req) => (dom.kindOf(req) === 'alert-config' ? { ok: true, out: 'ok' } : { ok: true, config: cfg(), active: [], log: [] }));
+  const input = { checked: false, disabled: false, dataset: { rule: 'cpu', srv: 'A' } };
+  const r = await onRuleChange(input);
+  assert.equal(r.ok, true);
+  assert.equal(input.checked, false);
+});
+
+test('sendTest: gửi thử tin nhắn tới server của nút (A), không phải server đang chọn (B)', async () => {
+  useServer('B');
+  dom.onFetch(() => ({ ok: true, out: 'Đã gửi' }));
+  await sendTest('A');
+  const post = dom.requests.find((q) => dom.kindOf(q) === 'alert-test');
+  assert.deepEqual(post.body, { id: 'A' });
+  assert.ok(dom.requests.every((q) => dom.serverOf(q) !== 'B'));
+});
+
+test('monitor.js không còn thuộc tính style="…" nào', () => {
+  const src = readFileSync(new URL('../assets/js/monitor.js', import.meta.url), 'utf8');
+  assert.equal((src.match(/style="/g) || []).length, 0);
 });

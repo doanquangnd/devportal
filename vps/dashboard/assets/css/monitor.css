@@ -32,3 +32,25 @@
 .svc-table td.mono{overflow-wrap:anywhere}
 .app1h-table td:last-child .tag{margin-right:8px}
 .svc-table td .actions{justify-content:flex-start}
+
+/* quy tắc cảnh báo: mỗi dòng một công tắc native (input[role=switch]), nhãn không đổi theo trạng thái */
+.rules{list-style:none;margin:0;padding:0}
+.rule{padding:8px 0;border-top:1px solid var(--line-soft)}
+.rule:first-child{border-top:0}
+.rule-row{display:flex;align-items:center;gap:12px;min-height:40px;cursor:pointer;font-size:15px}
+.rule-note{margin:0 0 0 52px;max-width:70ch}
+.rule-group{margin:16px 0 4px;font-size:15px;font-weight:600}
+.rule-test{margin:16px 0}
+input[type=checkbox][role=switch]{appearance:none;-webkit-appearance:none;flex:none;box-sizing:border-box;position:relative;width:44px;height:24px;margin:0;border-radius:12px;
+  border:2px solid var(--ink-2);background:var(--hover);cursor:pointer;transition:background 150ms var(--ease),border-color 150ms var(--ease)}
+input[type=checkbox][role=switch]::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--ink-2);
+  transition:transform 150ms var(--ease),background 150ms var(--ease)}
+input[type=checkbox][role=switch]:checked{background:var(--action);border-color:var(--action)}
+input[type=checkbox][role=switch]:checked::after{transform:translateX(20px);background:var(--action-ink)}
+input[type=checkbox][role=switch]:focus-visible{outline:2px solid var(--action);outline-offset:2px}
+input[type=checkbox][role=switch]:disabled{opacity:.55;cursor:not-allowed}
+.rule-row:has(input:disabled){cursor:not-allowed}
+
+/* cấu hình Telegram và nhật ký cảnh báo */
+.check-row{display:flex;align-items:center;gap:8px;font-size:14px}
+.m-log-scroll{max-height:220px}

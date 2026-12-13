@@ -164,6 +164,11 @@ $a = vpsctl($s, ['alerts']);
 check('alert-config lưu, token bị che khi đọc', $r['ok'] && $a['ok'] && $a['config']['disk_pct'] === 85 && !str_contains(json_encode($a), str_repeat('A', 35)), json_encode($a['config'] ?? $r));
 check('file cấu hình cảnh báo quyền 600', (fileperms("$tmp/vstate/alert.json") & 0777) === 0600);
 check('alert-config chặn ngưỡng ngoài khoảng', !vpsctl($s, ['alert-config'], 20, '{"disk_pct":5}')['ok']);
+$r = vpsctl($s, ['alert-config'], 20, '{"rules":{"ram":false}}');
+$a = vpsctl($s, ['alerts']);
+check('alert-config cập nhật từng luật: ram tắt, site vẫn bật, ngưỡng đã lưu giữ nguyên', $r['ok'] && $a['ok'] && ($a['config']['rules']['ram'] ?? null) === false
+    && ($a['config']['rules']['site'] ?? null) === true && ($a['config']['disk_pct'] ?? null) === 85, json_encode($a['config'] ?? $r));
+check('alert-config chặn khoá luật lạ và giá trị không phải true/false', !vpsctl($s, ['alert-config'], 20, '{"rules":{"nope":true}}')['ok'] && !vpsctl($s, ['alert-config'], 20, '{"rules":{"ram":"no"}}')['ok']);
 
 echo "▶ Nhật ký gọi agent (calls, commands)\n";
 $r = vpsctl($s, ['nope']);

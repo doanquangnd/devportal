@@ -5,6 +5,7 @@ import uPlot from '../vendor/uPlot.esm.js';
 import { $, ask, esc, fmtBytes, get, pct, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
 import { followJob, serviceActions } from './manage.js';
 import { barLevel, barSvg } from './fleet.js';
+import { icon } from './icons.js';
 import { hasFeature } from './agent.js';
 
 const RANGES = ['1h', '6h', '24h', '7d'];
@@ -312,46 +313,117 @@ function renderApps1h() {
       thêm định dạng log nginx có thời gian xử lý, reload nginx (không gián đoạn).</div>`);
 }
 
-/* ---------- cảnh báo ---------- */
+/* ---------- cảnh báo: quy tắc bật / tắt, ngưỡng và Telegram (MON-02) ---------- */
+const v = (x) => (x == null ? '?' : x);
+/** Tám luật theo khoá của agent (cfg.rules). Nhãn lấy ngưỡng thật của server; svc mang ghi chú D-06 (chưa phân biệt dừng có chủ đích). */
+const RULES = [
+  { key: 'site', name: 'Site không phản hồi', label: (c) => `Site không phản hồi (health lỗi ${v(c.down_minutes)} lần liên tiếp)` },
+  { key: 'ram', name: 'RAM', label: (c) => `RAM trên ${c.ram_avail_pct == null ? '?' : 100 - c.ram_avail_pct}% trong 5 phút` },
+  { key: 'disk', name: 'Đĩa', label: (c) => `Đĩa trên ${v(c.disk_pct)}%` },
+  { key: 'svc', name: 'Dịch vụ dừng bất thường', label: () => 'Dịch vụ dừng bất thường',
+    note: 'Báo cả khi dịch vụ bị dừng từ dashboard; bản này chưa phân biệt dừng có chủ đích.' },
+  { key: 'ssl', name: 'SSL', label: (c) => `SSL còn dưới ${v(c.ssl_days)} ngày` },
+  { key: 'job', name: 'Deploy lỗi', label: () => 'Deploy lỗi hoặc tự rollback (mọi job lỗi)' },
+];
+const RULES_OTHER = [
+  { key: 'swap', name: 'Swap', label: (c) => `Swap trên ${v(c.swap_pct)}% trong 10 phút` },
+  { key: 'cpu', name: 'CPU', label: (c) => `CPU trên ${v(c.cpu_pct)}% trong 15 phút` },
+];
+const RULE_NAME = Object.fromEntries([...RULES, ...RULES_OTHER].map((r) => [r.key, r.name]));
+
+/** Thẻ quy tắc: công tắc native role="switch" (Space bật / tắt, nhãn không đổi theo trạng thái), nút "Gửi thử tin nhắn"
+ *  và mục thu gọn "Ngưỡng và Telegram". srv = server của thẻ, gắn vào từng nút để thao tác luôn đúng server đã hiện. */
+export function rulesCard(c, status, srv = ctx?.cur?.() ?? '') {
+  const can = !!c.rules && typeof c.rules === 'object' && hasFeature(status, 'alert-rules');
+  const row = (r) => `<li class="rule"><label class="rule-row"><input type="checkbox" role="switch" data-rule="${r.key}" data-srv="${esc(srv)}"${c.rules?.[r.key] !== false ? ' checked' : ''}${can ? '' : ' disabled'}${r.note ? ` aria-describedby="rn-${r.key}"` : ''}>
+    <span class="rule-t">${esc(r.label(c))}</span></label>${r.note ? `<p class="rule-note muted small" id="rn-${r.key}">${esc(r.note)}</p>` : ''}</li>`;
+  const n = (k, label, unit, lo, hi) => `<label class="thr"><span>${label}</span><span><input type="number" name="${k}" value="${esc(c[k])}" min="${lo}" max="${hi}"> ${unit}</span></label>`;
+  return `${can ? '' : '<p class="note">Agent chưa hỗ trợ bật / tắt từng quy tắc (cần vpsctl 0.10.0): các cảnh báo này luôn bật. Cập nhật agent bằng install-remote.sh để dùng công tắc.</p>'}
+    <ul class="rules">${RULES.map(row).join('')}</ul>
+    <h3 class="rule-group">Khác</h3>
+    <ul class="rules">${RULES_OTHER.map(row).join('')}</ul>
+    <div class="actions rule-test"><button type="button" data-m="test" data-srv="${esc(srv)}">Gửi thử tin nhắn</button></div>
+    <details class="sec" id="m-thr"><summary>${icon('chevron-down', 'sec-chev')}<span class="sec-t">Ngưỡng và Telegram</span><span class="muted small">lưu trên VPS, gửi thẳng từ VPS</span></summary>
+      <div class="sec-b"><form id="alertForm" class="newform" autocomplete="off" data-srv="${esc(srv)}">
+        <label class="fld"><span>Bot token (từ @BotFather)</span><input type="password" name="telegram_token" placeholder="${c.telegram_token ? esc(c.telegram_token) + ' (để trống = giữ)' : '123456:ABC…'}"></label>
+        <label class="fld"><span>Chat ID (nhắn bot rồi xem getUpdates, hoặc @kenh)</span><input type="text" name="chat_id" value="${esc(c.chat_id)}"></label>
+        <div class="thrgrid">
+          ${n('ram_avail_pct', 'RAM trống dưới (5 phút)', '%', 1, 50)}${n('swap_pct', 'Swap dùng trên (10 phút)', '%', 10, 100)}
+          ${n('disk_pct', 'Ổ đĩa dùng trên', '%', 50, 99)}${n('cpu_pct', 'CPU trên (15 phút)', '%', 50, 100)}
+          ${n('down_minutes', 'App không phản hồi', 'phút', 1, 60)}${n('ssl_days', 'Chứng chỉ còn dưới', 'ngày', 1, 60)}
+          ${n('remind_hours', 'Nhắc lại sau', 'giờ', 1, 72)}
+        </div>
+        <label class="check-row"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}> Gửi cảnh báo qua Telegram</label>
+        <div class="muted small">Quy tắc tắt ở trên thì VPS không gửi và không giữ cảnh báo của quy tắc đó. Sự kiện vẫn được ghi lại kể cả khi chưa bật gửi.</div>
+        <div class="actions m-end"><button type="submit" class="primary">Lưu</button></div>
+      </form></div></details>`;
+}
+
 async function loadAlerts() {
-  const r = await get('alerts', '&id=' + sid()).catch((e) => ({ ok: false, error: e.message }));
+  const srv = ctx.cur();   // chụp trước await: trả lời của server cũ đến muộn thì bỏ
+  const r = await get('alerts', '&id=' + encodeURIComponent(srv)).catch((e) => ({ ok: false, error: e.message }));
+  if (srv !== ctx.cur()) return;
   alertsData = r;
   const box = $('#m-rules');
-  if (!r.ok) { box.innerHTML = `<h2>Cảnh báo</h2><div class="err">${esc(r.error)}</div>`; return; }
+  if (!r.ok) { box.innerHTML = `<h2>Quy tắc cảnh báo (gửi qua Telegram)</h2><div class="err">${esc(r.error)}</div>`; return; }
   const c = r.config;
-  const n = (k, label, unit, lo, hi) => `<label class="thr"><span>${label}</span><span><input type="number" name="${k}" value="${esc(c[k])}" min="${lo}" max="${hi}"> ${unit}</span></label>`;
-  const kindTag = { fire: tag('bad', '● lỗi'), remind: tag('warn', '▲ vẫn lỗi'), ok: tag('ok', '✓ ổn') };
-  box.innerHTML = `<div class="chart-head"><h2>Cảnh báo qua Telegram</h2><div>${c.enabled ? tag('ok', '✓ đang gửi Telegram') : tag('', 'chưa bật gửi')}</div></div>
+  const kindTag = { fire: tag('bad', 'lỗi'), remind: tag('warn', 'vẫn lỗi'), ok: tag('ok', 'ổn') };
+  box.innerHTML = `<div class="chart-head"><h2>Quy tắc cảnh báo (gửi qua Telegram)</h2><div>${c.enabled ? tag('ok', 'đang gửi Telegram') : tag('', 'chưa bật gửi')}</div></div>
+    ${c.enabled ? '' : '<div class="banner">Chưa bật gửi Telegram: quy tắc bên dưới chỉ ghi sự kiện. Điền token, chat ID và bật gửi trong "Ngưỡng và Telegram".</div>'}
     ${r.tg_error ? `<div class="banner">Gửi Telegram lỗi: ${esc(r.tg_error)} (sẽ thử lại mỗi phút)</div>` : ''}
     ${r.alert_error ? `<div class="banner">Lỗi khi xét cảnh báo: <span class="mono">${esc(r.alert_error)}</span></div>` : ''}
     <h3 class="invh">Đang có vấn đề</h3>
     ${r.active.length ? `<ul class="plain">${r.active.map((a) => `<li>${tag('bad', 'lỗi')} ${esc(a.text)} <span class="muted small">từ ${new Date(a.since * 1000).toLocaleString('vi-VN')}</span></li>`).join('')}</ul>` : `<div>${tag('ok', 'Không có')}</div>`}
+    <h3 class="invh">Quy tắc</h3>
+    ${rulesCard(c, ctx.status?.() ?? null, srv)}
     <h3 class="invh">Gần đây</h3>
-    ${r.log.length ? `<div class="scroll" style="max-height:220px"><table>${r.log.map((l) => `<tr><td class="small nowrap">${new Date(l.t * 1000).toLocaleString('vi-VN')}</td><td>${kindTag[l.kind] || ''}</td><td class="small">${esc(l.text)}</td></tr>`).join('')}</table></div>` : '<div class="muted">Chưa có sự kiện.</div>'}
-    <h3 class="invh">Cấu hình (lưu trên VPS, gửi thẳng từ VPS)</h3>
-    <form id="alertForm" class="newform" autocomplete="off">
-      <label class="fld"><span>Bot token (từ @BotFather)</span><input type="password" name="telegram_token" placeholder="${c.telegram_token ? esc(c.telegram_token) + ' (để trống = giữ)' : '123456:ABC…'}"></label>
-      <label class="fld"><span>Chat ID (nhắn bot rồi xem getUpdates, hoặc @kenh)</span><input type="text" name="chat_id" value="${esc(c.chat_id)}"></label>
-      <div class="thrgrid">
-        ${n('ram_avail_pct', 'RAM trống dưới (5 phút)', '%', 1, 50)}${n('swap_pct', 'Swap dùng trên (10 phút)', '%', 10, 100)}
-        ${n('disk_pct', 'Ổ đĩa dùng trên', '%', 50, 99)}${n('cpu_pct', 'CPU trên (15 phút)', '%', 50, 100)}
-        ${n('down_minutes', 'App không phản hồi', 'phút', 1, 60)}${n('ssl_days', 'Chứng chỉ còn dưới', 'ngày', 1, 60)}
-        ${n('remind_hours', 'Nhắc lại sau', 'giờ', 1, 72)}
-      </div>
-      <label><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''} style="width:auto"> Gửi cảnh báo qua Telegram</label>
-      <div class="muted small">Luôn có: dịch vụ đang bật mà dừng/failed, tiến trình app dừng, job (cài đặt/deploy) lỗi. Sự kiện được ghi lại kể cả khi chưa bật gửi.</div>
-      <div class="actions" style="justify-content:flex-end"><button type="button" data-m="test">Gửi thử</button><button type="submit" class="primary">Lưu</button></div>
-    </form>`;
-  $('#alertForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const body = { enabled: f.get('enabled') === 'on', chat_id: f.get('chat_id').trim() };
-    if (f.get('telegram_token').trim()) body.telegram_token = f.get('telegram_token').trim();
-    for (const k of ['ram_avail_pct', 'swap_pct', 'disk_pct', 'cpu_pct', 'down_minutes', 'ssl_days', 'remind_hours']) body[k] = +f.get(k);
-    const r2 = await post('alert-config', { id: ctx.cur(), config: body });
-    toastResult(r2);
-    if (r2.ok) loadAlerts();
-  });
+    ${r.log.length ? `<div class="scroll m-log-scroll"><table>${r.log.map((l) => `<tr><td class="small nowrap">${new Date(l.t * 1000).toLocaleString('vi-VN')}</td><td>${kindTag[l.kind] || ''}</td><td class="small">${esc(l.text)}</td></tr>`).join('')}</table></div>` : '<div class="muted">Chưa có sự kiện.</div>'}`;
+}
+
+/** Đồng bộ các công tắc với cấu hình agent vừa trả về (không vẽ lại thẻ, để bàn phím không mất tiêu điểm). */
+function syncSwitches(config) {
+  document.querySelectorAll('#m-rules input[data-rule]').forEach((i) => { if (!i.disabled) i.checked = config?.rules?.[i.dataset.rule] !== false; });
+}
+
+/** Bật / tắt một quy tắc trên server `srv` (chụp từ data-srv lúc bấm, trước mọi await). Trả { ok, … }; chỗ gọi tự đưa công tắc về như cũ khi lỗi. */
+export async function onRuleToggle({ rule, srv }, on) {
+  const r = await post('alert-config', { id: srv, config: { rules: { [rule]: on } } });
+  if (!r.ok) { toastResult(r); return r; }
+  toast(`Đã ${on ? 'bật' : 'tắt'} quy tắc "${RULE_NAME[rule] || rule}"`, 'ok');
+  if (srv === ctx.cur()) {   // trạng thái hiển thị lấy lại từ agent sau khi lưu, chỉ khi server đó vẫn đang chọn
+    const a = await get('alerts', '&id=' + encodeURIComponent(srv)).catch(() => null);
+    if (a?.ok && srv === ctx.cur()) { alertsData = a; syncSwitches(a.config); }
+  }
+  return r;
+}
+/** Sự kiện change của một công tắc: khoá trong lúc lưu, lỗi thì trả về trạng thái trước khi bấm. */
+export async function onRuleChange(input) {
+  const prev = !input.checked;
+  input.disabled = true;
+  const r = await onRuleToggle(input.dataset, input.checked);
+  input.disabled = false;
+  if (!r.ok) input.checked = prev;
+  return r;
+}
+/** "Gửi thử tin nhắn" tới server của nút (chụp từ data-srv). */
+export async function sendTest(srv) {
+  const r = await post('alert-test', { id: srv });
+  toastResult(r);
+  if (srv === ctx.cur()) loadAlerts();
+  return r;
+}
+async function onAlertSubmit(e) {
+  const form = e.target.closest?.('#alertForm');
+  if (!form) return;
+  e.preventDefault();
+  const srv = form.dataset.srv || ctx.cur();
+  const f = new FormData(form);
+  const body = { enabled: f.get('enabled') === 'on', chat_id: f.get('chat_id').trim() };
+  if (f.get('telegram_token').trim()) body.telegram_token = f.get('telegram_token').trim();
+  for (const k of ['ram_avail_pct', 'swap_pct', 'disk_pct', 'cpu_pct', 'down_minutes', 'ssl_days', 'remind_hours']) body[k] = +f.get(k);
+  const r = await post('alert-config', { id: srv, config: body });
+  toastResult(r);
+  if (r.ok && srv === ctx.cur()) loadAlerts();
 }
 
 /* ---------- tải + vẽ ---------- */
@@ -394,7 +466,7 @@ export function loadMonitor() {
   if (!box.dataset.ready) {
     box.dataset.ready = '1';
     box.innerHTML = `<div class="charts">${MAIN_CHARTS.map(chartFig).join('')}</div>
-      <details class="sec more-charts" id="m-more"><summary><svg class="i sec-chev" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg><span class="sec-t">Biểu đồ khác</span>
+      <details class="sec more-charts" id="m-more"><summary>${icon('chevron-down', 'sec-chev')}<span class="sec-t">Biểu đồ khác</span>
         <span class="muted small">RAM và swap, app, dịch vụ, mạng</span></summary><div class="sec-b"><div class="charts">${CHARTS.map(chartFig).join('')}</div></div></details>`;
     new ResizeObserver(resizeAll).observe(box);
     $('#m-more').addEventListener('toggle', resizeAll);   // biểu đồ vẽ lúc đang gập có bề rộng 0, mở ra thì chỉnh lại
@@ -411,7 +483,7 @@ export function resetMonitor() {
   if (box) { box.innerHTML = ''; delete box.dataset.ready; }
   hist = null;
   metricsSeq++;
-  ['#m-services', '#m-apps1h'].forEach((q) => { const b = $(q); if (b) b.innerHTML = '<div class="muted">đang tải…</div>'; });
+  ['#m-services', '#m-apps1h', '#m-rules'].forEach((q) => { const b = $(q); if (b) b.innerHTML = '<div class="muted">đang tải…</div>'; });
 }
 
 export function initMonitor(c) {
@@ -445,12 +517,12 @@ export function initMonitor(c) {
       if (!r.ok) { toastResult(r); return; }
       followJob(r.job, r.title);
     } else if (b.dataset.m === 'test') {
-      const r = await post('alert-test', { id: ctx.cur() });
-      toastResult(r);
-      loadAlerts();
+      sendTest(b.dataset.srv || ctx.cur());
     }
   };
   $('[data-pane=monitor]').addEventListener('click', onClick);
+  $('#m-rules').addEventListener('change', (e) => { const i = e.target.closest?.('input[data-rule]'); if (i) onRuleChange(i); });
+  $('#m-rules').addEventListener('submit', onAlertSubmit);
   const redraw = () => { if (hist?.ok) ALL_CHARTS.forEach(drawChart); };
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
   // giao diện ép sáng / tối đổi data-theme: vẽ lại để màu biểu đồ theo kịp
