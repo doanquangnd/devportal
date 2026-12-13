@@ -2,6 +2,7 @@
 import { $, ago, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
 import { openCon, trayAdd, trayAppend, trayOpen, trayStatus } from './manage.js';
 import { visibleTypes } from './agent.js';
+import { renderSites, siteHeader } from './sites.js';
 
 let ctx = null;
 let apps = null;
@@ -52,36 +53,27 @@ export function appState(a) {
 }
 export async function loadApps() {
   const box = $('#c-apps');
+  const sctx = { cur: ctx.cur, href: ctx.href, status: ctx.status, appState, editApp };
+  siteHeader(sctx);
   const r = await fetchApps();
   if (r.stale) return;
   if (!r.ok) { box.innerHTML = `<h2>App</h2><div class="err">${esc(r.error)}</div>`; return; }
-  box.innerHTML = `<div class="chart-head"><h2>Tất cả app</h2><div class="actions">
-      <button type="button" class="sm" data-a="reload">Tải lại</button>
-      <button type="button" class="sm primary" data-a="new">Thêm app</button></div></div>
-    ${apps.length ? `<div class="scroll"><table>
-      <tr><th>App</th><th>Trạng thái</th><th>Release đang chạy</th><th class="num">RAM</th><th></th></tr>
-      ${apps.map((a) => `<tr>
-        <td><a class="row-title" href="${ctx.href('app', a.name)}">${esc(a.name)}</a> <span class="muted small">${esc(a.type)}</span>
-          <div class="small"><a href="${a.ssl ? 'https' : 'http'}://${esc(a.domain)}/" target="_blank" rel="noopener">${esc(a.domain)}</a>
-          ${a.ssl ? '' : tag('warn', 'chưa SSL')}</div></td>
-        <td>${tag(...appState(a))}${+a.restarts ? ' ' + tag('warn', a.restarts + ' lần tự chạy lại') : ''}</td>
-        <td class="small">${a.release ? `<span class="mono">${esc((a.release.sha || '').slice(0, 7))}</span> ${esc(a.release.subject || '')}<div class="muted">${esc(ago(a.release.time))}</div>` : '<span class="muted">chưa có</span>'}</td>
-        <td class="num small">${a.memory ? fmtBytes(a.memory) : '–'}</td>
-        <td><div class="actions nowrap">
-          <a class="btn sm" href="${ctx.href('app', a.name)}">Mở</a>
-          <button type="button" class="sm primary" data-a="deploy" data-app="${esc(a.name)}">Deploy</button>
-        </div></td></tr>`).join('')}</table></div>`
-      : '<div class="empty-state"><b>Chưa có app</b><div class="muted">Khai báo app (repo, domain, cách chạy) rồi deploy từ git. Có thể tạo từ một unit systemd đang chạy.</div><button type="button" class="primary" data-a="new">Thêm app</button></div>'}`;
+  renderSites(box, apps, sctx);   // vẽ RAM, bộ lọc, bảng app và site chưa quản lý (sites.js); kiểm kê tải nền, không chờ
 }
 
 /* ---------- khai báo (JSON) ---------- */
-export async function editApp(name) {
+/** prefill: { domain, aliases, adopt: { vhost } } từ "Nhận quản lý" — chỉ điền vào bản khai báo mới, chưa lưu gì. */
+export async function editApp(name, prefill = null) {
   const srv = ctx.cur();      // chụp server lúc bấm: lưu / quét sau đó vẫn tới đúng server này
   let spec = TEMPLATE, title = 'Thêm app';
   const types = visibleTypes(ctx.status?.(), ['static', 'python']);
   if (!name) {
     if (!types.length) { toast('Agent trên server này không báo loại app nào hỗ trợ', 'warn'); return; }
     spec = newAppTemplate(types);
+    if (prefill) {
+      spec = { ...spec, domain: prefill.domain, aliases: prefill.aliases || [], adopt: { ...(prefill.adopt || {}) } };
+      title = 'Nhận quản lý ' + prefill.domain;
+    }
   } else {
     const r = await get('app', `&id=${encodeURIComponent(srv)}&app=${encodeURIComponent(name)}`);
     if (!r.ok) { toastResult(r); return; }
@@ -95,7 +87,7 @@ export async function editApp(name) {
     ${name ? '' : `<div class="actions"><input type="text" id="scan-unit" placeholder="unit đang chạy, vd mail-checker-api" style="flex:1">
       <button type="button" class="sm" id="scan-btn">Tạo từ unit đang chạy</button></div>`}
     <textarea id="spec" spellcheck="false" class="mono" style="min-height:420px;font-size:12px">${esc(JSON.stringify(spec, null, 1))}</textarea>
-    <div class="muted small">Chỉ lưu khai báo trên VPS, chưa đụng hệ thống. Trường: name, user, domain, aliases, repo, branch, static, spa, proxy,
+    <div class="muted small">Chỉ lưu khai báo trên VPS, chưa đụng hệ thống${name ? '' : ': vhost và service đang chạy giữ nguyên cho tới lần deploy đầu tiên'}. Trường: name, user, domain, aliases, repo, branch, static, spa, proxy,
       health, python{dir,version,requirements,cmd có \${PORT},pythonpath,env_file}, shared, build{dir,cmd,out,env_files}, adopt{from,unit,vhost},
       max_body, memory_max, keep.</div>
     ${name ? '' : `<div class="muted small">Loại app server này hỗ trợ: ${esc(types.join(', '))}</div>`}
