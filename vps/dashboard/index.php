@@ -471,7 +471,7 @@ if ($act !== '') {
       <span class="brand-t"><span class="brand-name">VPS Portal</span><span class="brand-host mono"><?= htmlspecialchars(PORTAL_HOST) ?></span></span></div>
     <button type="button" class="menubtn" id="menubtn" aria-expanded="false" aria-controls="side-menu"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg><span>Menu</span></button>
   </div>
-  <button type="button" class="palette-btn" id="palette-open" aria-haspopup="dialog"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg><span class="palette-t">Tìm hoặc chạy lệnh</span><kbd>Ctrl K</kbd></button>
+  <button type="button" class="palette-btn" id="palette-open" title="Tìm hoặc chạy lệnh" aria-haspopup="dialog"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg><span class="palette-t">Tìm nhanh</span><kbd>Ctrl K</kbd></button>
   <div class="side-menu" id="side-menu">
   <div class="navgroup">Toàn bộ</div>
   <nav id="nav-global" aria-label="Toàn bộ">

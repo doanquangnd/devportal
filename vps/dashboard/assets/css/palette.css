@@ -1,12 +1,12 @@
 /* Bảng lệnh Ctrl K (UI-08): nút ở đầu menu và hộp thoại tìm kiếm. Chỉ dùng token màu của app.css. */
 
 /* nút mở bảng lệnh nằm trong menu tối */
-.palette-btn{display:flex;align-items:center;gap:10px;width:100%;margin:0 0 4px;padding:0 12px;justify-content:flex-start;
+.palette-btn{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 4px;padding:0 10px;justify-content:flex-start;
   background:var(--menu-hover);color:var(--menu-ink);border-color:var(--menu-line)}
 .palette-btn:hover:not(:disabled){background:var(--menu-sel);transform:none}
 .palette-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;color:var(--menu-muted)}
-.palette-t{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;color:var(--menu-muted)}
-.palette-btn kbd{font-family:var(--font-mono);font-size:12px;line-height:1;padding:4px 6px;border-radius:6px;background:var(--menu-bg);color:var(--menu-ink);border:1px solid var(--menu-line)}
+.palette-t{font-size:13px;flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;color:var(--menu-muted)}
+.palette-btn kbd{font-family:var(--font-mono);font-size:12px;line-height:1;padding:3px 5px;border-radius:6px;background:var(--menu-bg);color:var(--menu-ink);border:1px solid var(--menu-line)}
 
 /* hộp thoại: rộng tối đa 640px, nằm gần đầu màn hình; không có đệm để bấm vào lớp nền là bấm ra ngoài */
 dialog.palette{width:min(640px,92vw);margin:12vh auto 0;padding:0;overflow:hidden}

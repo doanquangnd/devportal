@@ -28,7 +28,8 @@
 .path-arrow{display:flex;align-items:center;color:var(--ink-2)}
 
 /* bảng server: dòng đang chọn có nền nhạt và thanh trái (quy tắc tr.sel của app.css) */
-.srv-table .row-title{font-weight:600}
+.srv-table .row-title{font-weight:600;white-space:nowrap}
+.srv-table td.num{white-space:nowrap}
 .srv-err{margin-top:4px;max-width:44ch;color:var(--bad);white-space:pre-wrap;overflow-wrap:anywhere;max-height:6.5em;overflow:auto}
 .srv-table td.actions{white-space:nowrap}
 

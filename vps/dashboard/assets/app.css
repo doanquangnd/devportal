@@ -120,7 +120,7 @@ label{cursor:pointer;display:inline-flex;gap:8px;align-items:center}
 .newform input,.newform select{width:100%}
 
 /* ---------- nhãn trạng thái ---------- */
-.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:600;line-height:1.4;
+.tag{position:relative;display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:600;line-height:1.4;
   background:var(--hover);color:var(--ink-2);margin:0 4px 2px 0;white-space:nowrap;vertical-align:middle}
 .tag .i{width:14px;height:14px;stroke-width:2}
 .tag.ok{color:var(--ok);background:var(--ok-bg)}
@@ -182,7 +182,7 @@ button.tag{cursor:pointer;height:auto;border:0}
 /* ---------- đầu trang ---------- */
 .content{flex:1;min-width:0;display:flex;flex-direction:column}
 .content:focus{outline:none}
-header{width:100%;max-width:1180px;margin:0 auto;padding:28px 32px 0}
+.content > header{width:100%;max-width:1180px;margin:0 auto;padding:28px 32px 0}
 .top{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .titles{flex:1 1 320px;min-width:0}
 h1,#page-title{font-size:28px;line-height:1.25;font-weight:700;letter-spacing:-.01em;margin:0}
@@ -338,11 +338,11 @@ pre.log,#con-out{background:var(--log-bg);color:var(--log-ink);padding:12px 16px
   .side-menu{display:none;padding-top:8px}
   .sidebar.open .side-menu{display:flex}
   .brand{padding-bottom:0}
-  header{padding:20px 16px 0}
+  .content > header{padding:20px 16px 0}
   main{padding:20px 16px 32px}
 }
 @media (max-width: 640px){
-  header{padding:16px 12px 0}
+  .content > header{padding:16px 12px 0}
   .top{flex-wrap:wrap;gap:8px 12px}
   h1,#page-title{font-size:22px}
   #page-actions{width:100%;justify-content:space-between;gap:8px}
@@ -413,12 +413,12 @@ button.danger.solid:hover:not(:disabled){background:var(--badge-bad);border-colo
 /* ---------- Nhóm thu gọn (Kiểm kê) ---------- */
 details.sec{border-top:1px solid var(--line)}
 details.sec:last-child{border-bottom:1px solid var(--line)}
-details.sec>summary{list-style:none;display:flex;align-items:center;gap:12px;min-height:48px;padding:8px 4px;cursor:pointer;border-radius:8px}
+details.sec>summary{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-height:48px;padding:8px 4px;cursor:pointer;border-radius:8px}
 details.sec>summary::-webkit-details-marker{display:none}
 .sec-chev{color:var(--ink-2);transform:rotate(-90deg);transition:transform 150ms var(--ease)}
 details.sec[open]>summary .sec-chev{transform:none}
 details.sec>summary:hover{background:var(--hover)}
-.sec-t{font-weight:600;font-size:15px}
+.sec-t{font-weight:600;font-size:15px;flex:0 1 auto}
 .sec-s{margin-left:auto}
 .sec-s .tag{margin:0}
 .sec-b{padding:4px 0 16px 28px}
@@ -428,6 +428,7 @@ details.sec>summary:hover{background:var(--hover)}
 .menu-pop.narrow .menu-actions{border-top:0;padding-top:0}
 .menu-actions button.danger{color:var(--bad)}
 .row-main>.wrap{white-space:normal}
+.rows .row-main>*{white-space:normal;overflow-wrap:anywhere}
 .rows .row .actions{justify-content:flex-end}
 .rows select{height:36px;font-size:13px}
 @media (max-width:640px){
