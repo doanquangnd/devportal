@@ -2,7 +2,7 @@
 import { $, $$, ago, esc, fmtBytes, fmtDur, get, svcLabel, svcLevel, tag, toast } from './core.js';
 import { initManage, onStatus, resetServer, serviceActions, showSub, currentSub } from './manage.js';
 import { fetchApps, initApps } from './apps.js';
-import { initMonitor, renderKpis, resetMonitor } from './monitor.js';
+import { initMonitor, renderKpis, renderMonitorStatus, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
 import { initOverview, overviewDesc } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
@@ -211,6 +211,7 @@ function renderServer() {
     return;
   }
   renderKpis(d, netPrev);
+  renderMonitorStatus();
   renderServices(d);
   renderSecurity(d);
   renderPorts(d);

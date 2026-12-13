@@ -2,8 +2,8 @@
  * Số liệu do timer vpsctl-collect trên VPS thu mỗi phút; ở đây chỉ đọc (metrics <khoảng>).
  * Phần thuần (kpiTiles, seriesFor, dark…) không đụng DOM khi import, chạy được dưới node để test. */
 import uPlot from '../vendor/uPlot.esm.js';
-import { $, ask, esc, fmtBytes, get, pct, post, tag, toast, toastResult } from './core.js';
-import { followJob } from './manage.js';
+import { $, ask, esc, fmtBytes, get, pct, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
+import { followJob, serviceActions } from './manage.js';
 import { barLevel, barSvg } from './fleet.js';
 import { hasFeature } from './agent.js';
 
@@ -214,36 +214,102 @@ function tableView(def) {
   d.showModal();
 }
 
-/* ---------- tình trạng app (mẫu mới nhất) ---------- */
-function upTag(x) {
-  if (x.hc == null) return tag('', 'chưa đo');
-  if (x.hc === 0) return tag('bad', '● không phản hồi');
-  if (x.hc >= 500) return tag('bad', '● ' + x.hc);
-  if (x.hc >= 400) return tag('warn', '▲ ' + x.hc);
-  return tag('ok', '✓ ' + x.hc);
+/* ---------- bảng dịch vụ (UI-07) ---------- */
+/** Tên tiến trình nghe cổng của một unit (cột Cổng): tên unit, cộng vài tên khác hẳn (ssh→sshd, mysql→mysqld, php8.3-fpm→php-fpm8.3). */
+function procNames(unit) {
+  const b = unit.replace(/\.service$/, '');
+  const php = b.match(/^php([\d.]+)-fpm$/);
+  if (php) return ['php-fpm' + php[1], 'php-fpm'];
+  return { ssh: ['sshd', 'ssh'], mysql: ['mysqld'], mariadb: ['mariadbd', 'mysqld'] }[b] || (b.startsWith('postgresql') ? ['postgres'] : [b]);
 }
-function renderNow() {
-  const box = $('#m-now');
-  const L = hist?.last;
-  if (!hist?.ok) { box.innerHTML = `<h2>Tình trạng</h2><div class="err">${esc(hist?.error || 'đang tải…')}</div>`; return; }
+/** Phiên bản của một dịch vụ từ status.versions (nginx, PHP-FPM, MySQL / MariaDB, Redis); không biết thì null. */
+function versionOf(unit, v) {
+  if (!v) return null;
+  const b = unit.replace(/\.service$/, '');
+  const php = b.match(/^php([\d.]+)-fpm$/);
+  if (php) return (v.php_fpm || []).includes(php[1]) ? php[1] : null;
+  return { nginx: v.nginx, mysql: v.mysql, mariadb: v.mysql, 'redis-server': v.redis }[b] || null;
+}
+const portsOf = (unit, ports = []) => {
+  const names = procNames(unit);
+  return [...new Set(ports.filter((p) => p.proc && names.includes(p.proc)).map((p) => p.port))].sort((a, b) => a - b);
+};
+
+/** Bảng Dịch vụ: tên + phiên bản · trạng thái · RAM · restart 24 giờ (metrics.svc_restarts_24h) · cổng · thao tác (serviceActions). */
+export function servicesTable(d, metrics) {
+  const head = '<div class="chart-head"><h2>Dịch vụ</h2></div>';
+  if (!d?.services) return head + '<div class="muted">Chưa có trạng thái server, đang tải…</div>';
+  const rs = metrics?.svc_restarts_24h && typeof metrics.svc_restarts_24h === 'object' ? metrics.svc_restarts_24h : null;
+  const restart = (unit) => {
+    const n = rs?.[unit];
+    if (n == null) return '–';
+    return n > 0 ? tag('warn', String(n), 'Số lần systemd tự khởi động lại trong 24 giờ qua') : '0';
+  };
+  const rows = d.services.map((s) => {
+    const ver = versionOf(s.unit, d.versions);
+    const ports = portsOf(s.unit, d.ports);
+    return `<tr><td><b>${esc(s.unit.replace(/\.service$/, ''))}</b>${ver ? ` <span class="mono small muted">${esc(ver)}</span>` : ''}<div class="muted small">${esc(s.desc)}</div></td>
+      <td>${tag(svcLevel(s), svcLabel(s))}</td>
+      <td class="num">${s.mem != null ? esc(fmtBytes(s.mem)) : '–'}</td>
+      <td class="num">${restart(s.unit)}</td>
+      <td class="mono">${ports.length ? esc(ports.join(', ')) : '<span class="muted">–</span>'}</td>
+      <td>${serviceActions(s)}</td></tr>`;
+  }).join('');
+  return head + `<div class="scroll"><table class="svc-table"><thead><tr><th>Dịch vụ</th><th>Trạng thái</th><th class="num">RAM</th><th class="num">Restart 24 giờ</th><th>Cổng</th><th>Thao tác</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <p class="note">nginx luôn chạy <span class="mono">nginx -t</span> trước khi reload. Restart 24 giờ đếm số lần systemd tự khởi động lại dịch vụ.</p>`;
+}
+
+function renderServices() {
+  const box = $('#m-services');
+  if (box) box.innerHTML = servicesTable(ctx?.status?.() ?? null, hist?.ok ? hist : null);
+}
+/** app.js gọi sau mỗi lần có trạng thái mới của server đang chọn. */
+export function renderMonitorStatus() { renderServices(); renderApps1h(); }
+
+/* ---------- app trong 1 giờ qua (UI-07) ---------- */
+const healthTag = (x) => {
+  if (x.hc == null) return tag('unk', 'chưa đo');
+  if (x.hc === 0) return tag('bad', 'không phản hồi');
+  const t = x.hms != null ? `${x.hc} · ${fmtMs(x.hms)}` : String(x.hc);
+  return tag(x.hc >= 500 ? 'bad' : x.hc >= 400 ? 'warn' : 'ok', t);
+};
+const errCell = (n) => (n == null ? '–' : n > 0 ? tag('bad', String(n)) : '0');
+
+/** Bảng app trong 1 giờ qua: Request · 5xx · p95 · Health. metrics.apps_1h (agent 0.10.0, status có 'app-1h') hoặc,
+ *  nếu không, số trung bình phút gần nhất của `apps` (= metrics.last.app) kèm lời nhắc cập nhật agent. */
+export function apps1hTable(metrics, apps, status) {
+  const a1 = metrics?.apps_1h;
+  const fresh = !!a1 && typeof a1 === 'object' && hasFeature(status, 'app-1h');
+  const cur = apps || {};
+  const names = [...new Set([...(fresh ? Object.keys(a1) : []), ...Object.keys(cur)])].sort();
+  if (!names.length) return '<div class="muted">Chưa có app.</div>';
+  const dash = '<td class="num">–</td>';
+  const rows = names.map((n) => {
+    const x = fresh ? (a1[n] ?? { state: cur[n]?.state }) : cur[n] || {};
+    const name = `<td><b>${esc(n)}</b></td>`;
+    if (x.state === 'inactive') return `<tr>${name}${dash}${dash}${dash}<td>${tag('off', 'Đang tắt', 'App đã dừng, không có số liệu')}</td></tr>`;
+    const p95 = !fresh || x.p95 == null ? '–' : x.p95_over ? `&gt; ${Math.round(x.p95)} ms` : esc(fmtMs(x.p95));
+    return `<tr>${name}<td class="num">${esc(fmtCount(x.req))}</td><td class="num">${errCell(x.s5)}</td><td class="num">${p95}</td><td>${x.state === 'failed' ? tag('bad', 'Dịch vụ lỗi') + ' ' : ''}${healthTag(x)}</td></tr>`;
+  }).join('');
+  return `<div class="scroll"><table class="app1h-table"><thead><tr><th>App</th><th class="num">Request</th><th class="num">5xx</th><th class="num">p95</th><th>Health</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + (fresh ? '<p class="note">Request và 5xx cộng trong 60 phút; p95 gộp từ histogram độ trễ nginx; Health là lần đo gần nhất.</p>'
+      : '<p class="note">Agent chưa có p95 (cần vpsctl 0.10.0). Đang hiện số liệu phút gần nhất thay cho 1 giờ.</p>');
+}
+
+function renderApps1h() {
+  const box = $('#m-apps1h');
+  if (!box) return;
+  const title = '<h2>App trong 1 giờ qua</h2>';
+  if (!hist?.ok) { box.innerHTML = `<div class="chart-head">${title}</div><div class="${hist ? 'err' : 'muted'}">${esc(hist?.error || 'đang tải…')}</div>`; return; }
+  const L = hist.last;
   const on = hist.collector === 'active';
-  const head = `<div class="chart-head"><h2>Tình trạng app</h2><div>${on
+  const head = `<div class="chart-head">${title}<div>${on
     ? `<span class="muted small">thu mỗi phút${hist.collect_ms ? ` (${hist.collect_ms} ms)` : ''} · mẫu lúc ${L ? new Date(L.t * 1000).toLocaleTimeString('vi-VN') : '–'}</span>`
     : '<button type="button" class="sm primary" data-m="install">Bật thu số liệu</button>'}</div></div>`;
-  if (!on) {
-    box.innerHTML = head + `<div class="banner">Chưa bật thu số liệu trên VPS. Bấm "Bật thu số liệu": cài timer <span class="mono">vpsctl-collect</span> (mỗi phút, ~0,1 s CPU),
-      thêm định dạng log nginx có thời gian xử lý, reload nginx (không gián đoạn).</div>`;
-    return;
-  }
-  const apps = Object.entries(L?.app || {});
-  box.innerHTML = head + (apps.length ? `<div class="scroll"><table>
-    <tr><th>App</th><th>Health</th><th class="num">Phản hồi</th><th class="num">Request/phút</th><th class="num">4xx</th><th class="num">5xx</th><th class="num">Xử lý TB</th><th class="num">RAM</th><th class="num">CPU</th><th>Tiến trình</th></tr>
-    ${apps.map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td>${upTag(x)}</td><td class="num">${fmtMs(x.hms)}</td>
-      <td class="num">${fmtCount(x.req)}</td><td class="num">${fmtCount(x.s4)}</td>
-      <td class="num">${x.s5 ? tag('bad', '● ' + x.s5) : fmtCount(x.s5)}</td><td class="num">${fmtMs(x.rt)}</td>
-      <td class="num">${x.mem ? fmtBytes(x.mem) : '–'}</td><td class="num">${fmtPct(x.cpu)}</td>
-      <td>${x.state ? (x.state === 'active' ? tag('ok', '✓ chạy') : tag(x.enabled === 'enabled' ? 'bad' : '', (x.enabled === 'enabled' ? '● ' : '') + x.state)) : '<span class="muted">static</span>'}${x.restarts ? ' ' + tag('warn', '▲ ' + x.restarts + ' lần restart') : ''}</td></tr>`).join('')}
-    </table></div>` : '<div class="muted">Chưa có app.</div>');
+  box.innerHTML = head + (on ? apps1hTable(hist, L?.app, ctx?.status?.() ?? null)
+    : `<div class="banner">Chưa bật thu số liệu trên VPS. Bấm "Bật thu số liệu": cài timer <span class="mono">vpsctl-collect</span> (mỗi phút, ~0,1 s CPU),
+      thêm định dạng log nginx có thời gian xử lý, reload nginx (không gián đoạn).</div>`);
 }
 
 /* ---------- cảnh báo ---------- */
@@ -306,7 +372,8 @@ async function loadMetrics() {
   } else {
     ALL_CHARTS.forEach((d) => { const b = $('#mc-' + d.id + ' .plot'); if (b) b.innerHTML = `<div class="empty err">${esc(hist.error)}</div>`; });
   }
-  renderNow();
+  renderServices();
+  renderApps1h();
 }
 
 const chartFig = (d) => `<figure class="chart" id="mc-${d.id}"><figcaption class="chart-head chart-cap"><span>${esc(d.title)}</span>
@@ -344,6 +411,7 @@ export function resetMonitor() {
   if (box) { box.innerHTML = ''; delete box.dataset.ready; }
   hist = null;
   metricsSeq++;
+  ['#m-services', '#m-apps1h'].forEach((q) => { const b = $(q); if (b) b.innerHTML = '<div class="muted">đang tải…</div>'; });
 }
 
 export function initMonitor(c) {

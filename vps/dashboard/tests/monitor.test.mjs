@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { installFakeDom } from './fake-dom.mjs';
 
 const dom = installFakeDom();
-const { kpiTiles, renderKpis, MAIN_CHARTS, CHARTS, seriesFor, dark, initMonitor } = await import('../assets/js/monitor.js');
+const { kpiTiles, renderKpis, MAIN_CHARTS, CHARTS, seriesFor, dark, initMonitor, servicesTable, apps1hTable } = await import('../assets/js/monitor.js');
 after(() => dom.dispose());
 
 const status = (over = {}) => ({
@@ -128,4 +128,113 @@ test('dark(): data-theme ép tối / sáng thắng matchMedia, không có thì t
 
 test('initMonitor chạy được dưới fake dom (localStorage, matchMedia, ResizeObserver, MutationObserver)', () => {
   assert.doesNotThrow(() => initMonitor({ cur: () => 'A', status: () => null }));
+});
+
+/* ---------- bảng dịch vụ ---------- */
+const svc = (unit, extra = {}) => ({ unit, desc: 'mô tả ' + unit, active: 'active', sub: 'running', enabled: 'enabled', mem: 50 * 1024 * 1024, ...extra });
+const svcStatus = (over = {}) => status({
+  versions: { nginx: '1.24.0', php_fpm: ['8.3'], mysql: '8.0.36', mariadb: false, redis: '7.0.15' },
+  services: [svc('nginx.service'), svc('php8.3-fpm.service'), svc('mysql.service'), svc('ssh.service'),
+    svc('redis-server.service', { active: 'inactive', sub: 'dead' })],
+  ports: [{ port: 80, proto: 'tcp', addr: '0.0.0.0', proc: 'nginx', pid: 1 }, { port: 443, proto: 'tcp', addr: '0.0.0.0', proc: 'nginx', pid: 1 },
+    { port: 80, proto: 'tcp6', addr: '::', proc: 'nginx', pid: 1 }, { port: 3306, proto: 'tcp', addr: '127.0.0.1', proc: 'mysqld', pid: 2 },
+    { port: 22, proto: 'tcp', addr: '0.0.0.0', proc: 'sshd', pid: 3 }], ...over,
+});
+const rowOf = (html, unit) => html.split('<tr').find((r) => r.includes(`data-log-unit="${unit}"`)) || '';
+
+test('servicesTable: một dòng mỗi dịch vụ, có phiên bản, RAM, cổng, thao tác', () => {
+  const html = servicesTable(svcStatus(), { svc_restarts_24h: { 'nginx.service': 2, 'mysql.service': 0 } });
+  for (const h of ['Dịch vụ', 'Trạng thái', 'RAM', 'Restart 24 giờ', 'Cổng', 'Thao tác']) assert.ok(html.includes('>' + h + '<'), 'thiếu cột ' + h);
+  assert.equal((html.match(/data-log-unit=/g) || []).length, 5);
+  const ng = rowOf(html, 'nginx.service');
+  assert.match(ng, /1\.24\.0/);
+  assert.match(ng, /50\.0 MB/);
+  assert.match(ng, /80, 443/);
+  assert.ok(!/80, 443, 80/.test(ng), 'cổng trùng v4/v6 phải gộp');
+  assert.match(ng, /data-svc="reload"/);
+  assert.match(rowOf(html, 'mysql.service'), /8\.0\.36/);
+  assert.match(rowOf(html, 'mysql.service'), /3306/);
+  assert.match(rowOf(html, 'php8.3-fpm.service'), /8\.3/);
+  assert.match(rowOf(html, 'redis-server.service'), /7\.0\.15/);
+});
+
+test('servicesTable: Restart 24 giờ lấy từ svc_restarts_24h, thiếu thì "–", lớn hơn 0 thì cam', () => {
+  const html = servicesTable(svcStatus(), { svc_restarts_24h: { 'nginx.service': 3, 'mysql.service': 0 } });
+  assert.match(rowOf(html, 'nginx.service'), /class="tag warn"[^>]*>.*3/s);
+  assert.match(rowOf(html, 'mysql.service'), /<td class="num">0<\/td>/);
+  assert.match(rowOf(html, 'ssh.service'), /<td class="num">–<\/td>\s*<td class="mono">/);   // không có khoá = chưa đo
+  const none = servicesTable(svcStatus(), null);
+  assert.ok(!/class="tag warn"/.test(rowOf(none, 'nginx.service')));
+  assert.match(rowOf(none, 'nginx.service'), /<td class="num">–<\/td>\s*<td class="mono">/);
+});
+
+test('servicesTable: chú thích nginx -t và Restart 24 giờ là số lần tự khởi động lại; không nêu lý do dừng', () => {
+  const html = servicesTable(svcStatus(), {});
+  assert.match(html, /nginx -t/);
+  assert.match(html, /tự khởi động lại/);
+  assert.ok(!/không app nào cần/.test(html));
+});
+
+test('servicesTable: tên unit và mô tả từ agent được escape', () => {
+  const evil = svc('x"><img src=x onerror=alert(1)>.service', { desc: '<script>alert(2)</script>' });
+  const html = servicesTable(svcStatus({ services: [evil] }), { svc_restarts_24h: {} });
+  assert.ok(!html.includes('<img'), 'unit chưa escape');
+  assert.ok(!html.includes('<script>'), 'desc chưa escape');
+  assert.match(html, /&lt;script&gt;/);
+});
+
+test('servicesTable: chưa có trạng thái thì báo đang tải, không văng lỗi', () => {
+  assert.match(servicesTable(null, null), /đang tải|Chưa có/);
+});
+
+/* ---------- bảng app 1 giờ ---------- */
+const m1h = (apps_1h) => ({ ok: true, apps_1h, series: {}, last: { app: {} } });
+
+test('apps1hTable: 1.200 request, 3 lỗi 5xx đỏ, p95 200 ms, health 200 · 85 ms', () => {
+  const html = apps1hTable(m1h({ shop: { req: 1200, s5: 3, p95: 200, hc: 200, hms: 85, state: 'active' } }), {}, { features: ['app-1h'] });
+  for (const h of ['App', 'Request', '5xx', 'p95', 'Health']) assert.ok(html.includes('>' + h + '<'), 'thiếu cột ' + h);
+  assert.match(html, /<td class="num">1\.200<\/td>/);
+  assert.match(html, /class="tag bad"[^>]*>.*<span>3<\/span>/s);
+  assert.match(html, />200 ms</);
+  assert.match(html, /class="tag ok"[^>]*>.*<span>200 · 85 ms<\/span>/s);
+});
+
+test('apps1hTable: app đang tắt ghi "Đang tắt" (tag off) và gạch ngang các cột số', () => {
+  const html = apps1hTable(m1h({ blog: { req: null, s5: null, p95: null, hc: null, hms: null, state: 'inactive' } }), {}, { features: ['app-1h'] });
+  assert.match(html, /class="tag off"[^>]*>.*Đang tắt/s);
+  assert.equal((html.match(/<td class="num">–<\/td>/g) || []).length, 3);
+});
+
+test('apps1hTable: p95 vượt bucket cuối hiện "> 3200 ms"; health 5xx đỏ, 4xx cam, 0 là không phản hồi', () => {
+  const html = apps1hTable(m1h({
+    a: { req: 5, s5: 0, p95: 3200, p95_over: true, hc: 502, hms: 30, state: 'active' },
+    b: { req: 5, s5: 0, p95: 90, hc: 404, hms: 30, state: 'active' },
+    c: { req: 5, s5: 0, p95: 90, hc: 0, hms: null, state: 'active' },
+  }), {}, null);
+  assert.match(html, /&gt; 3200 ms/);
+  assert.match(html, /class="tag bad"[^>]*>.*502 · 30 ms/s);
+  assert.match(html, /class="tag warn"[^>]*>.*404/s);
+  assert.match(html, /không phản hồi/);
+});
+
+test('apps1hTable: agent 0.9.0 (không có apps_1h) dùng số trung bình hiện có, nhắc cập nhật, cột p95 gạch ngang', () => {
+  const cur = { shop: { req: 12, s5: 1, hc: 200, hms: 40, state: 'active' } };
+  const html = apps1hTable({ ok: true, series: {}, last: { app: cur } }, cur, { features: ['calls'] });
+  assert.match(html, /Agent chưa có p95 \(cần vpsctl 0\.10\.0\)/);
+  assert.match(html, /<td class="num">12<\/td>/);
+  assert.match(html, /<td class="num">–<\/td>/);
+  assert.ok(!/ ms<\/td>/.test(html.split('<tbody>')[1].replace(/<span>[^<]*<\/span>/g, '')), 'cột p95 không được có số');
+});
+
+test('apps1hTable: agent có apps_1h nhưng status không khai app-1h vẫn lùi về cách cũ', () => {
+  const html = apps1hTable(m1h({ shop: { req: 1, s5: 0, p95: 5, hc: 200, hms: 10, state: 'active' } }), { shop: { req: 7, hc: 200, hms: 9, state: 'active' } }, { features: ['calls'] });
+  assert.match(html, /cần vpsctl 0\.10\.0/);
+  assert.match(html, /<td class="num">7<\/td>/);
+});
+
+test('apps1hTable: tên app được escape; không có app thì báo trống', () => {
+  const html = apps1hTable(m1h({ '<b>x</b>': { req: 1, s5: 0, p95: 5, hc: 200, hms: 10, state: 'active' } }), {}, null);
+  assert.ok(!html.includes('<b>x</b>'));
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
+  assert.match(apps1hTable(m1h({}), {}, null), /Chưa có app/);
 });

@@ -25,3 +25,10 @@
 .m-dlg{min-width:min(720px,94vw)}
 .m-dlg-scroll{max-height:60vh}
 .m-end{justify-content:flex-end}
+
+/* bảng dịch vụ và app trong 1 giờ: cột số căn phải, phông mono; ô Health giữ nhãn và mã trên một dòng */
+.svc-table td.num,.svc-table th.num,.app1h-table td.num,.app1h-table th.num{text-align:right;font-variant-numeric:tabular-nums}
+.svc-table td.num,.app1h-table td.num{font-family:var(--font-mono)}
+.svc-table td.mono{overflow-wrap:anywhere}
+.app1h-table td:last-child .tag{margin-right:8px}
+.svc-table td .actions{justify-content:flex-start}

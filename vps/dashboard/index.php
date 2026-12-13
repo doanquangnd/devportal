@@ -532,7 +532,8 @@ if ($act !== '') {
   <div class="contents" data-pane="monitor" hidden>
     <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
     <section class="card wide" id="m-charts" aria-label="Biểu đồ"></section>
-    <section class="card wide" id="m-now"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="m-services"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="m-apps1h"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="m-rules"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="alerts" hidden>
