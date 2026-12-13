@@ -36,6 +36,12 @@ export function newAppTemplate(types) {
   return t;
 }
 
+/** Ghép prefill của "Nhận quản lý" vào mẫu app mới: chỉ domain, aliases và adopt.vhost; mọi trường khác giữ như mẫu. */
+export function withPrefill(spec, prefill) {
+  if (!prefill) return spec;
+  return { ...spec, domain: prefill.domain, aliases: [...(prefill.aliases || [])], adopt: { ...(prefill.adopt || {}) } };
+}
+
 /* ---------- danh sách ---------- */
 /** Tải danh sách app; báo cho sidebar / Tổng quan qua sự kiện vps:apps. */
 export async function fetchApps() {
@@ -71,7 +77,7 @@ export async function editApp(name, prefill = null) {
     if (!types.length) { toast('Agent trên server này không báo loại app nào hỗ trợ', 'warn'); return; }
     spec = newAppTemplate(types);
     if (prefill) {
-      spec = { ...spec, domain: prefill.domain, aliases: prefill.aliases || [], adopt: { ...(prefill.adopt || {}) } };
+      spec = withPrefill(spec, prefill);
       title = 'Nhận quản lý ' + prefill.domain;
     }
   } else {

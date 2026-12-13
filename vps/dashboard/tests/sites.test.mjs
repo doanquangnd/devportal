@@ -5,7 +5,7 @@ import { installFakeDom } from './fake-dom.mjs';
 
 const dom = installFakeDom();
 const S = await import('../assets/js/sites.js');
-const { appState, initApps, loadApps } = await import('../assets/js/apps.js');
+const { appState, initApps, loadApps, newAppTemplate, withPrefill } = await import('../assets/js/apps.js');
 after(() => dom.dispose());
 
 const RAM = { total: 2000, used: 1200, available: 800, cache: 500, free: 300, system: 510, mysql: 300, nginx: 50, phpfpm: 100, other: 40, apps: { demo: 200 }, approx: [] };
@@ -145,4 +145,22 @@ test('khối chưa quản lý: class unmanaged, nút Nhận quản lý có data-
 test('adoptPrefill: chỉ domain, aliases và adopt.vhost', () => {
   assert.deepEqual(S.adoptPrefill({ domain: 'a.vn', aliases: ['www.a.vn'], file: '/etc/nginx/sites-enabled/a' }),
     { domain: 'a.vn', aliases: ['www.a.vn'], adopt: { vhost: '/etc/nginx/sites-enabled/a' } });
+});
+
+test('withPrefill: điền domain, aliases, adopt.vhost vào mẫu app mới, không đụng trường khác; không prefill thì giữ nguyên', () => {
+  const tpl = newAppTemplate(['static', 'python']);
+  const out = withPrefill(tpl, S.adoptPrefill({ domain: 'a.vn', aliases: ['www.a.vn'], file: '/etc/nginx/sites-enabled/a' }));
+  assert.equal(out.domain, 'a.vn');
+  assert.deepEqual(out.aliases, ['www.a.vn']);
+  assert.deepEqual(out.adopt, { vhost: '/etc/nginx/sites-enabled/a' });
+  assert.equal(out.repo, tpl.repo);
+  assert.equal(tpl.domain, 'demo.example.com', 'mẫu gốc không bị sửa');
+  assert.equal(withPrefill(tpl, null), tpl);
+});
+
+test('không cứng Laravel / loại agent không báo trong bộ lọc; nút đầu trang có Tạo app và Nhận app đang chạy', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../assets/js/sites.js', import.meta.url), 'utf8');
+  assert.ok(!src.includes('Laravel'));
+  assert.ok(src.includes('Nhận app đang chạy') && src.includes('Tạo app'));
 });
