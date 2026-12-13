@@ -454,21 +454,26 @@ if ($act !== '') {
 <a class="skip" href="#main">Bỏ qua menu</a>
 <aside class="sidebar" id="sidebar" aria-label="Điều hướng">
   <div class="brand"><span class="logo" aria-hidden="true">VP</span><span>VPS Portal</span></div>
-  <div class="srv-pick"><label for="srv-pick">Server</label><select id="srv-pick"></select></div>
-  <nav id="subtabs" aria-label="Trang của server">
-    <a data-sub="overview" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span class="nav-label">Tổng quan</span></a>
-    <div class="navgroup">App</div>
-    <div id="nav-apps"></div>
-    <a data-sub="apps" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span class="nav-label">Tất cả app</span></a>
-    <div class="navgroup">Máy chủ</div>
-    <a data-sub="monitor" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 7 4-14 3 7h4"/></svg><span class="nav-label">Giám sát</span></a>
-    <a data-sub="alerts" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg><span class="nav-label">Cảnh báo</span><span class="count" id="nav-alerts" hidden></span></a>
-    <a data-sub="services" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span class="nav-label">Dịch vụ</span></a>
-    <a data-sub="backup" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-label">Backup</span></a>
-    <a data-sub="install" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8l9 5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg><span class="nav-label">Cài phần mềm</span></a>
-    <a data-sub="security" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span class="nav-label">Bảo mật &amp; kiểm kê</span></a>
-    <a data-sub="jobs" href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4M14 10v4M10 16v4"/></svg><span class="nav-label">Job</span></a>
+  <div class="navgroup">Toàn bộ</div>
+  <nav id="nav-global" aria-label="Toàn bộ">
+    <a data-page="overview" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-grid"></use></svg><span class="nav-label">Tổng quan</span></a>
+    <a data-page="servers" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-servers"></use></svg><span class="nav-label">Máy chủ</span><span class="count-n" id="nav-servers-n"></span></a>
+    <a data-page="alerts" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-bell"></use></svg><span class="nav-label">Cảnh báo</span><span class="count" id="nav-alerts" hidden></span></a>
+    <a data-page="jobs" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-list"></use></svg><span class="nav-label">Job</span></a>
   </nav>
+  <div id="srv-group">
+  <div class="navgroup">Server đang chọn</div>
+  <div class="srv-pick"><label for="srv-pick">Server</label><select id="srv-pick"></select></div>
+  <nav id="nav-server" aria-label="Server đang chọn">
+    <a data-page="apps" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-globe"></use></svg><span class="nav-label">Website &amp; app</span></a>
+    <a data-page="git" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-git-branch"></use></svg><span class="nav-label">Git &amp; deploy</span></a>
+    <a data-page="monitor" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-activity"></use></svg><span class="nav-label">Giám sát</span></a>
+    <a data-page="services" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-chip"></use></svg><span class="nav-label">Dịch vụ</span></a>
+    <a data-page="install" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-box"></use></svg><span class="nav-label">Cài phần mềm</span></a>
+    <a data-page="backup" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg><span class="nav-label">Backup</span></a>
+    <a data-page="security" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-shield-check"></use></svg><span class="nav-label">Bảo mật &amp; kiểm kê</span></a>
+  </nav>
+  </div>
   <div class="side-foot muted small">Dashboard chạy ở máy này, SSH vào VPS bằng user <span class="mono"><?= PANEL_USER ?></span>.</div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
@@ -533,6 +538,19 @@ if ($act !== '') {
     <section class="card wide" id="c-left"><h2>Còn sót sau khi chuyển</h2><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-inv"><div class="muted">đang tải…</div></section>
   </div>
+  <div class="contents" data-pane="servers" hidden>
+    <section class="card wide" id="c-setup"></section>
+    <section class="card">
+      <h2>Thêm server vào dashboard</h2>
+      <form id="srvForm" class="newform" autocomplete="off">
+        <label class="fld"><span>Tên hiển thị</span><input type="text" name="name" placeholder="lab-2gb" maxlength="60" required></label>
+        <label class="fld"><span>Host (IP hoặc tên miền)</span><input type="text" name="host" placeholder="103.x.x.x" required></label>
+        <label class="fld"><span>Cổng SSH</span><input type="number" name="port" value="22" min="1" max="65535" required></label>
+        <label class="fld"><span>User SSH</span><input type="text" name="user" value="<?= PANEL_USER ?>" required pattern="[a-z_][a-z0-9_\-]{0,31}"></label>
+        <div class="actions" style="justify-content:flex-end"><button class="primary" type="submit">Lưu &amp; kết nối thử</button></div>
+      </form>
+    </section>
+  </div>
   <div class="contents" data-pane="jobs" hidden>
     <section class="card wide" id="c-jobs"><div class="muted">đang tải…</div></section>
   </div>
@@ -546,19 +564,6 @@ if ($act !== '') {
 </dialog>
 <dialog id="dlg"></dialog>
 
-<main id="tab-add" class="tab" hidden>
-  <section class="card wide" id="c-setup"></section>
-  <section class="card">
-    <h2>Thêm server vào dashboard</h2>
-    <form id="srvForm" class="newform" autocomplete="off">
-      <label class="fld"><span>Tên hiển thị</span><input type="text" name="name" placeholder="lab-2gb" maxlength="60" required></label>
-      <label class="fld"><span>Host (IP hoặc tên miền)</span><input type="text" name="host" placeholder="103.x.x.x" required></label>
-      <label class="fld"><span>Cổng SSH</span><input type="number" name="port" value="22" min="1" max="65535" required></label>
-      <label class="fld"><span>User SSH</span><input type="text" name="user" value="<?= PANEL_USER ?>" required pattern="[a-z_][a-z0-9_\-]{0,31}"></label>
-      <div class="actions" style="justify-content:flex-end"><button class="primary" type="submit">Lưu &amp; kết nối thử</button></div>
-    </form>
-  </section>
-</main>
 </div><!-- .content -->
 
 <script type="module" src="assets/js/app.js?v=<?= (int) @filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>

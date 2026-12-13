@@ -1,49 +1,58 @@
 /* VPS Portal: khung điều hướng (sidebar theo việc + địa chỉ #srv=…&p=…), trạng thái server (vpsctl status), thêm server. */
 import { $, $$, ago, ask, esc, fmtBytes, fmtDur, get, level, pct, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
-import { initManage, onStatus, resetServer, serviceActions, showSub, SUBS, currentSub } from './manage.js';
-import { appState, fetchApps, initApps } from './apps.js';
+import { initManage, onStatus, resetServer, serviceActions, showSub, currentSub } from './manage.js';
+import { fetchApps, initApps } from './apps.js';
 import { initMonitor, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
 import { initOverview, loadOverview, renderOverview } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
 import { agentInfo, AGENT_MIN } from './agent.js';
+import { gitDeployHref, href as routeHref, parseHash } from './router.js';
 
 let servers = [], pubkey = null, installer = null;
-let cur = null;          // id server đang xem
+let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
 let st = null;           // trạng thái gần nhất { ok, ..., live, cached }
 let netPrev = null;      // để tính tốc độ mạng giữa hai lần làm mới
 let timer = null;
+const appNames = {};     // id server → [{ name }] app đã biết, chỉ để dựng liên kết "Git & deploy"
 
-const TITLES = { overview: 'Tổng quan', app: 'App', apps: 'Tất cả app', monitor: 'Giám sát', alerts: 'Cảnh báo', services: 'Dịch vụ', backup: 'Backup',
-  install: 'Cài phần mềm', security: 'Bảo mật & kiểm kê', jobs: 'Job' };
+/* localStorage có thể bị chặn (chế độ riêng tư): đọc/ghi không bao giờ ném lỗi */
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } },
+};
 
-/* ---------- địa chỉ: #srv=<id>&p=<trang>&app=<tên> | #add ---------- */
-function href(sub = 'overview', app = null, id = cur) {
-  const q = new URLSearchParams({ srv: id || '' });
-  if (sub && sub !== 'overview') q.set('p', sub);
-  if (app) q.set('app', app);
-  return '#' + q.toString();
-}
-function parseHash() {
-  const h = location.hash.slice(1);
-  if (h === 'add') return { view: 'add' };
-  const q = new URLSearchParams(h);
-  return { view: 'server', id: q.get('srv'), sub: q.get('p') || 'overview', app: q.get('app'), tab: q.get('t') };
-}
+const TITLES = { overview: 'Tổng quan', servers: 'Máy chủ & kết nối', alerts: 'Cảnh báo', jobs: 'Job', apps: 'Website & app', app: 'App',
+  monitor: 'Giám sát', services: 'Dịch vụ', install: 'Cài phần mềm', backup: 'Backup', security: 'Bảo mật & kiểm kê' };
+
+/* ---------- địa chỉ: #p=<trang toàn bộ> | #srv=<id>&p=<trang>[&app=<tên>&t=<tab>] (xem router.js) ---------- */
+/** Địa chỉ một trang của server đang chọn; module nào cũng dùng qua ctx.href(trang, tên app). */
+const href = (sub = 'overview', app = null, id = cur) => routeHref(sub, { srv: id, app });
+const REROUTE = /^(#|#add|#(p|srv)=.*)$/;
 function route() {
-  const r = parseHash();
-  if (r.view === 'add' || !servers.length) { show('add'); return; }
-  const id = servers.some((s) => s.id === r.id) ? r.id : servers[0].id;
+  const r = parseHash(location.hash);
+  if (!servers.length) {
+    selectServer(null);
+    showSub('servers');
+    renderSetup(); renderNav(); setTitle(); setSidebar(false);
+    return;
+  }
+  const known = (id) => servers.some((s) => s.id === id);
+  const saved = store.get('vps.srv');
+  const id = known(r.srv) ? r.srv : known(saved) ? saved : servers[0].id;
+  store.set('vps.srv', id);
   const fresh = id !== cur;
-  if (fresh) show('server', id);
-  let sub = SUBS.includes(r.sub) ? r.sub : 'overview';
-  if (sub === 'app' && !r.app) sub = 'apps';
-  showSub(sub, r.app, r.tab);
-  if (fresh && sub !== 'overview' && sub !== 'apps') fetchApps();   // sidebar cần danh sách app
+  if (fresh) selectServer(id);
+  if (r.page === 'app' && r.app) store.set('vps.lastApp.' + id, r.app);
+  $('#page-primary').innerHTML = '';
+  showSub(r.page, r.app, r.tab);
+  if (r.page === 'servers') { renderSetup(); if (r.add) $('#srvForm').name.focus(); }
+  if (fresh && r.page !== 'overview' && r.page !== 'apps') fetchApps();   // cần danh sách app cho liên kết Git & deploy
+  renderNav();
   setTitle();
   setSidebar(false);
 }
-window.addEventListener('hashchange', () => { if (/^#(srv=|add$)/.test(location.hash)) route(); });
+window.addEventListener('hashchange', () => { if (location.hash === '' || REROUTE.test(location.hash)) route(); });
 
 /* ---------- sidebar ---------- */
 function setSidebar(open) {
@@ -54,50 +63,52 @@ $('#menubtn').addEventListener('click', () => setSidebar(!document.body.classLis
 $('#scrim').addEventListener('click', () => setSidebar(false));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setSidebar(false); $('#srv-menu').open = false; } });
 
-function show(view, id) {
-  cur = view === 'server' ? id : null;
-  $$('.tab').forEach((t) => (t.hidden = t.id !== 'tab-' + view));
-  $('#subtabs').hidden = view !== 'server';
-  $('#srv-menu').hidden = view !== 'server';
-  $('#srv-line').hidden = view !== 'server';
-  $('#srv-pick').value = view === 'server' ? id : '__add';
-  if (view === 'server') {
+/** Chọn server làm việc (null: chưa có server nào). Đổi server thì xoá sạch trạng thái của server cũ. */
+function selectServer(id) {
+  cur = id;
+  $('#srv-menu').hidden = !id;
+  $('#srv-group').hidden = !id;
+  if (id) {
     st = null; netPrev = null;
-    $('#nav-apps').innerHTML = '';
     resetServer(); resetMonitor(); resetAppPage(); renderNav(); renderServer(); loadStatus();
-  } else { renderSetup(); setTitle(); }
+  } else {
+    st = null;
+    $('#srv-banner').hidden = true;
+  }
 }
 
 function setTitle() {
   const s = servers.find((x) => x.id === cur);
-  const sub = currentSub(), app = parseHash().app;
-  const t = !cur ? 'Thêm server' : sub === 'app' && app ? app : TITLES[sub] || 'Tổng quan';
+  const sub = currentSub(), app = parseHash(location.hash).app;
+  const form = $('#srvForm');
+  const t = sub === 'servers' && form.dataset.edit ? 'Sửa server ' + form.name.value : sub === 'app' && app ? app : TITLES[sub] || 'Tổng quan';
   $('#page-title').textContent = t;
-  document.title = (s ? `${t} · ${s.name}` : t) + ' · VPS Portal';
+  document.title = (s && sub !== 'servers' ? `${t} · ${s.name}` : t) + ' · VPS Portal';
 }
 
+/** Cập nhật liên kết của menu theo server đang chọn: trang toàn bộ nhớ server, "Git & deploy" theo D-05. */
 function renderNav() {
   $('#srv-pick').innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.last?.version ? ' · vpsctl ' + esc(s.last.version) : ''}</option>`).join('')
     + '<option value="__add">＋ Thêm server…</option>';
   $('#srv-pick').value = cur || '__add';
-  $$('#subtabs a[data-sub]').forEach((a) => { a.href = href(a.dataset.sub, a.dataset.app); });
+  $$('#sidebar [data-page]').forEach((a) => {
+    const p = a.dataset.page;
+    a.href = p === 'git' ? gitDeployHref(cur, appNames[cur] ?? null, store.get('vps.lastApp.' + cur)) : routeHref(p, { srv: cur });
+  });
+  $('#nav-servers-n').textContent = servers.length || '';
 }
 $('#srv-pick').addEventListener('change', (e) => {
-  location.hash = e.target.value === '__add' ? '#add' : href('overview', null, e.target.value);
+  if (e.target.value === '__add') { location.hash = '#add'; return; }
+  // đổi server: giữ trang theo server đang mở (trừ trang một app cụ thể), ở lại trang toàn bộ nếu đang ở đó
+  const p = currentSub();
+  location.hash = routeHref(p === 'app' ? 'apps' : p, { srv: e.target.value });
 });
 
-/* app trong sidebar: chấm trạng thái + tên, bấm mở app */
+/* danh sách app của server đang chọn: chỉ nhớ tên để dựng liên kết Git & deploy (app nằm ở Website & app) */
 document.addEventListener('vps:apps', (e) => {
-  $('#nav-apps').innerHTML = e.detail.map((a) => {
-    const [lvl, label] = appState(a);
-    return `<a data-sub="app" data-app="${esc(a.name)}" href="${href('app', a.name)}" title="${esc(a.domain)}">
-      <span class="dot ${lvl}" aria-hidden="true"></span><span class="nav-label">${esc(a.name)}</span><span class="sr-only"> (${esc(label)})</span></a>`;
-  }).join('');
-  const r = parseHash();
-  if (r.sub === 'app' && r.app) {
-    const a = $(`#nav-apps a[data-app="${CSS.escape(r.app)}"]`);
-    if (a) { a.classList.add('on'); a.setAttribute('aria-current', 'page'); }
-  }
+  if (!cur) return;
+  appNames[cur] = e.detail.map((a) => ({ name: a.name }));
+  renderNav();
 });
 document.addEventListener('vps:alerts', (e) => {
   const n = e.detail;
@@ -259,19 +270,19 @@ $('#srv-menu').addEventListener('click', async (e) => {
     if (!(await ask({ title: `Xóa ${s.name} khỏi dashboard?`, danger: true, ok: 'Xóa khỏi dashboard', body: 'Chỉ xóa khỏi danh sách ở máy này. VPS không bị thay đổi: user panel, vpsctl, app đang chạy vẫn còn; thêm lại được bất cứ lúc nào.' }))) return;
     const r = await post('server-delete', { id: cur });
     toastResult(r);
-    if (r.ok) { await loadServers(); cur = null; location.hash = servers.length ? href('overview', null, servers[0].id) : '#add'; route(); }
+    if (r.ok) { await loadServers(); cur = null; location.hash = servers.length ? routeHref('overview', { srv: servers[0].id }) : '#add'; route(); }
   } else if (a === 'forget') {
     if (!(await ask({ title: `Quên host key của ${s.host}?`, danger: true, ok: 'Quên host key', body: 'Lần kết nối tới sẽ tin host key mới mà không hỏi.', impact: ['Chỉ làm khi biết chắc VPS vừa được cài lại', 'Nếu không, host key đổi có thể là dấu hiệu bị giả mạo (MITM)'] }))) return;
     toastResult(await post('hostkey-forget', { id: cur }));
     await loadServers(); renderServer();
   } else if (a === 'edit') {
-    history.pushState(null, '', '#add');
-    show('add');
     const f = $('#srvForm');
     f.dataset.edit = s.id;
     f.name.value = s.name; f.host.value = s.host; f.port.value = s.port; f.user.value = s.user;
     f.querySelector('button[type=submit]').textContent = 'Lưu thay đổi';
-    $('#page-title').textContent = 'Sửa server ' + s.name;
+    location.hash = routeHref('servers', { srv: s.id });
+    route();
+    f.name.focus();
   }
 });
 
@@ -291,7 +302,7 @@ function renderSetup() {
   const f = $('#srvForm');
   if (!f.dataset.edit) f.querySelector('button[type=submit]').textContent = 'Lưu & kết nối thử';
 }
-$('#tab-add').addEventListener('click', async (e) => {
+$('#tab-server [data-pane=servers]').addEventListener('click', async (e) => {
   if (e.target.id === 'key-create') { const r = await post('key-create'); toastResult(r); if (r.ok) { pubkey = r.pubkey; renderSetup(); } }
   if (e.target.id === 'inst-copy') navigator.clipboard.writeText($('#inst-cmd').textContent).then(() => toast('Đã sao chép'), () => toast('Trình duyệt chặn clipboard', 'bad'));
 });
@@ -306,7 +317,8 @@ $('#srvForm').addEventListener('submit', async (e) => {
   delete f.dataset.edit; f.reset();
   await loadServers();
   cur = null;
-  location.hash = href('overview', null, r.id);
+  location.hash = routeHref('overview', { srv: r.id });
+  route();
   const t = await post('server-test', { id: r.id });
   toastResult(t);
   if (t.ok) { await loadServers(); renderServer(); }

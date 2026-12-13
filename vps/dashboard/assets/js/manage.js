@@ -1,6 +1,7 @@
 /* VPS Portal: trang của một server — dịch vụ (thao tác, log), cài phần mềm, kiểm kê, job; console + khay việc. */
 import { $, $$, ago, ask, esc, fmtBytes, get, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
 import { icon } from './icons.js';
+import { PAGES } from './router.js';
 import { LEFTOVER_LABEL, askDelete, askPurge, askRestore, askTrash, canDelete, canTrash, deleteParams, oldAgent, purgeParams } from './leftovers.js';
 
 let ctx = null;          // { cur(), status(), reload() } do app.js cung cấp
@@ -19,12 +20,13 @@ const NODE_MAJORS = ['18', '20', '22', '24'];
 const DISRUPT = /^(nginx|php.*-fpm|mysql|mariadb|postgresql@.*|redis-server|supervisor)\.service$/;
 
 /* ---------- tab con ---------- */
-export const SUBS = ['overview', 'app', 'apps', 'monitor', 'alerts', 'services', 'backup', 'install', 'security', 'jobs'];
-/** Mở một trang của server; các module nghe sự kiện vps:sub để tải dữ liệu của mình. */
+export const SUBS = PAGES;
+/** Mở một trang (toàn bộ hoặc của server đang chọn); các module nghe sự kiện vps:sub để tải dữ liệu của mình. */
 export function showSub(name, app = null, tab = null) {
   sub = SUBS.includes(name) ? name : 'overview';
-  $$('#subtabs [data-sub]').forEach((a) => {
-    const on = a.dataset.sub === sub && (a.dataset.app || null) === (sub === 'app' ? app : null);
+  $$('#sidebar [data-page]').forEach((a) => {
+    // "Git & deploy" sáng khi đang xem một app cụ thể (D-05 mở app xem gần nhất)
+    const on = a.dataset.page === sub || (a.dataset.page === 'git' && sub === 'app');
     a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
