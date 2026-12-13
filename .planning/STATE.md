@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01-08-PLAN.md
-last_updated: "2026-12-13T02:11:58.575Z"
-last_activity: 2026-12-12
-last_activity_desc: Phase 01 execution started
-state_head: 5f8a0f3423d937027b1d7d84105f3c0e1f0b236b
+stopped_at: Completed 01.1-01-PLAN.md
+last_updated: "2026-12-13T02:56:05.710Z"
+last_activity: 2026-12-13
+last_activity_desc: Phase 01.1 execution started
+state_head: 1fee77e202d22eb8060d18c6298f7cc175fd87d2
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 10
+  completed_plans: 11
   percent: 0
 ---
 
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-12)
 
 **Core value:** Deploying and running an app on the VPS must be safe and boring: a deploy never takes a live site down (blue/green + health check, old version kept on failure), and the owner can see at a glance whether everything is fine.
-**Current focus:** Phase 01 — Cleanup and agent foundation
+**Current focus:** Phase 01.1 — UI redesign per docs spec
 
 ## Current Position
 
-Phase: 01.1 (UI redesign per docs spec) — READY TO EXECUTE
-Plan: 11 of 13
+Phase: 01.1 (UI redesign per docs spec) — EXECUTING
+Plan: 2 of 11
 Status: Ready to execute
-Last activity: 2026-12-12 — Phase 01 execution started
+Last activity: 2026-12-13 — Phase 01.1 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -66,6 +66,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P12 | 11min | 3 tasks | 2 files |
 | Phase 01 P13 | 10 min | 2 tasks | 12 files |
 | Phase 01 P08 | 25 min | 2 tasks | 6 files |
+| Phase 01.1 P01 | 6 min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -99,6 +100,9 @@ Recent decisions affecting current work:
 - [Phase 01]: 01-13: MemoryCurrent UINT64_MAX is treated as no reading; same-release restart adds old usage to MemAvailable; static-only skips RAM
 - [Phase 01]: 01-08: canDelete exige fits_trash === false và tên gõ qua RE_ARG; fits_trash null (không đo được) chỉ cho thử chuyển vào thùng rác, không mời xoá vĩnh viễn
 - [Phase 01]: 01-08: Còn sót và Thùng rác tải song song (Promise.all), kết quả bị bỏ khi đổi server hoặc có lần tải mới hơn; job xong (thành công hay lỗi) tải lại cả hai danh sách
+- [Phase 01.1]: Bảng màu tối của UI là hex quy đổi từ oklch cũ, nền tint ok/warn/bad/info riêng cho từng giao diện; kiểm tương phản 4.5:1 bằng ui-lint.test.mjs
+- [Phase 01.1]: Nút nguy hiểm đặc và huy hiệu đếm dùng --badge-bad + --on-badge cố định ở cả hai giao diện để chữ trắng luôn đạt 4.5:1
+- [Phase 01.1]: Icon mới phải thêm đồng thời vào ICON_NAMES (icons.js) và <symbol> trong index.php; CSS trang mới đặt ở assets/css/*.css (index.php tự nạp bằng glob)
 
 ### Pending Todos
 
@@ -133,6 +137,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T14:44:40.585Z
-Stopped at: Completed 01-08-PLAN.md
+Last session: 2026-12-13T02:56:05.660Z
+Stopped at: Completed 01.1-01-PLAN.md
 Resume file: None
