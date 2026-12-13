@@ -349,3 +349,26 @@ test('servers.js: không có thuộc tính style inline, không có Thay khóa, 
   assert.ok(!/Thay khóa/.test(src));
   assert.ok(!/xterm|websocket/i.test(src));
 });
+
+/* ---------- đầu trang, đáp ứng, không style inline (Task 3) ---------- */
+test('serversDesc: số server thật và user SSH thật của server đang chọn', () => {
+  const two = [{ id: 'a', user: 'deploy' }, { id: 'b', user: 'panel' }];
+  assert.equal(S.serversDesc(two, 'a'), '2 server · kết nối qua SSH bằng user deploy, mỗi lệnh đi qua allowlist của vpsctl');
+  assert.ok(S.serversDesc(two, 'b').includes('user panel'));
+  assert.ok(S.serversDesc(two, null).includes('user deploy'));   // chưa chọn: server đầu tiên
+  assert.match(S.serversDesc([]), /Chưa có server nào/);
+});
+
+test('primaryHtml: nút Thêm server là nút chính, không phải liên kết ngoài trang', () => {
+  assert.match(S.primaryHtml(), /^<button type="button" class="primary" data-add-server>Thêm server<\/button>$/);
+});
+
+test('servers.css: có khối dưới 820px, bảng cuộn ngang, nhật ký có chiều cao tối đa, mọi style nằm trong CSS', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../assets/css/servers.css', import.meta.url), 'utf8');
+  assert.match(css, /@media \(max-width: 820px\)/);
+  assert.match(css, /\.calllog\{[^}]*max-height:\d+px;[^}]*overflow:auto/);
+  const html = readFileSync(new URL('../index.php', import.meta.url), 'utf8');
+  assert.ok(!/id="c-(path|servers|conn|allow|calls)"[^>]*style=/.test(html));
+  assert.ok(S.serverRows(SRVS, FLEET, 'a').includes('class="scroll"'));
+});

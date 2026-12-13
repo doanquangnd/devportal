@@ -270,6 +270,22 @@ let active = false;   // trang Máy chủ đang hiện
 
 const panelUser = (servers, sel) => (servers.find((s) => s.id === sel) || servers[0])?.user || 'panel';
 
+/** Mô tả đầu trang: số server thật và user SSH thật. app.js gọi hàm này vì setTitle() chạy sau sự kiện vps:sub. */
+export function serversDesc(servers, sel = null) {
+  if (!servers.length) return 'Chưa có server nào, thêm server để bắt đầu.';
+  return `${servers.length} server · kết nối qua SSH bằng user ${panelUser(servers, sel)}, mỗi lệnh đi qua allowlist của vpsctl`;
+}
+
+/** Nút chính của đầu trang: đưa con trỏ vào form thêm server (đang sửa dở thì thoát chế độ sửa). */
+export const primaryHtml = () => '<button type="button" class="primary" data-add-server>Thêm server</button>';
+function focusAddForm() {
+  const f = $('#srvForm');
+  if (f.dataset.edit) { delete f.dataset.edit; f.reset(); ctx.retitle?.(); }
+  renderSetup();
+  f.scrollIntoView?.({ block: 'center' });
+  f.name.focus();
+}
+
 /** Dải đường đi, bảng server và chi tiết kết nối (vẽ lại được nhiều lần, không động tới hai thẻ agent hay form). */
 export function renderTable() {
   if (!ctx) return;
@@ -358,6 +374,7 @@ export function initServers(c) {
   document.addEventListener('vps:sub', (e) => {
     active = e.detail?.sub === 'servers';
     if (!active) return;
+    $('#page-primary').innerHTML = primaryHtml();
     renderSetup(); renderTable();
     loadCards(ctx);
   });
@@ -366,6 +383,7 @@ export function initServers(c) {
     if (active) renderTable();
   });
   $('#reload').addEventListener('click', () => { if (active) loadCards(ctx); });
+  $('#page-primary').addEventListener('click', (e) => { if (e.target.closest('[data-add-server]')) focusAddForm(); });
   $('[data-pane=servers]').addEventListener('click', async (e) => {
     const f = e.target.closest('[data-calls-filter]');
     if (f) { setFilter(ctx, f.dataset.callsFilter); return; }

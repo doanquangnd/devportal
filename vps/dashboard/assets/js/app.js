@@ -11,7 +11,7 @@ import { icon } from './icons.js';
 import { GLOBAL_PAGES, gitDeployHref, href as routeHref, parseHash } from './router.js';
 import { fleetAge, fleetState, loadFleet, startFleetTimer } from './fleet.js';
 import { initFleetPages } from './fleetpages.js';
-import { initServers } from './servers.js';
+import { initServers, serversDesc } from './servers.js';
 
 let servers = [], pubkey = null, installer = null, persist = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
@@ -89,7 +89,7 @@ function selectServer(id) {
 /** Mô tả một câu cho từng trang; trang theo server nêu tên server đang chọn, trang toàn bộ nói về mọi server. */
 const DESCS = {
   overview: () => (servers.length ? overviewDesc(fleetState(), servers) : 'Chưa có server nào, thêm server để bắt đầu.'),
-  servers: () => 'Thêm server và chuẩn bị VPS để dashboard kết nối được.',
+  servers: () => serversDesc(servers, cur),
   alerts: () => 'Cảnh báo đang bật trên mọi server; quy tắc chỉnh ở Giám sát của từng server.',
   jobs: () => 'Việc chạy nền trên mọi server (cài đặt, deploy, backup).',
   apps: (n) => `Website và app chạy trên ${n}: trạng thái, deploy, log và cấu hình.`,
