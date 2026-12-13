@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-05-PLAN.md
-last_updated: "2026-12-13T06:36:00.660Z"
+stopped_at: Completed 01.1-07-PLAN.md
+last_updated: "2026-12-13T06:44:56.299Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: a77f209968308095b81fea0effc4eb3cdcdbf2c4
+state_head: 20a270796f49a34b7f20d845c144c91f10a80a9d
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 15
+  completed_plans: 16
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 6 of 11
+Plan: 7 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -71,6 +71,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01.1 P03 | 30min | 3 tasks | 6 files |
 | Phase 01.1 P04 | 22min | 3 tasks | 4 files |
 | Phase 01.1 P05 | 45min | 3 tasks | 11 files |
+| Phase 01.1 P07 | 35min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -115,6 +116,10 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Histogram độ trễ 10 bucket mỗi app mỗi phút cho p95 thật; bucket tràn trả 3200 kèm cờ p95_over
 - [Phase 01.1]: Luật cảnh báo tắt chỉ lọc ở run_alerts sau alert_conditions nên bật lại không báo bù job cũ; ngưỡng ổ đĩa mặc định 85 (D-02)
 - [Phase 01.1]: 01.1-05: bộ giới hạn request dùng chung (3), mọi nút trang toàn bộ đọc server từ data-srv; server mất kết nối giữ số liệu lần cuối
+- [Phase 01.1]: Thanh RAM nhận diện agent 0.10.0 bằng sự có mặt của status.ram, không dùng hasFeature (plan truyền { ram } không kèm features)
+- [Phase 01.1]: Mô tả đầu trang Website & app ghi trong renderSites vì setTitle của app.js ghi đè sau vps:sub
+- [Phase 01.1]: Site chưa quản lý so server_name với domain và aliases của app; kiểm kê tải nền, dùng lại 1 phút
+- [Phase 01.1]: Bản chưa build giữ data-p=activate nhưng nhãn Build + kích hoạt; mọi bản khác ngoài bản đang chạy là Rollback
 
 ### Pending Todos
 
@@ -149,6 +154,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T06:36:00.608Z
-Stopped at: Completed 01.1-05-PLAN.md
+Last session: 2026-12-13T06:44:56.244Z
+Stopped at: Completed 01.1-07-PLAN.md
 Resume file: None
