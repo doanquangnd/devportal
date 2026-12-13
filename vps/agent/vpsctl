@@ -27,8 +27,9 @@ import tempfile
 import time
 
 VERSION = "0.10.0"
-FEATURES = ["calls", "commands"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
+FEATURES = ["calls", "commands", "ram"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
+CGROUP_ROOT = os.environ.get("VPSCTL_CGROUP_ROOT", "/sys/fs/cgroup")   # gốc cgroup v2; đổi được khi test
 
 # Nhật ký gọi agent (AGLOG-01): mỗi lệnh qua CLI ghi một dòng JSON; refused.jsonl giữ riêng các lần bị từ chối / lỗi.
 CALLS_DIR = STATE_DIR + "/calls"
@@ -209,6 +210,110 @@ def services():
     return res
 
 
+# ----- RAM theo thành phần (MON-01): đọc memory.stat của cgroup v2, không dùng memory.current
+#
+# memory.current gồm cả page cache của cgroup; dùng nó trong thanh xếp chồng sẽ tính trùng với "cache hệ điều hành".
+# Nên lấy anon (+ kernel nếu có). Không đọc được memory.stat thì lùi về MemoryCurrent và đánh dấu approx.
+
+def _cg_stat(path):
+    """memory.stat → dict khóa→số; None nếu không đọc được."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    st = {}
+    for line in text.splitlines():
+        k, _, v = line.partition(" ")
+        if v.strip().isdigit():
+            st[k] = int(v)
+    return st
+
+
+def cg_mem(props):
+    """props: unit → {ControlGroup, MemoryCurrent} (từ systemctl show). Trả (unit → byte hoặc None, danh sách unit approx)."""
+    res, approx = {}, []
+    root = os.path.normpath(CGROUP_ROOT)
+    for unit, p in props.items():
+        cg = p.get("ControlGroup") or ""
+        val = None
+        if cg.startswith("/"):
+            path = os.path.normpath(root + cg + "/memory.stat")
+            st = _cg_stat(path) if path.startswith(root + "/") else None   # đường dẫn đến từ systemd, vẫn không cho thoát khỏi gốc cgroup
+            if st is not None and "anon" in st:
+                val = st["anon"] + st.get("kernel", 0)
+        if val is None:
+            val = _num(p.get("MemoryCurrent") or "")
+            if val is not None:
+                approx.append(unit)
+        res[unit] = val
+    return res, approx
+
+
+def _sum_known(vals):
+    vals = [v for v in vals if v is not None]
+    return sum(vals) if vals else None
+
+
+def ram_groups(mem, specs):
+    """Gộp unit → mysql, nginx, phpfpm, apps (app-<tên>.slice theo spec) và other (các unit theo dõi còn lại)."""
+    names = [x["name"] if isinstance(x, dict) else x for x in specs]
+    slices = {"app-%s.slice" % n: n for n in names}
+    mysql, nginx, php, other = [], [], [], []
+    apps = {}
+    for unit, v in mem.items():
+        if unit in slices:
+            apps[slices[unit]] = v
+        elif unit in ("mysql.service", "mariadb.service"):
+            mysql.append(v)
+        elif unit == "nginx.service":
+            nginx.append(v)
+        elif fnmatch.fnmatch(unit, "php*-fpm.service"):
+            php.append(v)
+        elif unit.endswith(".service"):
+            other.append(v)
+    return {"mysql": _sum_known(mysql), "nginx": _sum_known(nginx), "phpfpm": _sum_known(php),
+            "other": _sum_known(other), "apps": apps}
+
+
+def ram_components(mi, groups):
+    """RAM theo thành phần từ meminfo() và nhóm đã gộp. Hàm thuần: system = đã dùng trừ phần các thành phần đã biết."""
+    total = mi.get("total", 0)
+    avail = mi.get("available", 0)
+    used = mi.get("used", total - avail)
+    cache = mi.get("cached", 0)
+    known = sum(groups.get(k) or 0 for k in ("mysql", "nginx", "phpfpm", "other"))
+    known += sum(v or 0 for v in (groups.get("apps") or {}).values())
+    return {"total": total, "used": used, "available": avail, "cache": cache,
+            "free": max(0, total - used - cache), "system": max(0, used - known),
+            "mysql": groups.get("mysql"), "nginx": groups.get("nginx"), "phpfpm": groups.get("phpfpm"),
+            "other": groups.get("other"), "apps": dict(groups.get("apps") or {}),
+            "approx": list(groups.get("approx") or [])}
+
+
+def ram_from_props(props, units, specs):
+    """Từ kết quả systemctl show (unit → thuộc tính) tới ram_components; dùng chung cho status và bộ thu."""
+    want = list(units) + ["app-%s.slice" % (x["name"] if isinstance(x, dict) else x) for x in specs]
+    mem, approx = cg_mem({u: props[u] for u in want if u in props})
+    groups = ram_groups(mem, specs)
+    groups["approx"] = approx
+    return ram_components(meminfo(), groups)
+
+
+def ram_now():
+    """RAM theo thành phần ngay lúc này (một lần systemctl show, không thêm tiến trình khác)."""
+    units = unit_names()
+    specs = all_specs()
+    slices = ["app-%s.slice" % a["name"] for a in specs]
+    code, out = run(["systemctl", "show", "--no-pager", "-p", "Id,ControlGroup,MemoryCurrent"] + units + slices, timeout=20)
+    props = {}
+    for block in out.strip().split("\n\n"):
+        p = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if p.get("Id"):
+            props[p["Id"]] = p
+    return ram_from_props(props, units, specs)
+
+
 def ports():
     code, out = run(["ss", "-H", "-ltnup"])
     res = []
@@ -298,6 +403,14 @@ def security():
     }
 
 
+def _safe(fn):
+    """Chạy fn, lỗi gì cũng trả None: phần RAM theo cgroup không được làm hỏng status."""
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
 def cmd_status(args):
     load = os.getloadavg()
     up = float(read("/proc/uptime", "0").split()[0])
@@ -315,6 +428,7 @@ def cmd_status(args):
         "load": [round(x, 2) for x in load],
         "cpu": cpu_usage(),
         "mem": meminfo(),
+        "ram": _safe(ram_now),
         "disks": disks(),
         "net": net_bytes(),
         "services": services(),
