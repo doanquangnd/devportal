@@ -439,3 +439,17 @@ details.sec>summary:hover{background:var(--hover)}
   #c-services td:nth-child(6){grid-column:1/-1}
   #c-services tr.total td:nth-child(2){display:block}
 }
+
+/* ---------- tiện ích nhỏ thay cho thuộc tính style trong markup (UI-09); đặt cuối tệp để thắng quy tắc thành phần cùng độ ưu tiên ---------- */
+.mb-8{margin-bottom:8px}
+.mt-8{margin-top:8px}
+.mt-0{margin-top:0}
+.ml-auto{margin-left:auto}
+.w-auto,input.w-auto{width:auto}
+.w-full{width:100%}
+.flex-1{flex:1}
+.justify-end{justify-content:flex-end}
+.pre-wrap{white-space:pre-wrap}
+.dlg-wide{min-width:min(760px,92vw)}
+.dlg-wider{min-width:min(820px,94vw)}
+.spec-editor{min-height:420px;font-family:var(--font-mono);font-size:12px}

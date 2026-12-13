@@ -88,17 +88,17 @@ export async function editApp(name, prefill = null) {
     title = 'Sửa app ' + name;
   }
   const d = $('#dlg');
-  d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(760px,92vw)">
+  d.innerHTML = `<form method="dialog" class="newform dlg-wide">
     <div class="head"><b>${esc(title)}</b></div>
-    ${name ? '' : `<div class="actions"><input type="text" id="scan-unit" placeholder="unit đang chạy, vd mail-checker-api" style="flex:1">
+    ${name ? '' : `<div class="actions"><input type="text" id="scan-unit" placeholder="unit đang chạy, vd mail-checker-api" class="flex-1">
       <button type="button" class="sm" id="scan-btn">Tạo từ unit đang chạy</button></div>`}
-    <textarea id="spec" spellcheck="false" class="mono" style="min-height:420px;font-size:12px">${esc(JSON.stringify(spec, null, 1))}</textarea>
+    <textarea id="spec" spellcheck="false" class="mono spec-editor">${esc(JSON.stringify(spec, null, 1))}</textarea>
     <div class="muted small">Chỉ lưu khai báo trên VPS, chưa đụng hệ thống${name ? '' : ': vhost và service đang chạy giữ nguyên cho tới lần deploy đầu tiên'}. Trường: name, user, domain, aliases, repo, branch, static, spa, proxy,
       health, python{dir,version,requirements,cmd có \${PORT},pythonpath,env_file}, shared, build{dir,cmd,out,env_files}, adopt{from,unit,vhost},
       max_body, memory_max, keep.</div>
     ${name ? '' : `<div class="muted small">Loại app server này hỗ trợ: ${esc(types.join(', '))}</div>`}
     <div class="err" id="spec-err"></div>
-    <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Đóng</button>
+    <div class="actions justify-end"><button value="cancel" formnovalidate>Đóng</button>
       <button type="button" class="primary" id="spec-save">Lưu</button></div>
   </form>`;
   d.showModal();
@@ -165,17 +165,17 @@ export function copyBtn(id) {
 export function ciShow(name, res) {
   const d = $('#dlg');
   const sec = res.secrets ? Object.entries(res.secrets) : [];
-  d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(820px,94vw)">
+  d.innerHTML = `<form method="dialog" class="newform dlg-wider">
     <div class="head"><b>Push-to-deploy: ${esc(name)}</b></div>
     ${res.gh ? (res.gh.ok ? `<div class="banner">${tag('ok', '✓')} Đã đặt 4 secrets cho <span class="mono">${esc(res.repo)}</span> bằng gh.</div>`
       : `<div class="banner err">gh lỗi: ${esc(res.gh.errors.join('; '))}. Chép tay các secrets bên dưới.</div>`) : ''}
     ${sec.length ? `<p class="small">GitHub → <span class="mono">${esc(res.repo || 'repo')}</span> → Settings → Secrets and variables → Actions → New repository secret.
       <b>Private key chỉ hiện lần này</b>, không lưu ở máy hay VPS; mất thì bấm Đổi key.</p>
       ${sec.map(([k, v], i) => `<div class="fld"><span class="mono">${esc(k)}</span> ${copyBtn('ci-s' + i)}
-        <textarea id="ci-s${i}" readonly rows="${Math.min(8, v.split('\n').length)}" class="mono small" style="width:100%">${esc(v)}</textarea></div>`).join('')}` : ''}
+        <textarea id="ci-s${i}" readonly rows="${Math.min(8, v.split('\n').length)}" class="mono small w-full">${esc(v)}</textarea></div>`).join('')}` : ''}
     ${res.workflow ? `<p class="small">Thêm file <span class="mono">${esc(res.path)}</span> vào repo (nhánh deploy) rồi push. ${copyBtn('ci-wf')}</p>
-      <textarea id="ci-wf" readonly rows="18" class="mono small" style="width:100%">${esc(res.workflow)}</textarea>` : ''}
-    <div class="actions" style="justify-content:flex-end;margin-top:10px"><button value="cancel" formnovalidate>Đóng</button></div>
+      <textarea id="ci-wf" readonly rows="18" class="mono small w-full">${esc(res.workflow)}</textarea>` : ''}
+    <div class="actions justify-end mt-8"><button value="cancel" formnovalidate>Đóng</button></div>
   </form>`;
   d.querySelector('form').addEventListener('click', (e) => {
     const b = e.target.closest('[data-copy]');

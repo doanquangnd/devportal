@@ -40,8 +40,8 @@ export function appBlock(name, a, local) {
       + (a.databases.some((d) => !d.exists) ? ` <button type="button" class="sm" data-b="db-create" data-app="${esc(name)}">Tạo database</button>` : '')
     : '<span class="muted">chưa khai báo (thêm "databases" trong khai báo app)</span>';
   return `<h3 class="invh">${esc(name)}</h3>
-    <div class="actions" style="margin-bottom:8px">Database: ${dbs}
-      <button type="button" class="sm primary" data-b="backup" data-app="${esc(name)}" style="margin-left:auto">Backup ngay</button></div>
+    <div class="actions mb-8">Database: ${dbs}
+      <button type="button" class="sm primary ml-auto" data-b="backup" data-app="${esc(name)}">Backup ngay</button></div>
     ${files.length ? `<div class="scroll"><table>
       <tr><th>Lúc (giờ VPS)</th><th>File</th><th class="num">Dung lượng</th><th>Trên VPS</th><th>Ở máy</th><th></th></tr>
       ${files.map((f) => {
@@ -56,7 +56,8 @@ export function appBlock(name, a, local) {
       }).join('')}</table></div>` : '<div class="muted">Chưa có bản backup.</div>'}`;
 }
 
-function restoreDialog(app, file) {
+/* srv chụp lúc bấm nút (CORE-08): hộp thoại đóng muộn thì job vẫn chạy trên đúng server, dù đã đổi server đang chọn. */
+function restoreDialog(app, file, srv) {
   const d = $('#dlg');
   d.innerHTML = `<form method="dialog" class="newform">
     <div class="head"><b>Restore ${esc(app)}</b></div>
@@ -65,21 +66,22 @@ function restoreDialog(app, file) {
       <option value="all">Database + file shared (.env, dữ liệu)</option><option value="db">Chỉ database</option><option value="shared">Chỉ file shared</option></select></label>
     <div class="banner">Dữ liệu hiện tại sẽ bị <b>ghi đè</b> (database được xóa rồi nạp lại đúng như lúc backup). Trước khi ghi đè, VPS tự tạo một bản "trước restore" để quay lại được.
       Tiến trình app tạm dừng trong lúc restore (API trả 502 vài giây đến vài phút tùy dung lượng).</div>
-    <label><input type="checkbox" id="rs-ok" style="width:auto"> Tôi hiểu, ghi đè dữ liệu của ${esc(app)}</label>
-    <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="danger" id="rs-go" disabled>Restore</button></div>
+    <label><input type="checkbox" id="rs-ok" class="w-auto"> Tôi hiểu, ghi đè dữ liệu của ${esc(app)}</label>
+    <div class="actions justify-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="danger" id="rs-go" disabled>Restore</button></div>
   </form>`;
   d.showModal();
   $('#rs-ok').onchange = (e) => { $('#rs-go').disabled = !e.target.checked; };
   d.addEventListener('close', () => {
-    if (d.returnValue === 'ok') startJob('app-restore', [app, file, $('#rs-what').value]);
+    if (d.returnValue === 'ok') startJob('app-restore', [app, file, $('#rs-what').value], '', srv);
   }, { once: true });
 }
 
-async function startJob(kind, params, confirmMsg = '') {
+/** srv mặc định lấy ngay lúc gọi (trước await ask) để job không chạy nhầm server khi đổi server giữa chừng. */
+async function startJob(kind, params, confirmMsg = '', srv = ctx.cur()) {
   if (confirmMsg && !(await ask(confirmMsg))) return;
-  const r = await post('job', { id: ctx.cur(), kind, params });
+  const r = await post('job', { id: srv, kind, params });
   if (!r.ok) { toastResult(r); return; }
-  followJob(r.job, r.title);
+  followJob(r.job, r.title, true, srv);
 }
 
 /** Kéo bản backup còn thiếu về máy. quiet: chạy nền khi mở dashboard, chỉ báo khi có bản mới / lỗi. */
@@ -105,16 +107,17 @@ export async function onBackupClick(e) {
     const b = e.target.closest('[data-b]');
     if (!b) return;
     const app = b.dataset.app;
+    const srv = ctx.cur();   // chụp trước mọi await (CORE-08)
     switch (b.dataset.b) {
       case 'sync': syncBackups(false); break;
       case 'backup': startJob('app-backup', [app]); break;
-      case 'restore': restoreDialog(app, b.dataset.file); break;
+      case 'restore': restoreDialog(app, b.dataset.file, srv); break;
       case 'db-create': startJob('app-db-create', [app], `Tạo database cho ${app}?\nUser riêng + mật khẩu ngẫu nhiên, ghi vào /srv/apps/${app}/shared/.vpsportal-db.env. Database đã có thì giữ nguyên.`); break;
       case 'sched-on': startJob('backup-schedule', ['on'], 'Bật backup hằng ngày lúc 03:30 (giờ VPS) cho mọi app?\nGiữ 7 bản trên VPS; dashboard tự kéo bản mới về máy khi mở.'); break;
       case 'sched-off': startJob('backup-schedule', ['off'], { title: 'Tắt lịch backup hằng ngày?', danger: true, ok: 'Tắt lịch', body: 'Bản backup đang có vẫn giữ. Chỉ còn backup khi bấm "Backup ngay".' }); break;
       case 'push': {
         if (!(await ask({ title: 'Đưa bản backup lên VPS?', ok: 'Đưa lên', body: `${b.dataset.file}\nChép từ máy này lên VPS (kiểm tra SHA256) để restore được. Chưa ghi đè gì.` }))) return;
-        const r = await post('backup-push', { id: ctx.cur(), app, file: b.dataset.file });
+        const r = await post('backup-push', { id: srv, app, file: b.dataset.file });
         toastResult(r);
         changed();
         break;

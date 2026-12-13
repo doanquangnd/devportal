@@ -586,7 +586,7 @@ if ($act !== '') {
   <div class="head"><b id="con-title"></b><button type="button" class="sm" id="con-close">Đóng</button></div>
   <div id="con-extra"></div>
   <pre class="log" id="con-out"></pre>
-  <div class="muted" id="con-status" style="margin-top:8px"></div>
+  <div class="muted mt-8" id="con-status"></div>
 </dialog>
 <dialog id="dlg"></dialog>
 

@@ -21,7 +21,8 @@ const DISRUPT = /^(nginx|php.*-fpm|mysql|mariadb|postgresql@.*|redis-server|supe
 
 /* ---------- tab con ---------- */
 export const SUBS = PAGES;
-/** Mở một trang (toàn bộ hoặc của server đang chọn); các module nghe sự kiện vps:sub để tải dữ liệu của mình. */
+/** Mở một trang (toàn bộ hoặc của server đang chọn); các module nghe sự kiện vps:sub để tải dữ liệu của mình.
+ * Mô tả một câu của Dịch vụ, Cài phần mềm, Backup, Bảo mật nằm ở bảng DESCS của app.js (#page-desc): setTitle() chạy sau vps:sub nên ghi đè mọi nơi khác. */
 export function showSub(name, app = null, tab = null) {
   sub = SUBS.includes(name) ? name : 'overview';
   $$('#sidebar [data-page]').forEach((a) => {
@@ -184,7 +185,7 @@ async function startJob(kind, params = [], confirmMsg = '', srv = ctx.cur()) {
 
 /* ---------- log ---------- */
 async function showLogs(kind, name, title) {
-  openCon(title, `<div class="actions" style="margin-bottom:8px">
+  openCon(title, `<div class="actions mb-8">
       <select id="log-n"><option>100</option><option selected>300</option><option>1000</option><option>2000</option></select>
       <button type="button" class="sm" id="log-reload">Tải lại</button></div>`);
   const load = async () => {
@@ -292,7 +293,7 @@ function phpExtDialog(ver) {
     <div class="head"><b>PHP ${esc(ver)}: cài extension</b></div>
     <div class="extgrid">${PHP_EXT.map((e) => `<label><input type="checkbox" name="e" value="${e}"> ${e}</label>`).join('')}</div>
     <div class="muted small">Đã cài thì apt bỏ qua. Xong sẽ reload php${esc(ver)}-fpm (không gián đoạn).</div>
-    <div class="actions" style="justify-content:flex-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary">Cài</button></div>
+    <div class="actions justify-end"><button value="cancel" formnovalidate>Hủy</button><button value="ok" class="primary">Cài</button></div>
   </form>`;
   d.showModal();
   d.addEventListener('close', () => {
@@ -473,7 +474,7 @@ function renderInventory(err) {
   box.innerHTML = `<div class="chart-head"><h2>Kiểm kê server</h2><div class="actions">
       ${err ? `<span class="err small">${esc(err)} (đang hiện bản lưu)</span>` : `<span class="muted small">${inv.time ? 'lúc ' + esc(ago(inv.time)) : ''}</span>`}
       <button type="button" class="sm" id="inv-reload">Kiểm kê lại</button></div></div>
-    <p class="note" style="margin-top:0">Chỉ đọc. Danh sách những gì đang có trên máy, dùng để chuyển site sang VPS Portal trước khi gỡ FlashPanel.</p>
+    <p class="note mt-0">Chỉ đọc. Danh sách những gì đang có trên máy, dùng để chuyển site sang VPS Portal trước khi gỡ FlashPanel.</p>
     ${sec('Panel khác trên máy', null, panelHits ? tag('warn', 'FlashPanel / panel khác') : tag('ok', 'không thấy'), panelHits ? `<div class="kv">
       <div>Unit systemd</div><div class="mono small">${p.units.map(esc).join(', ') || '–'}</div>
       <div>Tiến trình</div><div class="small">${p.procs.map((x) => `<div class="mono">${esc(x.user)} · ${fmtBytes(x.rss)} · ${esc(x.cmd)}</div>`).join('') || '–'}</div>

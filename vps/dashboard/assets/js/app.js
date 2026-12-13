@@ -96,10 +96,10 @@ const DESCS = {
   apps: (n) => `Website và app chạy trên ${n}: trạng thái, deploy, log và cấu hình.`,
   app: (n, app) => `Chi tiết, deploy và cấu hình của ${app || 'app'} trên ${n}.`,
   monitor: (n) => `Số liệu của ${n} do vpsctl thu mỗi phút, giữ 7 ngày; cảnh báo gửi thẳng từ VPS.`,
-  services: (n) => `Dịch vụ hệ thống và cổng đang mở trên ${n}.`,
-  install: (n) => `Cài PHP, cơ sở dữ liệu và runtime lên ${n}.`,
-  backup: (n) => `Lịch backup và các bản đã tạo của ${n}.`,
-  security: (n) => `Tình trạng bảo mật, kiểm tra bất thường và kiểm kê của ${n}.`,
+  services: (n) => `Dịch vụ hệ thống trên ${n}: trạng thái, RAM, thao tác và log.`,
+  install: (n) => `Cài và chỉnh PHP, database, runtime và gói hệ thống trên ${n}; mọi việc chạy nền.`,
+  backup: (n) => `Backup database và file của từng app trên ${n}, bản sao lưu về máy này.`,
+  security: (n) => `Tình trạng bảo mật, kiểm tra bất thường, đồ còn sót và kiểm kê của ${n}.`,
 };
 
 function setTitle() {
@@ -194,7 +194,7 @@ function renderServer() {
   const ban = $('#srv-banner');
   if (st && !st.ok) {
     ban.hidden = false;
-    ban.innerHTML = `${tag('bad', 'Không kết nối được')} <span style="white-space:pre-wrap">${esc(st.error)}</span>
+    ban.innerHTML = `${tag('bad', 'Không kết nối được')} <span class="pre-wrap">${esc(st.error)}</span>
       ${st.cached ? `<div class="muted small">Đang hiện số liệu lưu ${esc(ago(st.cached.time))}.</div>` : ''}`;
   } else if (st?.ok && ai.old) {
     // agent cũ: chỉ cảnh báo, không chặn thao tác nào
