@@ -780,7 +780,7 @@ def nginx_test():
 
 def cmd_svc(args):
     if len(args) != 2 or args[0] not in SVC_ACTIONS:
-        raise Fail("dùng: svc <%s> <unit>" % "|".join(SVC_ACTIONS))
+        raise Refused("dùng: svc <%s> <unit>" % "|".join(SVC_ACTIONS))
     action, unit = args[0], svc_check(args[1])
     allowed = SVC_KEEP.get(unit)
     if allowed and action not in allowed and action not in ("start", "enable"):
@@ -829,7 +829,7 @@ def tail_file(path, n, max_bytes=1 << 20):
 
 def cmd_logs(args):
     if len(args) < 2:
-        raise Fail("dùng: logs unit <unit> [n] | logs file <%s> [n]" % "|".join(LOG_FILES))
+        raise Refused("dùng: logs unit <unit> [n] | logs file <%s> [n]" % "|".join(LOG_FILES))
     kind, name = args[0], args[1]
     n = int(args[2]) if len(args) > 2 and args[2].isdigit() else 200
     n = max(10, min(n, 2000))
@@ -839,10 +839,10 @@ def cmd_logs(args):
         return {"source": "journalctl -u " + unit, "text": out[-(1 << 20):]}
     if kind == "file":
         if name not in LOG_FILES:
-            raise Fail("log không hợp lệ")
+            raise Refused("log không hợp lệ")
         text, size = tail_file(LOG_FILES[name], n)
         return {"source": LOG_FILES[name], "text": text, "size": size}
-    raise Fail("loại log không hợp lệ")
+    raise Refused("loại log không hợp lệ")
 
 
 # ---------------------------------------------------------------- job chạy nền
@@ -874,7 +874,7 @@ def _none(p):
 
 def _php_ext(p):
     if len(p) < 2 or p[0] not in PHP_VERSIONS:
-        raise Fail("dùng: php-ext <phiên bản PHP> <extension...>")
+        raise Refused("dùng: php-ext <phiên bản PHP> <extension...>")
     bad = [e for e in p[1:] if e not in PHP_EXT]
     if bad:
         raise Fail("extension không hỗ trợ: " + ", ".join(bad))
@@ -1157,7 +1157,7 @@ def deploy_finish(kind, params, token, code):
 def cmd_deploy_hold(args):
     """deploy-hold <app> <token>: đặt/làm mới dấu deploy (dashboard gọi đầu chuỗi). Busy nếu app đang bận."""
     if len(args) != 2 or not RE_APP.match(args[0]) or not RE_CHAIN.match(args[1]):
-        raise Fail("dùng: deploy-hold <app> <@dc.token>")
+        raise Refused("dùng: deploy-hold <app> <@dc.token>")
     app_spec(args[0])
     deploy_acquire(args[0], args[1], "deploy", probe=True)
     return {"held": True, "ttl": DEPLOY_TTL}
@@ -1166,7 +1166,7 @@ def cmd_deploy_hold(args):
 def cmd_deploy_release(args):
     """deploy-release <app> <token>: nhả dấu của chuỗi (dashboard gọi khi build/upload lỗi)."""
     if len(args) != 2 or not RE_APP.match(args[0]) or not RE_CHAIN.match(args[1]):
-        raise Fail("dùng: deploy-release <app> <@dc.token>")
+        raise Refused("dùng: deploy-release <app> <@dc.token>")
     return {"released": deploy_release(args[0], args[1])}
 
 
@@ -1174,10 +1174,15 @@ def cmd_deploy_release(args):
 def cmd_job_start(args):
     args, token = split_chain_token(args)
     if not args or args[0] not in JOB_KINDS:
-        raise Fail("job không hợp lệ. Có: " + ", ".join(JOB_KINDS))
+        raise Refused("job không hợp lệ. Có: " + ", ".join(JOB_KINDS))
     kind = args[0]
     check, title, heavy = JOB_KINDS[kind]
-    params = check(list(args[1:]))
+    try:
+        params = check(list(args[1:]))
+    except Refused:
+        raise
+    except Fail as e:   # tham số sai dạng của loại job: coi là bị từ chối
+        raise Refused(str(e))
     lock_precheck(kind, params)
     token = deploy_start(kind, params, token)
     try:
@@ -1209,7 +1214,7 @@ def cmd_job_start(args):
 
 def cmd_job_status(args):
     if not args or not RE_JOB.match(args[0]):
-        raise Fail("mã job không hợp lệ")
+        raise Refused("mã job không hợp lệ")
     jid = args[0]
     off = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
     log, meta, ex = job_paths(jid)
@@ -1896,7 +1901,7 @@ def load_spec(name, strict=True):
     """Nơi DUY NHẤT đọc file khai báo app. strict: spec mới hơn vpsctl hiểu thì Fail.
     tolerant (strict=False): spec mới hơn được trả nguyên dạng để màn danh sách vẫn hiện được."""
     if not RE_APP.match(name or ""):
-        raise Fail("tên app không hợp lệ")
+        raise Refused("tên app không hợp lệ")
     path = APPS_DIR + "/" + name + ".json"
     if not os.path.isfile(path):
         raise Fail("không có app " + name)
@@ -2164,7 +2169,7 @@ def cmd_apps(args):
 
 def cmd_app_get(args):
     if len(args) != 1:
-        raise Fail("dùng: app-get <app>")
+        raise Refused("dùng: app-get <app>")
     s = load_spec(args[0], strict=False)
     pub = read(KEYS_DIR + "/" + s["name"] + ".pub").strip() or None
     res = {"spec": s, "summary": app_summary(s), "state": app_state(s["name"]), "releases": app_releases(s["name"]),
@@ -2222,7 +2227,7 @@ def cmd_app_upload(args):
     import tarfile, io
     args, token = split_chain_token(args)
     if len(args) != 2 or not RE_REL.match(args[1]):
-        raise Fail("dùng: app-upload <app> <release> [token chuỗi]")
+        raise Refused("dùng: app-upload <app> <release> [token chuỗi]")
     s = app_spec(args[0])
     if token:
         deploy_acquire(s["name"], token, "app-upload", probe=True)   # bước giữa chuỗi: làm mới dấu
@@ -2289,7 +2294,7 @@ def install_static(s, rel, data):
 def cmd_app_logs(args):
     """app-logs <app> <app|access|error> [n]"""
     if len(args) < 2 or args[1] not in ("app", "access", "error"):
-        raise Fail("dùng: app-logs <app> <app|access|error> [n]")
+        raise Refused("dùng: app-logs <app> <app|access|error> [n]")
     s = app_spec(args[0])
     n = max(10, min(2000, int(args[2]) if len(args) > 2 and args[2].isdigit() else 200))
     if args[1] == "app":
@@ -2307,7 +2312,7 @@ def cmd_app_logs(args):
 def cmd_app_power(args):
     """app-power <app> <start|stop>: bật/tắt tiến trình python của release đang chạy (nginx giữ nguyên)."""
     if len(args) != 2 or args[1] not in ("start", "stop"):
-        raise Fail("dùng: app-power <app> <start|stop>")
+        raise Refused("dùng: app-power <app> <start|stop>")
     s = app_spec(args[0])
     rel = app_state(s["name"]).get("active")
     if not s["python"] or not rel:
@@ -2926,7 +2931,7 @@ def running_python(s):
 def cmd_app_pydiff(args):
     """app-pydiff <app> <release>: so gói Python của release với bản đang chạy (hoặc venv của bản cũ khi chuyển). Chỉ đọc."""
     if len(args) != 2 or not RE_REL.match(args[1]):
-        raise Fail("dùng: app-pydiff <app> <release>")
+        raise Refused("dùng: app-pydiff <app> <release>")
     s = app_spec(args[0])
     if not s["python"]:
         raise Fail("app không có python")
@@ -3388,7 +3393,7 @@ def cmd_alert_config(args):
         cfg["telegram_token"] = d["telegram_token"]
     if "chat_id" in d:
         if d["chat_id"] and not re.match(r"^-?\d{3,20}$|^@[A-Za-z0-9_]{5,32}$", str(d["chat_id"])):
-            raise Fail("chat_id không hợp lệ")
+            raise Refused("chat_id không hợp lệ")
         cfg["chat_id"] = str(d["chat_id"])
     if "enabled" in d:
         cfg["enabled"] = bool(d["enabled"])
@@ -3829,7 +3834,7 @@ def cmd_backups(args):
 def cmd_backup_get(args):
     """backup-get <app> <file>: ghi nguyên file backup ra stdout (không phải JSON)."""
     if len(args) != 2 or not RE_BAKFILE.match(args[1]) or RE_BAKFILE.match(args[1]).group(1) != args[0]:
-        raise Fail("dùng: backup-get <app> <file>")
+        raise Refused("dùng: backup-get <app> <file>")
     app_spec(args[0])
     p = os.path.join(bak_dir(args[0]), args[1])
     if not os.path.isfile(p):
@@ -3844,7 +3849,7 @@ def cmd_backup_put(args):
     """backup-put <app> <file> <sha256>: nhận file backup qua stdin (khôi phục sang VPS mới)."""
     import tarfile
     if len(args) != 3 or not RE_BAKFILE.match(args[1]) or RE_BAKFILE.match(args[1]).group(1) != args[0] or not re.match(r"^[0-9a-f]{64}$", args[2]):
-        raise Fail("dùng: backup-put <app> <file> <sha256>")
+        raise Refused("dùng: backup-put <app> <file> <sha256>")
     app_spec(args[0])
     os.makedirs(bak_dir(args[0]), mode=0o700, exist_ok=True)
     p = os.path.join(bak_dir(args[0]), args[1])
@@ -4063,7 +4068,7 @@ def ci_scan(s):
 def cmd_ci_key(args):
     """ci-key <app> on (public key ed25519 qua stdin) | ci-key <app> off"""
     if len(args) != 2 or args[1] not in ("on", "off"):
-        raise Fail("dùng: ci-key <app> on|off")
+        raise Refused("dùng: ci-key <app> on|off")
     s = app_spec(args[0])
     app = s["name"]
     out = {}
@@ -5089,7 +5094,7 @@ def job_leftover_delete(typ, ident, name):
 def trash_manifest(tid):
     """Manifest của một mục thùng rác, đã kiểm tra hình dạng. Fail nếu id sai, mục không còn hoặc manifest hỏng."""
     if not isinstance(tid, str) or not RE_TRASH_ID.match(tid):
-        raise Fail("mã thùng rác không hợp lệ")
+        raise Refused("mã thùng rác không hợp lệ")
     man = TRASH_DIR + "/" + tid + ".json"
     if not os.path.isfile(man):
         raise Fail("không có mục %s trong thùng rác" % tid)
@@ -5392,7 +5397,7 @@ def du(path, timeout=30):
 def cmd_app_scan(args):
     """app-scan <unit>: mọi thứ liên quan một app đang chạy (unit, vhost nginx, git, .env chỉ tên biến, venv, kích thước)."""
     if len(args) != 1:
-        raise Fail("dùng: app-scan <unit>")
+        raise Refused("dùng: app-scan <unit>")
     unit = args[0] if args[0].endswith(".service") else args[0] + ".service"
     f = "/etc/systemd/system/" + unit
     if not RE_UNIT.match(unit) or not os.path.isfile(f) or os.path.islink(f):
@@ -5624,11 +5629,14 @@ COMMANDS = {
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
-        return {"ok": False, "error": "lệnh không hợp lệ", "commands": {k: v[1] for k, v in COMMANDS.items()}}
+        return {"ok": False, "error": "lệnh không hợp lệ", "refused": True,
+                "commands": {k: v[1] for k, v in COMMANDS.items()}}
     fn = COMMANDS[argv[0]][0]
     try:
         data = fn(argv[1:])
     except Fail as e:
+        if isinstance(e, Refused):
+            return {"ok": False, "error": str(e), "refused": True}
         return {"ok": False, "error": str(e)}
     data = dict(data)
     data["ok"] = True
