@@ -125,3 +125,33 @@ test('UI-10: không còn dữ liệu mẫu của bản mock-up trong mã nguồn
     for (const w of DENY) assert.ok(!t.includes(w), `${rel} chứa dữ liệu mẫu "${w}"`);
   }
 });
+
+/* ---------- sprite khớp với mã JS ---------- */
+const jsFiles = () => readdirSync(new URL('assets/js/', DASH)).filter((f) => f.endsWith('.js')).map((f) => 'assets/js/' + f);
+
+test('mỗi tên trong ICON_NAMES có đúng một <symbol id="i-…"> trong index.php, và ngược lại', () => {
+  const src = read('assets/js/icons.js');
+  const names = [...src.match(/ICON_NAMES\s*=\s*\[([\s\S]*?)\]/)[1].matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.ok(names.length >= 28, 'ICON_NAMES chỉ có ' + names.length);
+  assert.equal(new Set(names).size, names.length, 'ICON_NAMES có tên trùng');
+  const ids = [...read('index.php').matchAll(/<symbol id="i-([a-z0-9-]+)"/g)].map((m) => m[1]);
+  for (const n of names) assert.equal(ids.filter((x) => x === n).length, 1, `sprite phải có đúng một symbol i-${n}`);
+  for (const id of ids) assert.ok(names.includes(id), `symbol i-${id} không có trong ICON_NAMES`);
+});
+
+test('mọi icon(\'tên\') trong assets/js gọi một biểu tượng có trong sprite', () => {
+  const ids = new Set([...read('index.php').matchAll(/<symbol id="i-([a-z0-9-]+)"/g)].map((m) => m[1]));
+  let used = 0;
+  for (const rel of jsFiles()) {
+    for (const m of read(rel).matchAll(/\bicon\(\s*'([^']+)'/g)) {
+      used++;
+      assert.ok(ids.has(m[1]), `${rel}: icon('${m[1]}') không có trong sprite`);
+    }
+  }
+  assert.ok(used >= 3, 'dự kiến core.js và manage.js gọi icon()');
+});
+
+test('không còn ký tự chữ làm mũi tên / biểu tượng trong JS giao diện', () => {
+  for (const rel of jsFiles()) assert.ok(!/[▸▾▴▶]/.test(read(rel)), `${rel} còn mũi tên dạng chữ`);
+  assert.ok(!/ℹ/.test(read('assets/js/core.js')), 'core.js còn ℹ');
+});

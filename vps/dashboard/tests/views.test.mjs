@@ -1,10 +1,10 @@
 /* UI-01: nhãn trạng thái tag(), biểu tượng icon() và toast() sinh đúng markup (biểu tượng SVG + chữ, thoát HTML). */
-import { test, before, after } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFakeDom } from './fake-dom.mjs';
 
 const dom = installFakeDom();
-const { tag } = await import('../assets/js/core.js');
+const { tag, toast } = await import('../assets/js/core.js');
 const { icon, ICON_NAMES } = await import('../assets/js/icons.js');
 after(() => dom.dispose());
 
@@ -52,4 +52,21 @@ test('icon: chỉ nhận tên trong ICON_NAMES, lớp phụ bị lọc ký tự'
   const h = icon('check-circle', 'x"y');
   assert.ok(h.includes('class="i xy"'), h);
   assert.ok(ICON_NAMES.includes('check-circle'));
+});
+
+test('icon: có đủ bộ biểu tượng của các màn hình (≥ 28 tên)', () => {
+  assert.ok(ICON_NAMES.length >= 28, 'chỉ có ' + ICON_NAMES.length);
+  for (const n of ['search', 'plus', 'refresh', 'chevron-down', 'grid', 'servers', 'bell', 'list', 'globe', 'git-branch', 'activity', 'chip', 'box',
+    'download', 'shield-check', 'terminal', 'lock', 'key', 'copy', 'external-link', 'upload', 'menu', 'more-horizontal']) assert.ok(ICON_NAMES.includes(n), n);
+  assert.equal(icon('search'), '<svg class="i" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>');
+});
+
+test('toast: biểu tượng SVG theo loại thay cho ký tự chữ', () => {
+  const ok = toast('Đã lưu', 'ok');
+  assert.ok(ok.innerHTML.includes('#i-check-circle'), ok.innerHTML);
+  assert.ok(toast('x', 'bad').innerHTML.includes('#i-x-circle'));
+  assert.ok(toast('x', 'warn').innerHTML.includes('#i-triangle-alert'));
+  assert.ok(toast('x', 'info').innerHTML.includes('#i-info-circle'));
+  assert.ok(!/[✓✕▲ℹ]/.test(ok.innerHTML), 'còn ký tự chữ làm biểu tượng');
+  assert.ok(ok.innerHTML.includes('aria-label="Đóng"'));
 });
