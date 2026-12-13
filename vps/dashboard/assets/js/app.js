@@ -12,6 +12,7 @@ import { GLOBAL_PAGES, gitDeployHref, href as routeHref, parseHash } from './rou
 import { fleetAge, fleetState, loadFleet, startFleetTimer } from './fleet.js';
 import { initFleetPages } from './fleetpages.js';
 import { initServers, serversDesc } from './servers.js';
+import { initPalette } from './palette.js';
 
 let servers = [], pubkey = null, installer = null, persist = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
@@ -286,6 +287,11 @@ initServers({
   reload: () => loadStatus(),                 // đo lại trạng thái server đang chọn
   retitle: setTitle,                          // tiêu đề đổi sang "Sửa server …" khi form đang sửa
   goto: (hash) => { cur = null; location.hash = hash; route(); },   // chọn lại server từ đầu sau khi thêm / xóa
+});
+
+initPalette({
+  servers: () => servers, cur: () => cur, titles: TITLES,
+  gitHref: () => (cur ? gitDeployHref(cur, appNames[cur] ?? null, store.get('vps.lastApp.' + cur)) : null),
 });
 
 (async () => {
