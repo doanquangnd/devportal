@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-01-PLAN.md
-last_updated: "2026-12-13T02:56:05.710Z"
+stopped_at: Completed 01.1-02-PLAN.md
+last_updated: "2026-12-13T03:01:41.397Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: 1fee77e202d22eb8060d18c6298f7cc175fd87d2
+state_head: 876ea87923decc1cceee5a7c98ad51ab4d53413e
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 11
+  completed_plans: 12
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 2 of 11
+Plan: 3 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -67,6 +67,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P13 | 10 min | 2 tasks | 12 files |
 | Phase 01 P08 | 25 min | 2 tasks | 6 files |
 | Phase 01.1 P01 | 6 min | 3 tasks | 13 files |
+| Phase 01.1 P02 | 8min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -103,6 +104,8 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Bảng màu tối của UI là hex quy đổi từ oklch cũ, nền tint ok/warn/bad/info riêng cho từng giao diện; kiểm tương phản 4.5:1 bằng ui-lint.test.mjs
 - [Phase 01.1]: Nút nguy hiểm đặc và huy hiệu đếm dùng --badge-bad + --on-badge cố định ở cả hai giao diện để chữ trắng luôn đạt 4.5:1
 - [Phase 01.1]: Icon mới phải thêm đồng thời vào ICON_NAMES (icons.js) và <symbol> trong index.php; CSS trang mới đặt ở assets/css/*.css (index.php tự nạp bằng glob)
+- [Phase 01.1]: refused.jsonl giữ cả refused lẫn error; job-status/calls/collect/_run không ghi nhật ký
+- [Phase 01.1]: Khả năng mới của agent khai báo trong FEATURES, dashboard dò bằng hasFeature() thay vì nâng AGENT_MIN
 
 ### Pending Todos
 
@@ -137,6 +140,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T02:56:05.660Z
-Stopped at: Completed 01.1-01-PLAN.md
+Last session: 2026-12-13T03:01:41.346Z
+Stopped at: Completed 01.1-02-PLAN.md
 Resume file: None
