@@ -1,4 +1,5 @@
 /* VPS Portal: hàm dùng chung (chép từ wsl/assets/js/core.js, giữ đồng bộ khi sửa). */
+import { icon } from './icons.js';
 export const $ = (s) => document.querySelector(s);
 export const $$ = (s) => [...document.querySelectorAll(s)];
 export const TOKEN = document.querySelector('meta[name=token]').content;
@@ -17,16 +18,19 @@ export const num = (n) => Number(n ?? 0).toLocaleString('vi-VN');
 export const pct = (a, b) => (b ? Math.min(100, Math.round(a / b * 100)) : 0);
 export const level = (p) => (p >= 90 ? 'bad' : p >= 75 ? 'warn' : '');
 
-/* ---------- Nhãn trạng thái: luôn có biểu tượng + chữ, không chỉ dựa vào màu ----------
- * ok ✓ · warn ▲ · bad ✕ · acc (đang chạy / thông tin) · '' (trung tính).
- * Ký hiệu mà module cũ tự ghi ở đầu chữ được thay bằng ký hiệu chuẩn của mức đó. */
-const ICON = { ok: '✓', warn: '▲', bad: '✕' };
+/* ---------- Nhãn trạng thái: luôn có biểu tượng SVG + chữ, không chỉ dựa vào màu ----------
+ * ok (tròn + dấu tích) · warn (tam giác) · bad (tròn + dấu X) · off (hai vạch) · unk (dấu trừ) · none (vòng đứt nét)
+ * acc (đang chạy / thông tin) và '' (trung tính) không có biểu tượng.
+ * Ký hiệu chữ mà module cũ tự ghi ở đầu text được bỏ đi, biểu tượng chuẩn của mức đó thay vào. */
+const LEVEL_ICON = { ok: 'check-circle', warn: 'triangle-alert', bad: 'x-circle', off: 'pause-circle', unk: 'minus-circle', none: 'dashed-circle' };
+const LEVEL_WORD = { ok: 'ổn', warn: 'chú ý', bad: 'lỗi', off: 'đang tắt', unk: 'không rõ', none: 'chưa quản lý' };
 export function tag(cls, text, title = '') {
   const lv = String(cls || '').split(' ')[0];
   let t = String(text ?? '');
-  if (ICON[lv]) t = t.replace(/^\s*[✓✔▲●✕✘]\s*/, '');
-  const icon = ICON[lv] ? `<span class="ic" aria-hidden="true">${ICON[lv]}</span>` : '';
-  return `<span class="tag ${esc(cls)}"${title ? ` title="${esc(title)}"` : ''}>${icon}${t ? `<span>${esc(t)}</span>` : `<span class="sr-only">${{ ok: 'ổn', warn: 'chú ý', bad: 'lỗi' }[lv] || ''}</span>`}</span>`;
+  const name = LEVEL_ICON[lv];
+  if (name) t = t.replace(/^\s*[✓✔▲●✕✘]\s*/, '');
+  const ic = name ? icon(name) : '';
+  return `<span class="tag ${esc(cls)}"${title ? ` title="${esc(title)}"` : ''}>${ic}${t ? `<span>${esc(t)}</span>` : `<span class="sr-only">${LEVEL_WORD[lv] || ''}</span>`}</span>`;
 }
 /* trạng thái systemd → tiếng Việt */
 export const SVC_STATE = { running: 'đang chạy', exited: 'đã chạy xong', dead: 'đã dừng', inactive: 'đã dừng', failed: 'lỗi',

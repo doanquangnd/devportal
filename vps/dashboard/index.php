@@ -410,10 +410,24 @@ if ($act !== '') {
 <meta name="token" content="<?= htmlspecialchars(portalToken(), ENT_QUOTES) ?>">
 <title>VPS Portal</title>
 <script>/* áp màu đã chọn trước khi vẽ trang, tránh nháy */document.documentElement.dataset.theme = localStorage.getItem('dp.theme') || 'auto';</script>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="assets/fonts/Inter-latin.woff2">
 <link rel="stylesheet" href="assets/vendor/uPlot.min.css">
 <link rel="stylesheet" href="assets/app.css?v=<?= (int) @filemtime(__DIR__ . '/assets/app.css') ?>">
+<?php foreach (glob(__DIR__ . '/assets/css/*.css') ?: [] as $pageCss) : ?>
+<link rel="stylesheet" href="assets/css/<?= htmlspecialchars(basename($pageCss), ENT_QUOTES) ?>?v=<?= (int) @filemtime($pageCss) ?>">
+<?php endforeach; ?>
 </head>
 <body>
+<?php /* Sprite biểu tượng: icon(name) trong assets/js/icons.js tham chiếu <use href="#i-name">. Thêm tên ở cả hai nơi. */ ?>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-triangle-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></symbol>
+  <symbol id="i-pause-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
+  <symbol id="i-minus-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></symbol>
+  <symbol id="i-dashed-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></symbol>
+  <symbol id="i-info-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+</svg>
 <a class="skip" href="#main">Bỏ qua menu</a>
 <aside class="sidebar" id="sidebar" aria-label="Điều hướng">
   <div class="brand"><span class="logo" aria-hidden="true">VP</span><span>VPS Portal</span></div>
