@@ -64,6 +64,7 @@ export function installFakeDom() {
     getElementById: () => fakeElement(),
     createElement: () => fakeElement(),
     contains: () => true,
+    documentElement: fakeElement(),   // dataset.theme cho test giao diện ép sáng / tối
   });
   const g = globalThis;
   g.document = doc;
@@ -71,6 +72,17 @@ export function installFakeDom() {
   g.CSS = { escape: (s) => String(s) };
   g.HTMLDetailsElement = class HTMLDetailsElement {};
   g.addEventListener ??= () => {};
+  // trình duyệt: monitor.js đọc localStorage khi nạp, vẽ biểu đồ cần matchMedia / ResizeObserver / getComputedStyle
+  const kv = new Map();
+  g.localStorage = {
+    getItem: (k) => (kv.has(k) ? kv.get(k) : null),
+    setItem: (k, v) => { kv.set(k, String(v)); },
+    removeItem: (k) => { kv.delete(k); },
+  };
+  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+  g.MutationObserver = class MutationObserver { observe() {} disconnect() {} };
+  g.getComputedStyle = () => ({ getPropertyValue: () => '' });
 
   const requests = [];
   let handler = () => ({ ok: true });

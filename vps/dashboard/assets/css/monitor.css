@@ -1,0 +1,27 @@
+/* VPS Portal: trang Giám sát — sáu ô chỉ số, chú thích biểu đồ, bảng dịch vụ / app, công tắc quy tắc cảnh báo.
+ * Chỉ dùng token của app.css; không có thuộc tính style nào trong monitor.js, mọi khoảng cách nằm ở đây. */
+
+/* sáu ô: lưới tự co, tối thiểu 160px mỗi ô */
+#kpis.kpis{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.tile .t-val{display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;min-height:40px}
+.tile .t-num{font-family:var(--font-mono);font-size:28px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}
+.tile .t-unit{font-size:13px;color:var(--ink-2)}
+.tile .t-remark .tag{margin:0}
+.tile .kpi-sub{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.tile .bar{margin-top:8px}
+
+/* biểu đồ: tiêu đề + nút Bảng, chú thích màu theo từng đường */
+.chart-cap{margin:0 0 4px}
+.legend{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px}
+.legend li{display:flex;align-items:center;gap:8px;min-width:0}
+.legend li>span:nth-child(2){overflow-wrap:anywhere}
+.lg-v{color:var(--ink-2)}
+.lg-sw{display:inline-block;flex:none;width:12px;height:12px;border-radius:3px}
+.lg-sw.c0{background:var(--s1)}.lg-sw.c1{background:var(--s2)}.lg-sw.c2{background:var(--s3)}.lg-sw.c3{background:var(--s4)}
+.lg-sw.c4{background:var(--s5)}.lg-sw.c5{background:var(--s6)}.lg-sw.c6{background:var(--s7)}.lg-sw.c7{background:var(--s8)}
+.more-charts{margin-top:16px}
+
+/* hộp "Bảng" số liệu của một biểu đồ */
+.m-dlg{min-width:min(720px,94vw)}
+.m-dlg-scroll{max-height:60vh}
+.m-end{justify-content:flex-end}

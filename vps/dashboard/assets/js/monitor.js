@@ -1,8 +1,11 @@
-/* VPS Portal: tab Giám sát — biểu đồ lịch sử (uPlot), tình trạng app, cảnh báo Telegram.
- * Số liệu do timer vpsctl-collect trên VPS thu mỗi phút; ở đây chỉ đọc (metrics <khoảng>). */
+/* VPS Portal: trang Giám sát — sáu ô chỉ số, biểu đồ lịch sử (uPlot), tình trạng app, cảnh báo Telegram.
+ * Số liệu do timer vpsctl-collect trên VPS thu mỗi phút; ở đây chỉ đọc (metrics <khoảng>).
+ * Phần thuần (kpiTiles, seriesFor, dark…) không đụng DOM khi import, chạy được dưới node để test. */
 import uPlot from '../vendor/uPlot.esm.js';
-import { $, ask, esc, fmtBytes, get, post, tag, toast, toastResult } from './core.js';
+import { $, ask, esc, fmtBytes, get, pct, post, tag, toast, toastResult } from './core.js';
 import { followJob } from './manage.js';
+import { barLevel, barSvg } from './fleet.js';
+import { hasFeature } from './agent.js';
 
 const RANGES = ['1h', '6h', '24h', '7d'];
 const RANGE_LABEL = { '1h': '1 giờ', '6h': '6 giờ', '24h': '24 giờ', '7d': '7 ngày' };
@@ -10,13 +13,23 @@ const fmtPct = (v) => (v == null ? '–' : (+v).toFixed(v < 10 ? 1 : 0) + '%');
 const fmtMs = (v) => (v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : (v < 10 && v % 1 ? (+v).toFixed(1) : Math.round(v)) + ' ms');
 const fmtCount = (v) => (v == null ? '–' : (v < 10 && v % 1 ? (+v).toFixed(1) : Math.round(v).toLocaleString('vi-VN')));
 const fmtRate = (v) => (v == null ? '–' : fmtBytes(v) + '/s');
-const FMT = { pct: fmtPct, bytes: fmtBytes, ms: fmtMs, count: fmtCount, rate: fmtRate };
+const fmtLoad = (v) => (v == null ? '–' : (+v).toFixed(2));
+const FMT = { pct: fmtPct, bytes: fmtBytes, ms: fmtMs, count: fmtCount, rate: fmtRate, load: fmtLoad };
 const BYTE_INCRS = [1, 1024, 1024 ** 2, 1024 ** 3, 1024 ** 4].flatMap((b) => [1, 2, 4, 8, 16, 32, 64, 128, 256, 512].map((k) => k * b)).sort((a, b) => a - b);
 
 /* số đếm (request, lỗi): vạch chia là số nguyên */
 const COUNT_INCRS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000];
-/* Mỗi biểu đồ một đơn vị, một trục y. prefix = một series mỗi thực thể (app / dịch vụ), màu theo thứ tự thực thể cố định. */
-const CHARTS = [
+/* Hai biểu đồ chính theo đặc tả (MON-01). metrics = các đường cố định, prefix = thêm một đường mỗi app.
+ * scales / units: đường nào nằm ở trục nào và đơn vị riêng (CPU % ở trục trái, tải ở trục phải). legend: chú thích màu dưới tiêu đề. */
+export const MAIN_CHARTS = [
+  { id: 'cpuload', title: 'CPU và tải', unit: 'pct', max: 100, metrics: ['cpu.pct', 'load'], labels: { 'cpu.pct': 'CPU (%)', load: 'Tải 1 phút' },
+    scales: { load: 'load' }, units: { load: 'load' }, legend: true },
+  { id: 'ramcomp', title: 'RAM theo thành phần (cgroup)', unit: 'bytes', metrics: ['ram.mysql', 'ram.nginx', 'ram.phpfpm'], prefix: 'ram.app.', order: 'apps',
+    labels: { 'ram.mysql': 'MySQL', 'ram.nginx': 'nginx', 'ram.phpfpm': 'PHP-FPM' }, legend: true, needs: 'ram' },
+];
+/* Các biểu đồ còn lại (trong mục "Biểu đồ khác"). Mỗi biểu đồ một đơn vị, một trục y.
+ * prefix = một series mỗi thực thể (app / dịch vụ), màu theo thứ tự thực thể cố định. */
+export const CHARTS = [
   { id: 'cpu', title: 'CPU (% cả máy)', unit: 'pct', max: 100, metrics: ['cpu.pct', 'cpu.steal'], labels: { 'cpu.pct': 'Đang dùng', 'cpu.steal': 'Bị host giành (steal)' } },
   { id: 'mem', title: 'RAM và swap', unit: 'bytes', metrics: ['mem.used', 'mem.cache', 'swap.used'], labels: { 'mem.used': 'Đang dùng', 'mem.cache': 'Cache', 'swap.used': 'Swap' } },
   { id: 'appmem', title: 'RAM theo app', unit: 'bytes', prefix: 'app.mem.', order: 'apps' },
@@ -43,27 +56,101 @@ function theme() {
   const v = (n) => cs.getPropertyValue(n).trim();
   return { series: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => v('--s' + i)), ink2: v('--muted'), grid: v('--grid'), axis: v('--axis') };
 }
-const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+/** Giao diện tối? Thuộc tính data-theme trên <html> (ép sáng / tối) thắng, không có thì theo prefers-color-scheme. */
+export function dark() {
+  const t = document.documentElement?.dataset?.theme;
+  if (t === 'dark') return true;
+  if (t === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
 
-function seriesFor(def) {
-  if (!hist?.series) return [];
-  if (!def.prefix) return def.metrics.filter((n) => n in hist.series);
-  const list = order[def.order];
-  const names = Object.keys(hist.series).filter((n) => n.startsWith(def.prefix));
+/** Tên các đường của một biểu đồ có trong số liệu: đường cố định trước, rồi các đường theo prefix (tối đa 8 màu). */
+export function seriesFor(def, h = hist) {
+  if (!h?.series) return [];
+  const fixed = (def.metrics || []).filter((n) => n in h.series);
+  if (!def.prefix) return fixed;
+  const list = order[def.order] || [];
+  const names = Object.keys(h.series).filter((n) => n.startsWith(def.prefix));
   const rank = (n) => { const i = list.indexOf(n.slice(def.prefix.length)); return i < 0 ? 99 : i; };
-  return names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, 8);
+  return [...fixed, ...names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))].slice(0, 8);
 }
 function colorFor(def, name, idx) {
+  const fixed = def.metrics ? def.metrics.indexOf(name) : -1;
+  if (fixed >= 0) return fixed;
   if (!def.prefix) return idx;
-  const i = order[def.order].indexOf(name.slice(def.prefix.length));
-  return i >= 0 && i < 8 ? i : Math.min(idx, 7);
+  const i = (order[def.order] || []).indexOf(name.slice(def.prefix.length));
+  return Math.min((def.metrics?.length ?? 0) + (i >= 0 ? i : idx), 7);
 }
+const labelOf = (def, n) => def.labels?.[n] ?? (def.prefix && n.startsWith(def.prefix) ? n.slice(def.prefix.length) : n);
+const scaleOf = (def, n) => def.scales?.[n] ?? 'y';
+const fmtOf = (def, n) => FMT[def.units?.[n] ?? def.unit];
 function fmtTick(ts) {
   const d = new Date(ts * 1000);
   const hm = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false });
   return range === '7d' ? (d.getHours() === 0 && d.getMinutes() === 0 ? `${d.getDate()}/${d.getMonth() + 1}` : `${d.getDate()}/${d.getMonth() + 1} ${hm}`) : hm;
 }
 const lastOf = (a) => { for (let i = a.length - 1; i >= 0; i--) if (a[i] != null) return a[i]; return null; };
+
+/* ---------- sáu ô chỉ số hiện tại (UI-07) ---------- */
+const REMARK = { '': ['ok', 'ổn'], warn: ['warn', 'gần ngưỡng'], bad: ['bad', 'cao'] };
+const splitBytes = (b) => { const [n, u] = fmtBytes(b).split(' '); return [n, u]; };
+
+function tileHtml(t) {
+  const remark = t.cls ? tag(t.cls, t.remark, t.hint || '') : `<span class="muted small">${esc(t.remark)}</span>`;
+  return `<div class="kpi tile" data-kpi="${t.key}"><div class="kpi-label">${esc(t.label)}</div>
+    <div class="t-val"><span class="t-num">${esc(t.value)}</span>${t.unit ? `<span class="t-unit">${esc(t.unit)}</span>` : ''}</div>
+    <div class="t-remark">${remark}</div>${t.detail ? `<div class="kpi-sub">${t.detail}</div>` : ''}${t.bar || ''}</div>`;
+}
+
+/** Sáu ô theo thứ tự CPU, Tải, RAM, Swap, Đĩa, Mạng. Mỗi ô: value + unit + remark (mức màu từ barLevel: xanh dưới 70%, cam từ 70, đỏ từ 85). */
+export function kpiTiles(d, netPrev = null) {
+  const lv = (p) => barLevel(p);
+  const level = (key, label, p, extra) => {
+    const l = lv(p), [cls, text] = REMARK[l];
+    return { key, label, cls, level: l, remark: text, bar: barSvg(p, label), ...extra };
+  };
+  const m = d.mem || {}, cpus = d.cpus || 1, load = d.load || [];
+  const memP = pct(m.used, m.total), swapP = pct(m.swap_used, m.swap_total);
+  const root = (d.disks || []).find((x) => x.mount === '/') || (d.disks || [])[0];
+  const diskP = root ? pct(root.used, root.total) : 0;
+  const cpuP = Math.round(d.cpu?.pct ?? 0);
+  const steal = d.cpu?.steal >= 5 ? tag('warn', 'steal ' + d.cpu.steal + '%', 'Host của nhà cung cấp đang giành CPU') : '';
+  const ratio = (load[0] ?? 0) / cpus;
+  const loadLv = ratio >= 1 ? 'bad' : ratio >= 0.7 ? 'warn' : '';
+  const [loadCls, loadText] = REMARK[loadLv];
+
+  let net;
+  if (netPrev && d.time > netPrev.time) {
+    const dt = d.time - netPrev.time;
+    const [n, u] = splitBytes(Math.max(0, (d.net.rx - netPrev.rx) / dt));
+    net = { value: '↓ ' + n, unit: u + '/s', remark: '↑ ' + fmtBytes(Math.max(0, (d.net.tx - netPrev.tx) / dt)) + '/s' };
+  } else net = { value: '–', unit: '', remark: 'đang đo tốc độ…' };
+  net.detail = `tổng: ↓ ${esc(fmtBytes(d.net?.rx))} · ↑ ${esc(fmtBytes(d.net?.tx))}`;
+
+  return [
+    level('cpu', 'CPU', cpuP, { value: String(cpuP), unit: '%', detail: `${cpus} nhân${steal ? ' ' + steal : ''}` }),
+    { key: 'load', label: 'Tải', value: (load[0] ?? 0).toFixed(2), unit: `/ ${cpus} nhân`, level: loadLv, cls: loadCls, remark: loadText,
+      detail: `5 phút ${(load[1] ?? 0).toFixed(2)} · 15 phút ${(load[2] ?? 0).toFixed(2)}` },
+    level('ram', 'RAM', memP, { value: String(memP), unit: '%', detail: `${esc(fmtBytes(m.used))} / ${esc(fmtBytes(m.total))} · còn ${esc(fmtBytes(m.available))}` }),
+    m.swap_total
+      ? level('swap', 'Swap', swapP, { value: String(swapP), unit: '%', detail: `${esc(fmtBytes(m.swap_used))} / ${esc(fmtBytes(m.swap_total))}` })
+      : { key: 'swap', label: 'Swap', value: '–', unit: '', level: 'warn', cls: 'warn', remark: 'chưa có swap', hint: 'VPS 2GB nên có swap 2GB', detail: '' },
+    root
+      ? level('disk', 'Ổ đĩa /', diskP, { value: String(diskP), unit: '%', detail: `${esc(fmtBytes(root.used))} / ${esc(fmtBytes(root.total))} · trống ${esc(fmtBytes(root.free))}` })
+      : { key: 'disk', label: 'Ổ đĩa /', value: '–', unit: '', level: '', cls: '', remark: 'chưa có số liệu', detail: '' },
+    { key: 'net', label: 'Mạng', level: '', cls: '', ...net },
+  ].map((t) => ({ ...t, html: tileHtml(t) }));
+}
+
+/** Vẽ sáu ô vào #kpis (app.js gọi mỗi lần có trạng thái mới; netPrev là mốc đo trước để tính tốc độ mạng). */
+export function renderKpis(d, netPrev = null) {
+  const box = $('#kpis');
+  if (box) box.innerHTML = kpiTiles(d, netPrev).map((t) => t.html).join('');
+}
+
+/* ---------- biểu đồ ---------- */
+const legendHtml = (def, names) => names.map((n, i) =>
+  `<li><i class="lg-sw c${colorFor(def, n, i)}"></i><span>${esc(labelOf(def, n))}</span><span class="lg-v mono">${esc(fmtOf(def, n)(lastOf(hist.series[n])))}</span></li>`).join('');
 
 function drawChart(def) {
   const box = $('#mc-' + def.id + ' .plot');
@@ -72,31 +159,40 @@ function drawChart(def) {
   const has = names.some((n) => hist.series[n].some((v) => v != null));
   const key = names.join('|') + '#' + range + '#' + dark();
   const p = plots[def.id];
+  const lg = def.legend ? $('#mc-' + def.id + ' .legend') : null;
   if (!has) {
     if (p) { p.u.destroy(); delete plots[def.id]; }
-    box.innerHTML = '<div class="empty muted">chưa có dữ liệu trong khoảng này</div>';
+    const need = def.needs && !hasFeature(ctx?.status?.(), def.needs);
+    box.innerHTML = `<div class="empty muted">${need ? 'cần vpsctl 0.10.0 để đo (cập nhật agent)' : 'chưa có dữ liệu trong khoảng này'}</div>`;
+    if (lg) lg.innerHTML = '';
     return;
   }
+  if (lg) lg.innerHTML = legendHtml(def, names);
   const data = [hist.ts, ...names.map((n) => hist.series[n])];
   if (p && p.key === key) { p.u.setData(data); return; }
   if (p) p.u.destroy();
   box.innerHTML = '';
   const t = theme();
-  const fmt = FMT[def.unit];
   const axis = { stroke: t.ink2, font: '12px system-ui, sans-serif', grid: { stroke: t.grid, width: 1 }, ticks: { stroke: t.axis, width: 1, size: 4 } };
+  const second = names.some((n) => scaleOf(def, n) === 'load');
+  const fmt = FMT[def.unit];
   const u = new uPlot({
     width: Math.max(260, box.clientWidth), height: 190, padding: [8, 20, 0, 0],
     cursor: { points: { size: 8 }, drag: { x: true, y: false } },
-    scales: { y: { range: (_u, _min, max) => [0, def.max ?? (def.unit === 'count' ? Math.max(5, Math.ceil(max * 1.12)) : max > 0 ? max * 1.12 : 1)] } },
+    scales: {
+      y: { range: (_u, _min, max) => [0, def.max ?? (def.unit === 'count' ? Math.max(5, Math.ceil(max * 1.12)) : max > 0 ? max * 1.12 : 1)] },
+      ...(second ? { load: { range: (_u, _min, max) => [0, Math.max(1, max * 1.12)] } } : {}),
+    },
     axes: [{ ...axis, values: (_u, vals) => vals.map(fmtTick) },
-      { ...axis, size: 76, values: (_u, vals) => vals.map((v) => fmt(v)), ...(def.unit === 'bytes' || def.unit === 'rate' ? { incrs: BYTE_INCRS } : def.unit === 'count' ? { incrs: COUNT_INCRS } : {}) }],
-    legend: { live: true },
+      { ...axis, size: 76, values: (_u, vals) => vals.map((v) => fmt(v)), ...(def.unit === 'bytes' || def.unit === 'rate' ? { incrs: BYTE_INCRS } : def.unit === 'count' ? { incrs: COUNT_INCRS } : {}) },
+      ...(second ? [{ ...axis, scale: 'load', side: 1, size: 56, grid: { show: false }, values: (_u, vals) => vals.map((v) => fmtLoad(v)) }] : [])],
+    legend: { live: true, show: !def.legend },
     series: [
       { label: 'Lúc', value: (_u, ts) => (ts == null ? '' : new Date(ts * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })) },
       ...names.map((n, i) => ({
-        label: def.labels?.[n] ?? n.slice(def.prefix?.length ?? 0),
+        label: labelOf(def, n), scale: scaleOf(def, n),
         stroke: t.series[colorFor(def, n, i)], width: 2, points: { size: 6 },
-        value: (uu, v, si, idx) => fmt(idx == null ? lastOf(uu.data[si]) : v),
+        value: (uu, v, si, idx) => fmtOf(def, n)(idx == null ? lastOf(uu.data[si]) : v),
       })),
     ],
   }, data, box);
@@ -106,16 +202,15 @@ function drawChart(def) {
 /** Bảng số liệu của một biểu đồ (thay cho việc chỉ đọc bằng màu / di chuột). */
 function tableView(def) {
   const names = seriesFor(def);
-  const fmt = FMT[def.unit];
   const rows = hist.ts.map((ts, i) => [ts, names.map((n) => hist.series[n][i])]).filter(([, vs]) => vs.some((v) => v != null)).reverse().slice(0, 200);
   const d = $('#dlg');
-  d.innerHTML = `<form method="dialog" class="newform" style="min-width:min(720px,94vw)">
+  d.innerHTML = `<form method="dialog" class="newform m-dlg">
     <div class="head"><b></b></div>
-    <div class="scroll" style="max-height:60vh"><table><thead><tr><th>Lúc</th>${names.map(() => '<th class="num"></th>').join('')}</tr></thead>
-      <tbody>${rows.map(([ts, vs]) => `<tr><td class="small">${new Date(ts * 1000).toLocaleString('vi-VN')}</td>${vs.map((v) => `<td class="num">${esc(fmt(v))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    <div class="actions" style="justify-content:flex-end"><button value="cancel">Đóng</button></div></form>`;
+    <div class="scroll m-dlg-scroll"><table><thead><tr><th>Lúc</th>${names.map(() => '<th class="num"></th>').join('')}</tr></thead>
+      <tbody>${rows.map(([ts, vs]) => `<tr><td class="small">${new Date(ts * 1000).toLocaleString('vi-VN')}</td>${vs.map((v, i) => `<td class="num">${esc(fmtOf(def, names[i])(v))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <div class="actions m-end"><button value="cancel">Đóng</button></div></form>`;
   d.querySelector('.head b').textContent = def.title + ' · ' + RANGE_LABEL[range];
-  d.querySelectorAll('thead th.num').forEach((th, i) => { th.textContent = def.labels?.[names[i]] ?? names[i].slice(def.prefix?.length ?? 0); });
+  d.querySelectorAll('thead th.num').forEach((th, i) => { th.textContent = labelOf(def, names[i]); });
   d.showModal();
 }
 
@@ -155,7 +250,7 @@ function renderNow() {
 async function loadAlerts() {
   const r = await get('alerts', '&id=' + sid()).catch((e) => ({ ok: false, error: e.message }));
   alertsData = r;
-  const box = $('#m-alerts');
+  const box = $('#m-rules');
   if (!r.ok) { box.innerHTML = `<h2>Cảnh báo</h2><div class="err">${esc(r.error)}</div>`; return; }
   const c = r.config;
   const n = (k, label, unit, lo, hi) => `<label class="thr"><span>${label}</span><span><input type="number" name="${k}" value="${esc(c[k])}" min="${lo}" max="${hi}"> ${unit}</span></label>`;
@@ -194,34 +289,48 @@ async function loadAlerts() {
 }
 
 /* ---------- tải + vẽ ---------- */
+const ALL_CHARTS = [...MAIN_CHARTS, ...CHARTS];
+let metricsSeq = 0;
 async function loadMetrics() {
+  const srv = ctx.cur(), my = ++metricsSeq;   // trả lời của server cũ / khoảng cũ đến muộn thì bỏ
+  let h;
   try {
-    hist = await get('metrics', `&id=${sid()}&range=${range}`);
-  } catch (e) { hist = { ok: false, error: e.message }; }
+    h = await get('metrics', `&id=${encodeURIComponent(srv)}&range=${range}`);
+  } catch (e) { h = { ok: false, error: e.message }; }
+  if (my !== metricsSeq || srv !== ctx.cur()) return;
+  hist = h;
   if (hist.ok) {
     order.apps = Object.keys(hist.last?.app || {}).sort();
     order.svc = Object.keys(hist.last?.svc || {}).map((u) => u.replace(/\.service$/, ''));
-    CHARTS.forEach(drawChart);
+    ALL_CHARTS.forEach(drawChart);
   } else {
-    CHARTS.forEach((d) => { const b = $('#mc-' + d.id + ' .plot'); if (b) b.innerHTML = `<div class="empty err">${esc(hist.error)}</div>`; });
+    ALL_CHARTS.forEach((d) => { const b = $('#mc-' + d.id + ' .plot'); if (b) b.innerHTML = `<div class="empty err">${esc(hist.error)}</div>`; });
   }
   renderNow();
+}
+
+const chartFig = (d) => `<figure class="chart" id="mc-${d.id}"><figcaption class="chart-head chart-cap"><span>${esc(d.title)}</span>
+  <button type="button" class="sm linkbtn" data-table="${d.id}">Bảng</button></figcaption>${d.legend ? '<ul class="legend" aria-label="Chú thích màu"></ul>' : ''}<div class="plot"></div></figure>`;
+
+const rangeButtons = () => `<div class="segs" id="m-ranges" role="group" aria-label="Khoảng thời gian">
+  ${RANGES.map((r) => `<button type="button" class="seg${r === range ? ' on' : ''}" data-range="${r}" aria-pressed="${r === range}">${RANGE_LABEL[r]}</button>`).join('')}</div>`;
+
+function resizeAll() {
+  Object.entries(plots).forEach(([id, p]) => {
+    const w = $('#mc-' + id + ' .plot').clientWidth;
+    if (w > 0 && Math.abs(w - p.u.width) > 4) p.u.setSize({ width: w, height: 190 });
+  });
 }
 
 export function loadMonitor() {
   const box = $('#m-charts');
   if (!box.dataset.ready) {
     box.dataset.ready = '1';
-    box.innerHTML = `<div class="chart-head"><h2>Lịch sử</h2><div class="segs" id="m-ranges" role="group" aria-label="Khoảng thời gian">
-        ${RANGES.map((r) => `<button type="button" class="seg${r === range ? ' on' : ''}" data-range="${r}" aria-pressed="${r === range}">${RANGE_LABEL[r]}</button>`).join('')}</div></div>
-      <div class="charts">${CHARTS.map((d) => `<figure class="chart" id="mc-${d.id}"><figcaption class="chart-head" style="margin:0 0 4px"><span>${esc(d.title)}</span>
-        <button type="button" class="sm linkbtn" data-table="${d.id}">Bảng</button></figcaption><div class="plot"></div></figure>`).join('')}</div>`;
-    new ResizeObserver(() => {
-      Object.entries(plots).forEach(([id, p]) => {
-        const w = $('#mc-' + id + ' .plot').clientWidth;
-        if (w > 0 && Math.abs(w - p.u.width) > 4) p.u.setSize({ width: w, height: 190 });
-      });
-    }).observe(box);
+    box.innerHTML = `<div class="charts">${MAIN_CHARTS.map(chartFig).join('')}</div>
+      <details class="sec more-charts" id="m-more"><summary><svg class="i sec-chev" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg><span class="sec-t">Biểu đồ khác</span>
+        <span class="muted small">RAM và swap, app, dịch vụ, mạng</span></summary><div class="sec-b"><div class="charts">${CHARTS.map(chartFig).join('')}</div></div></details>`;
+    new ResizeObserver(resizeAll).observe(box);
+    $('#m-more').addEventListener('toggle', resizeAll);   // biểu đồ vẽ lúc đang gập có bề rộng 0, mở ra thì chỉnh lại
   }
   loadMetrics();
   clearInterval(timer);
@@ -234,24 +343,37 @@ export function resetMonitor() {
   const box = $('#m-charts');
   if (box) { box.innerHTML = ''; delete box.dataset.ready; }
   hist = null;
+  metricsSeq++;
 }
 
 export function initMonitor(c) {
   ctx = c;
-  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'monitor') { loadMonitor(); loadAlerts(); } });
+  document.addEventListener('vps:sub', (e) => {
+    if (e.detail.sub !== 'monitor') return;
+    $('#page-primary').innerHTML = rangeButtons();   // nút khoảng thời gian nằm ở đầu trang (#page-primary)
+    loadMonitor();
+    loadAlerts();
+  });
+  const onRange = (b) => {
+    if (b.dataset.range === range) return;
+    range = b.dataset.range;
+    localStorage.setItem('vps.range', range);
+    document.querySelectorAll('#m-ranges .seg').forEach((x) => { const on = x.dataset.range === range; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    loadMetrics();
+  };
+  $('#page-primary').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-range]');
+    if (b) onRange(b);
+  });
   const onClick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.range && b.dataset.range !== range) {
-      range = b.dataset.range;
-      localStorage.setItem('vps.range', range);
-      document.querySelectorAll('#m-ranges .seg').forEach((x) => { const on = x.dataset.range === range; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-      loadMetrics();
-    } else if (b.dataset.table) {
-      if (hist?.ok) tableView(CHARTS.find((d) => d.id === b.dataset.table));
+    if (b.dataset.table) {
+      if (hist?.ok) tableView(ALL_CHARTS.find((d) => d.id === b.dataset.table));
     } else if (b.dataset.m === 'install') {
+      const srv = ctx.cur();   // chụp trước await ask(): đổi server lúc đang hỏi thì vẫn cài đúng server đã bấm
       if (!(await ask({ title: 'Bật thu số liệu trên VPS?', ok: 'Bật', body: 'Cài timer vpsctl-collect (mỗi phút, ~0,1 giây CPU), thêm định dạng log nginx có thời gian xử lý, cập nhật vhost app.', impact: ['nginx reload (không gián đoạn)'] }))) return;
-      const r = await post('job', { id: ctx.cur(), kind: 'monitor-install', params: [] });
+      const r = await post('job', { id: srv, kind: 'monitor-install', params: [] });
       if (!r.ok) { toastResult(r); return; }
       followJob(r.job, r.title);
     } else if (b.dataset.m === 'test') {
@@ -261,5 +383,8 @@ export function initMonitor(c) {
     }
   };
   $('[data-pane=monitor]').addEventListener('click', onClick);
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (hist?.ok) CHARTS.forEach(drawChart); });
+  const redraw = () => { if (hist?.ok) ALL_CHARTS.forEach(drawChart); };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
+  // giao diện ép sáng / tối đổi data-theme: vẽ lại để màu biểu đồ theo kịp
+  if (typeof MutationObserver !== 'undefined') new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }

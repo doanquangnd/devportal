@@ -1,8 +1,8 @@
 /* VPS Portal: khung điều hướng (sidebar theo việc + địa chỉ #srv=…&p=…), trạng thái server (vpsctl status), thêm server. */
-import { $, $$, ago, esc, fmtBytes, fmtDur, get, level, pct, svcLabel, svcLevel, tag, toast } from './core.js';
+import { $, $$, ago, esc, fmtBytes, fmtDur, get, svcLabel, svcLevel, tag, toast } from './core.js';
 import { initManage, onStatus, resetServer, serviceActions, showSub, currentSub } from './manage.js';
 import { fetchApps, initApps } from './apps.js';
-import { initMonitor, resetMonitor } from './monitor.js';
+import { initMonitor, renderKpis, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
 import { initOverview, overviewDesc } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
@@ -94,7 +94,7 @@ const DESCS = {
   jobs: () => 'Việc chạy nền trên mọi server (cài đặt, deploy, backup).',
   apps: (n) => `Website và app chạy trên ${n}: trạng thái, deploy, log và cấu hình.`,
   app: (n, app) => `Chi tiết, deploy và cấu hình của ${app || 'app'} trên ${n}.`,
-  monitor: (n) => `CPU, RAM, ổ đĩa và mạng của ${n} theo thời gian.`,
+  monitor: (n) => `Số liệu của ${n} do vpsctl thu mỗi phút, giữ 7 ngày; cảnh báo gửi thẳng từ VPS.`,
   services: (n) => `Dịch vụ hệ thống và cổng đang mở trên ${n}.`,
   install: (n) => `Cài PHP, cơ sở dữ liệu và runtime lên ${n}.`,
   backup: (n) => `Lịch backup và các bản đã tạo của ${n}.`,
@@ -210,33 +210,10 @@ function renderServer() {
     ['#c-services', '#c-security', '#c-ports'].forEach((q) => { $(q).innerHTML = $(q).querySelector('h2').outerHTML + '<div class="muted">–</div>'; });
     return;
   }
-  renderKpis(d);
+  renderKpis(d, netPrev);
   renderServices(d);
   renderSecurity(d);
   renderPorts(d);
-}
-
-function kpi(label, value, sub, cls = '') {
-  return `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value ${cls}">${value}</div><div class="kpi-sub">${sub}</div></div>`;
-}
-function renderKpis(d) {
-  const m = d.mem, memP = pct(m.used, m.total), swapP = pct(m.swap_used, m.swap_total);
-  const root = d.disks.find((x) => x.mount === '/') || d.disks[0];
-  const diskP = root ? pct(root.used, root.total) : 0;
-  let net = '–', netSub = 'tổng: ↓ ' + fmtBytes(d.net.rx) + ' · ↑ ' + fmtBytes(d.net.tx);
-  if (netPrev && d.time > netPrev.time) {
-    const dt = d.time - netPrev.time;
-    net = `↓ ${fmtBytes((d.net.rx - netPrev.rx) / dt)}/s`;
-    netSub = `↑ ${fmtBytes((d.net.tx - netPrev.tx) / dt)}/s`;
-  }
-  const bar = (p) => `<div class="kpi-bar" aria-hidden="true"><i class="${level(p)}" style="width:${p}%"></i></div>`;
-  $('#kpis').innerHTML = [
-    kpi('CPU', d.cpu.pct + '%', `${d.cpus} nhân · tải ${d.load.join(' / ')}${d.cpu.steal >= 5 ? ' ' + tag('warn', 'steal ' + d.cpu.steal + '%', 'Host của nhà cung cấp đang giành CPU') : ''}` + bar(d.cpu.pct), level(d.cpu.pct)),
-    kpi('RAM', memP + '%', `${fmtBytes(m.used)} / ${fmtBytes(m.total)} · còn ${fmtBytes(m.available)}` + bar(memP), level(memP)),
-    kpi('Swap', m.swap_total ? swapP + '%' : '–', (m.swap_total ? `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}` : tag('warn', 'chưa có swap', 'VPS 2GB nên có swap 2GB')) + bar(swapP), m.swap_total ? level(swapP) : ''),
-    kpi('Ổ đĩa /', root ? diskP + '%' : '–', (root ? `${fmtBytes(root.used)} / ${fmtBytes(root.total)} · trống ${fmtBytes(root.free)}` : '') + bar(diskP), level(diskP)),
-    kpi('Mạng', net, netSub),
-  ].join('');
 }
 
 const ENABLED = { enabled: 'tự chạy', disabled: 'không tự chạy', static: 'theo dịch vụ khác', masked: 'bị chặn', 'enabled-runtime': 'tự chạy (tạm)' };
@@ -297,7 +274,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && cu
 initManage({ cur: () => cur, status: curStatus, reload: () => loadStatus() });
 initApps({ cur: () => cur, href: (sub, app) => href(sub, app), status: curStatus });
 initAppPage({ cur: () => cur, href: (sub, app) => href(sub, app) });
-initMonitor({ cur: () => cur });
+initMonitor({ cur: () => cur, status: curStatus });
 initBackup({ cur: () => cur });
 initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app), servers: () => servers });
 initFleetPages({ cur: () => cur, servers: () => servers });
