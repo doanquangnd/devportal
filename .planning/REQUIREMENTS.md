@@ -13,7 +13,7 @@
 
 ### UI per spec (UI / AGLOG / MON) — source: `docs/VPS Portal — Đặc tả UI UX.md`
 
-- [ ] **UI-01**: Every page uses the spec's visual system (tokens, dark menu, Inter + JetBrains Mono served locally, 40/36px buttons, SVG icons, table style, icon + label status, contrast ≥ 4.5:1); dark mode still works
+- [x] **UI-01**: Every page uses the spec's visual system (tokens, dark menu, Inter + JetBrains Mono served locally, 40/36px buttons, SVG icons, table style, icon + label status, contrast ≥ 4.5:1); dark mode still works
 - [x] **UI-02**: Navigation splits into "Toàn bộ" and "Server đang chọn" with a server switcher, Ctrl K entry and the security-model footer; content max 1180px, page header with title, description and primary action; responsive layout
 - [x] **UI-03**: Tổng quan shows one card per server (CPU/RAM/disk bars with 70%/85% thresholds, app count, agent version, SSH latency; disconnected = dimmed with last-seen), a cross-server "Cần chú ý" list sorted by severity with an action per row, apps on all servers, and recent jobs with progress
 - [x] **UI-04**: Máy chủ & kết nối shows the command-path strip, the server table (status, latency, agent, OS, reason on failure, "cũ" agent tag), connection details with 4 checks, connection actions, and the agent allowlist grouped
@@ -203,7 +203,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | MULTI-03 | Phase 8 | Pending |
 | MULTI-04 | Phase 8 | Pending |
 | UX-01 | Phase 8 | Pending |
-| UI-01 | Phase 01.1 | Pending |
+| UI-01 | Phase 01.1 | Complete |
 | UI-02 | Phase 01.1 | Complete |
 | UI-03 | Phase 01.1 | Complete |
 | UI-04 | Phase 01.1 | Complete |
