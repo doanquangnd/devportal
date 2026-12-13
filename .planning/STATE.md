@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-02-PLAN.md
-last_updated: "2026-12-13T03:01:41.397Z"
+stopped_at: Completed 01.1-03-PLAN.md
+last_updated: "2026-12-13T03:12:12.829Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: 876ea87923decc1cceee5a7c98ad51ab4d53413e
+state_head: 3206d15a69624760f9f55471a9675bdf763a6cf6
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 12
+  completed_plans: 13
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 3 of 11
+Plan: 4 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -68,6 +68,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P08 | 25 min | 2 tasks | 6 files |
 | Phase 01.1 P01 | 6 min | 3 tasks | 13 files |
 | Phase 01.1 P02 | 8min | 3 tasks | 5 files |
+| Phase 01.1 P03 | 30min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -106,6 +107,8 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Icon mới phải thêm đồng thời vào ICON_NAMES (icons.js) và <symbol> trong index.php; CSS trang mới đặt ở assets/css/*.css (index.php tự nạp bằng glob)
 - [Phase 01.1]: refused.jsonl giữ cả refused lẫn error; job-status/calls/collect/_run không ghi nhật ký
 - [Phase 01.1]: Khả năng mới của agent khai báo trong FEATURES, dashboard dò bằng hasFeature() thay vì nâng AGENT_MIN
+- [Phase 01.1]: Ba trang toàn bộ (Tổng quan, Cảnh báo, Job) vẫn hiện nội dung của server đang chọn cho tới plan 05+; nút chính của trang đặt vào #page-primary
+- [Phase 01.1]: Địa chỉ: #p=<trang>[&srv=] cho trang toàn bộ, #srv=<id>&p=<trang> cho trang theo server (router.js); server đang chọn nhớ ở localStorage vps.srv, app xem gần nhất ở vps.lastApp.<srv>
 
 ### Pending Todos
 
@@ -140,6 +143,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T03:01:41.346Z
-Stopped at: Completed 01.1-02-PLAN.md
+Last session: 2026-12-13T03:12:12.776Z
+Stopped at: Completed 01.1-03-PLAN.md
 Resume file: None

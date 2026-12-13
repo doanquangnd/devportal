@@ -90,7 +90,7 @@ Plans:
   3. Máy chủ & kết nối shows the command-path strip, the server table, connection details with the 4 checks, and the agent allowlist by group. The agent call log lists recent calls with OK / TỪ CHỐI and a reason for refusals
   4. Website & app shows the server RAM bar split by component, search + type filters, the app table per spec, and unmanaged sites from inventory with "Nhận quản lý" (existing adopt). The app page has the spec's header, tabs (Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt) and right-hand Git / deploy key / push-to-deploy column, using features that exist today
   5. Giám sát has range buttons, 6 KPI tiles, CPU/load and RAM-by-cgroup charts, the services table, the app 1-hour table and alert rules with on/off switches and "Gửi thử tin nhắn". Ctrl K opens a palette that jumps to any screen, server or app. Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) use the same system
-**Plans**: 2/11 plans executed
+**Plans**: 3/11 plans executed
 
 Plans:
 **Wave 1**
@@ -98,7 +98,7 @@ Plans:
 - [x] 01.1-02-PLAN.md — Agent 0.10.0: nhật ký lệnh (kể cả bị từ chối), danh sách lệnh theo nhóm, `features` để dashboard dò khả năng (AGLOG-01)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 01.1-03-PLAN.md — Khung trang và router: menu hai nhóm Toàn bộ / Server đang chọn, chuyển server, đầu trang chung, link cũ vẫn chạy, menu gập dưới 820px (UI-02)
+- [x] 01.1-03-PLAN.md — Khung trang và router: menu hai nhóm Toàn bộ / Server đang chọn, chuyển server, đầu trang chung, link cũ vẫn chạy, menu gập dưới 820px (UI-02)
 - [ ] 01.1-04-PLAN.md — Agent giám sát: RAM theo thành phần (cgroup), số liệu app 1 giờ với p95, dịch vụ khởi động lại 24h, công tắc quy tắc cảnh báo, ngưỡng đĩa mặc định 85 (MON-01, MON-02)
 
 **Wave 3** *(blocked on Wave 2 completion)*
