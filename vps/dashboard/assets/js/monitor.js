@@ -238,7 +238,7 @@ export function resetMonitor() {
 
 export function initMonitor(c) {
   ctx = c;
-  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'monitor') loadMonitor(); else if (e.detail.sub === 'alerts') loadAlerts(); });
+  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'monitor') { loadMonitor(); loadAlerts(); } });
   const onClick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -261,6 +261,5 @@ export function initMonitor(c) {
     }
   };
   $('[data-pane=monitor]').addEventListener('click', onClick);
-  $('[data-pane=alerts]').addEventListener('click', onClick);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (hist?.ok) CHARTS.forEach(drawChart); });
 }

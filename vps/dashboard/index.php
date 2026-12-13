@@ -510,7 +510,6 @@ if ($act !== '') {
   <div class="contents" data-pane="overview">
     <section class="ov-cards" id="ov-cards" aria-label="Server"></section>
     <section class="card wide attn-card" id="c-attn"><h2>Cần chú ý</h2><div class="muted">đang kiểm tra…</div></section>
-    <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
     <section class="card" id="c-ov-apps"><h2>App</h2><div class="muted">đang tải…</div></section>
     <section class="card" id="c-ov-jobs"><h2>Việc gần đây</h2><div class="muted">đang tải…</div></section>
   </div>
@@ -522,11 +521,13 @@ if ($act !== '') {
     <section class="card wide" id="c-apps"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="monitor" hidden>
+    <section class="card wide" aria-label="Chỉ số chính"><div class="kpis" id="kpis"></div></section>
     <section class="card wide" id="m-now"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="m-charts"></section>
+    <section class="card wide" id="m-alerts"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="alerts" hidden>
-    <section class="card wide" id="m-alerts"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-alerts-all"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="services" hidden>
     <section class="card wide" id="c-services"><h2>Dịch vụ</h2><div class="muted">đang tải…</div></section>

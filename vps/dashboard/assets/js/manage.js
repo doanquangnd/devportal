@@ -542,7 +542,7 @@ export function initManage(c) {
     else if (b.dataset.trashRestore) trashRestore(b.dataset.tid);
     else if (b.dataset.trashPurge) trashPurge(b.dataset.tid);
     else if (b.id === 'jobs-reload') loadJobs();
-    else if (b.dataset.job) {
+    else if (b.dataset.job && !b.dataset.srv) {   // nút có data-srv thuộc trang toàn bộ (Xem log), do overview.js / fleetpages.js xử lý
       const k = b.dataset.job;
       if (k === 'php-install') startJob(k, [$('#i-php-ver').value], `Cài PHP ${$('#i-php-ver').value}-FPM trên VPS?\n(Không ảnh hưởng site đang chạy.)`);
       else if (k === 'php-ext') phpExtDialog(b.dataset.ver);

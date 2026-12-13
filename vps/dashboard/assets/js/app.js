@@ -4,12 +4,12 @@ import { initManage, onStatus, resetServer, serviceActions, showSub, currentSub 
 import { fetchApps, initApps } from './apps.js';
 import { initMonitor, resetMonitor } from './monitor.js';
 import { initBackup, syncBackups } from './backup.js';
-import { initOverview, loadOverview, renderOverview } from './overview.js';
+import { initOverview, overviewDesc } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
 import { agentInfo, AGENT_MIN } from './agent.js';
 import { icon } from './icons.js';
 import { GLOBAL_PAGES, gitDeployHref, href as routeHref, parseHash } from './router.js';
-import { fleetAge, loadFleet, startFleetTimer } from './fleet.js';
+import { fleetAge, fleetState, loadFleet, startFleetTimer } from './fleet.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
@@ -86,13 +86,12 @@ function selectServer(id) {
   }
 }
 
-/** Mô tả một câu cho từng trang; trang theo server nêu tên server đang chọn. Ba trang toàn bộ vẫn hiện nội dung của server đang chọn
- * cho tới khi các plan sau thay bằng bảng nhiều server, nên câu mô tả cũng nói đúng như vậy. */
+/** Mô tả một câu cho từng trang; trang theo server nêu tên server đang chọn, trang toàn bộ nói về mọi server. */
 const DESCS = {
-  overview: (n) => `Tình trạng, việc cần chú ý, app và việc gần đây của ${n}.`,
+  overview: () => (servers.length ? overviewDesc(fleetState(), servers) : 'Chưa có server nào, thêm server để bắt đầu.'),
   servers: () => 'Thêm server và chuẩn bị VPS để dashboard kết nối được.',
-  alerts: (n) => `Cảnh báo đang bật và ngưỡng theo dõi của ${n}.`,
-  jobs: (n) => `Các việc đang chạy và đã chạy trên ${n}.`,
+  alerts: () => 'Cảnh báo đang bật trên mọi server; quy tắc chỉnh ở Giám sát của từng server.',
+  jobs: () => 'Việc chạy nền trên mọi server (cài đặt, deploy, backup).',
   apps: (n) => `Website và app chạy trên ${n}: trạng thái, deploy, log và cấu hình.`,
   app: (n, app) => `Chi tiết, deploy và cấu hình của ${app || 'app'} trên ${n}.`,
   monitor: (n) => `CPU, RAM, ổ đĩa và mạng của ${n} theo thời gian.`,
@@ -177,7 +176,6 @@ async function loadStatus() {
   st = r;
   renderServer();
   onStatus();
-  if (currentSub() === 'overview') loadOverview(); else renderOverview();
   if (r.ok) syncBackups(true);   // kéo bản backup mới về máy (một lần mỗi server mỗi lần mở trang)
   $('#stamp').textContent = r.ok ? `Cập nhật ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : 'Mất kết nối';
   $('#stamp').title = r.ok ? `vpsctl trả lời trong ${r._ms} ms` : '';
