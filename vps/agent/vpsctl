@@ -27,7 +27,7 @@ import tempfile
 import time
 
 VERSION = "0.10.0"
-FEATURES = ["calls", "commands", "ram"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
+FEATURES = ["calls", "commands", "ram", "app-1h"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 CGROUP_ROOT = os.environ.get("VPSCTL_CGROUP_ROOT", "/sys/fs/cgroup")   # gốc cgroup v2; đổi được khi test
 
@@ -291,13 +291,13 @@ def ram_components(mi, groups):
             "approx": list(groups.get("approx") or [])}
 
 
-def ram_from_props(props, units, specs):
+def ram_from_props(props, units, specs, mi=None):
     """Từ kết quả systemctl show (unit → thuộc tính) tới ram_components; dùng chung cho status và bộ thu."""
     want = list(units) + ["app-%s.slice" % (x["name"] if isinstance(x, dict) else x) for x in specs]
     mem, approx = cg_mem({u: props[u] for u in want if u in props})
     groups = ram_groups(mem, specs)
     groups["approx"] = approx
-    return ram_components(meminfo(), groups)
+    return ram_components(mi or meminfo(), groups)
 
 
 def ram_now():
@@ -3124,9 +3124,39 @@ def _num(v):
     return int(v) if v and v.isdigit() and int(v) < (1 << 62) else None
 
 
+HIST_EDGES = [10, 25, 50, 100, 200, 400, 800, 1600, 3200]   # ms; bucket cuối (thứ 10) đếm phần còn lại
+
+
+def hist_bucket(ms):
+    """Chỉ số bucket của một thời gian phản hồi (ms): bucket i đếm ms ≤ HIST_EDGES[i], bucket cuối đếm phần còn lại."""
+    for i, edge in enumerate(HIST_EDGES):
+        if ms <= edge:
+            return i
+    return len(HIST_EDGES)
+
+
+def _hist_idx95(hist):
+    """Chỉ số bucket đầu tiên mà số đếm cộng dồn đạt 95% tổng; None khi chưa có request nào."""
+    total = sum(hist)
+    if total <= 0:
+        return None
+    cum = 0
+    for i, c in enumerate(hist):
+        cum += c
+        if cum * 100 >= 95 * total:
+            return i
+    return len(hist) - 1
+
+
+def hist_p95(hist):
+    """p95 (ms) từ histogram: cận trên của bucket chứa phân vị 95. Bucket tràn trả HIST_EDGES[-1] (người gọi ghi "> 3200")."""
+    i = _hist_idx95(hist)
+    return None if i is None else HIST_EDGES[min(i, len(HIST_EDGES) - 1)]
+
+
 def access_delta(path, pos):
     """Đọc phần log mới từ vị trí đã lưu. Trả (thống kê, vị trí mới)."""
-    st = {"req": 0, "s4": 0, "s5": 0, "rt_sum": 0.0, "rt_n": 0, "rt_max": 0.0}
+    st = {"req": 0, "s4": 0, "s5": 0, "rt_sum": 0.0, "rt_n": 0, "rt_max": 0.0, "hist": [0] * (len(HIST_EDGES) + 1)}
     try:
         s = os.stat(path)
     except OSError:
@@ -3155,6 +3185,7 @@ def access_delta(path, pos):
             st["rt_sum"] += rt
             st["rt_n"] += 1
             st["rt_max"] = max(st["rt_max"], rt)
+            st["hist"][hist_bucket(rt * 1000)] += 1
     return st, [s.st_ino, off + end]
 
 
@@ -3215,7 +3246,7 @@ def collect_sample(prev):
         rel = app_state(a["name"]).get("active")
         if a.get("python") and rel:
             app_units[a["name"]] = app_unit(a["name"], rel)
-    code, out = run(["systemctl", "show", "--no-pager", "-p", "Id,Type,ActiveState,UnitFileState,NRestarts,MemoryCurrent,CPUUsageNSec"]
+    code, out = run(["systemctl", "show", "--no-pager", "-p", "Id,Type,ActiveState,UnitFileState,NRestarts,MemoryCurrent,CPUUsageNSec,ControlGroup"]
                     + units + slices + list(app_units.values()), timeout=20)
     props = {}
     for block in out.strip().split("\n\n"):
@@ -3233,6 +3264,12 @@ def collect_sample(prev):
             return None
         return round(100.0 * (ns - old) / 1e9 / dt / ncpu, 2)
 
+    try:   # RAM theo thành phần (một lần đọc memory.stat mỗi thành phần, không thêm tiến trình); lỗi thì bỏ qua khóa comp
+        r = ram_from_props(props, units, specs, m)
+        s["comp"] = {"sys": r["system"], "mysql": r["mysql"], "nginx": r["nginx"], "php": r["phpfpm"], "other": r["other"],
+                     "cache": r["cache"], "apps": {k: v for k, v in r["apps"].items() if v is not None}}
+    except Exception:
+        pass
     s["svc"] = {}
     for u in units:
         p = props.get(u, {})
@@ -3258,6 +3295,8 @@ def collect_sample(prev):
                     x.update({"req": lg["req"], "s4": lg["s4"], "s5": lg["s5"],
                               "rt": round(lg["rt_sum"] / lg["rt_n"] * 1000) if lg["rt_n"] else None,
                               "rtmax": round(lg["rt_max"] * 1000) if lg["rt_n"] else None})
+                    if sum(lg["hist"]):   # histogram độ trễ trong phút này (để gộp p95 theo giờ)
+                        x["rh"] = lg["hist"]
             x["hc"], x["hms"] = health(a)
         s["app"][n] = x
     return s, raw
@@ -3415,6 +3454,36 @@ def cmd_collect(args):
     return {"t": s["t"]}
 
 
+def restarts_24h(now):
+    """Số lần dịch vụ tự khởi động lại trong 24 giờ qua, theo unit: tổng các bước tăng của NRestarts; giảm = bộ đếm được đặt lại."""
+    start = now - 86400
+    pts = {}   # unit → [(t, NRestarts)]
+    for d in sorted({time.strftime("%Y-%m-%d", time.gmtime(t)) for t in list(range(start, now, 86400)) + [start, now]}):
+        p = MON_DIR + "/" + d + ".jsonl"
+        if not os.path.exists(p):
+            continue
+        with open(p) as f:
+            for line in f:
+                try:
+                    s = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(s, dict) or not isinstance(s.get("t"), int) or s["t"] < start:
+                    continue
+                for u, x in (s.get("svc") or {}).items():
+                    v = x.get("restarts") if isinstance(x, dict) else None
+                    if isinstance(v, int):
+                        pts.setdefault(u, []).append((s["t"], v))
+    res = {}
+    for u, series in pts.items():
+        series.sort(key=lambda r: r[0])
+        total = 0
+        for (_, a), (_, b) in zip(series, series[1:]):
+            total += b - a if b >= a else b   # b < a: dịch vụ khởi động lại về 0 rồi tăng tiếp
+        res[u] = total
+    return res
+
+
 RANGES = {"1h": (3600, 60), "6h": (6 * 3600, 120), "24h": (86400, 300), "7d": (7 * 86400, 1800)}
 
 
@@ -3429,6 +3498,7 @@ def cmd_metrics(args):
     nb = (now - start) // step + 1
     ts = [start + i * step for i in range(nb)]
     acc = {}   # tên → [tổng, số mẫu] theo bucket (hoặc min)
+    apps_1h = {}   # app → tổng hợp 60 phút gần nhất
 
     def put(name, i, v, mode="avg"):
         if v is None:
@@ -3465,6 +3535,12 @@ def cmd_metrics(args):
                 for k, name in (("cpu", "cpu.pct"), ("steal", "cpu.steal"), ("load", "load"), ("mem_used", "mem.used"),
                                 ("mem_cache", "mem.cache"), ("swap", "swap.used"), ("disk", "disk.used"), ("rx", "net.rx"), ("tx", "net.tx")):
                     put(name, i, s.get(k))
+                comp = s.get("comp") or {}
+                for k, name in (("sys", "ram.system"), ("mysql", "ram.mysql"), ("nginx", "ram.nginx"), ("php", "ram.phpfpm"),
+                                ("other", "ram.other"), ("cache", "ram.cache")):
+                    put(name, i, comp.get(k))
+                for n, v in (comp.get("apps") or {}).items():
+                    put("ram.app." + n, i, v)
                 for u, x in (s.get("svc") or {}).items():
                     put("svc.mem." + u[:-8], i, x.get("mem"))
                 for n, x in (s.get("app") or {}).items():
@@ -3472,10 +3548,27 @@ def cmd_metrics(args):
                         put("app.%s.%s" % (k, n), i, x.get(k))
                     if "hc" in x:
                         put("app.up." + n, i, 1 if 0 < x["hc"] < 500 else 0, "min")
+                if s["t"] >= now - 3600:
+                    for n, x in (s.get("app") or {}).items():
+                        a1 = apps_1h.setdefault(n, {"req": None, "s5": None, "hist": [0] * (len(HIST_EDGES) + 1), "t": 0,
+                                                    "hc": None, "hms": None, "state": None})
+                        for k in ("req", "s5"):
+                            if x.get(k) is not None:
+                                a1[k] = (a1[k] or 0) + x[k]
+                        rh = x.get("rh")
+                        if isinstance(rh, list) and len(rh) == len(a1["hist"]):
+                            a1["hist"] = [p + q for p, q in zip(a1["hist"], rh)]
+                        if s["t"] >= a1["t"]:   # mẫu mới nhất quyết định mã health và trạng thái
+                            a1.update({"t": s["t"], "hc": x.get("hc"), "hms": x.get("hms"), "state": x.get("state")})
     series = {}
     for name, a in acc.items():
         series[name] = [None if c is None else round(c[0] / c[1], 2) for c in a]
+    for n, a1 in apps_1h.items():
+        idx = _hist_idx95(a1["hist"])
+        apps_1h[n] = {"req": a1["req"], "s5": a1["s5"], "p95": hist_p95(a1["hist"]), "p95_over": idx == len(HIST_EDGES),
+                      "hc": a1["hc"], "hms": a1["hms"], "state": a1["state"]}
     return {"range": rng, "step": step, "ts": ts, "series": series, "last": last,
+            "apps_1h": apps_1h, "svc_restarts_24h": restarts_24h(now),
             "collector": unit_prop("vpsctl-collect.timer", "ActiveState").get("ActiveState"),
             "collect_ms": (json.loads(read(MON_STATE, "{}") or "{}")).get("dur_ms")}
 
