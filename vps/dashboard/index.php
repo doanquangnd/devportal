@@ -562,7 +562,7 @@ if ($act !== '') {
     </section>
   </div>
   <div class="contents" data-pane="jobs" hidden>
-    <section class="card wide" id="c-jobs"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-jobs-all"><div class="muted">đang tải…</div></section>
   </div>
 </main>
 

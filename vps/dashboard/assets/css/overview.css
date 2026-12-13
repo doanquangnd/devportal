@@ -60,3 +60,8 @@ span.bar{background:var(--line-soft)}
 .ov-job-st{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 .ov-job-st .tag{margin:0}
 .ov-job-st .bar.indet{min-width:120px}
+
+/* trang Cảnh báo và Job: bảng dùng kiểu chung của app.css */
+.fp-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:20px 0 8px}
+.fp-head h3{margin:0;font-size:15px;font-weight:600}
+.fp-problem{margin:0 0 8px}

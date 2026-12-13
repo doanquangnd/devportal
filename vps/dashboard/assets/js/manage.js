@@ -33,7 +33,6 @@ export function showSub(name, app = null, tab = null) {
   $$('#tab-server [data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== sub));
   if (sub === 'install') renderInstall();
   if (sub === 'security') { if (!inv) loadInventory(); if (!left) loadLeftovers(); }
-  if (sub === 'jobs') loadJobs();
   document.dispatchEvent(new CustomEvent('vps:sub', { detail: { sub, app, tab } }));
 }
 export const currentSub = () => sub;
@@ -160,7 +159,6 @@ export function followJob(job, title, open = true, srv = null) {
         trayStatus(key, ok ? tag('ok', 'hoàn tất') : j.state === 'lost' ? tag('bad', 'job bị dừng giữa chừng (không có mã thoát)') : tag('bad', `lỗi (mã ${j.code})`), ok ? 'done' : 'failed');
         if (id === ctx.cur()) {
           ctx.reload();
-          if (sub === 'jobs') loadJobs();
           document.dispatchEvent(new CustomEvent('vps:job-done', { detail: { job, ok } }));
         }
       }
@@ -507,21 +505,8 @@ function renderInventory(err) {
     ${inv.apt_sources ? sec('Kho apt bên thứ ba', inv.apt_sources.length, '', inv.apt_sources.map((x) => `<div class="small"><span class="mono">${esc(x.file)}</span>: ${x.urls.map(esc).join(', ')}</div>`).join('') || none) : ''}`;
 }
 
-/* ---------- trang Job ---------- */
+/* ---------- trạng thái job (trang Job toàn bộ nằm ở fleetpages.js) ---------- */
 export const JOB_STATE = { running: tag('acc', 'đang chạy'), done: tag('ok', 'xong'), failed: tag('bad', 'lỗi'), lost: tag('bad', 'bị dừng giữa chừng') };
-async function loadJobs() {
-  const r = await get('jobs', '&id=' + encodeURIComponent(ctx.cur())).catch((e) => ({ ok: false, error: e.message }));
-  const box = $('#c-jobs');
-  if (!r.ok) { box.innerHTML = `<h2>Job</h2><div class="err">${esc(r.error)}</div>`; return; }
-  adoptRunning(r.jobs);
-  const st = JOB_STATE;
-  box.innerHTML = `<div class="chart-head"><h2>Job gần đây</h2><button type="button" class="sm" id="jobs-reload">Tải lại</button></div>
-    ${r.jobs.length ? `<div class="scroll"><table><tr><th>Lúc</th><th>Việc</th><th>Kết quả</th><th></th></tr>
-      ${r.jobs.map((j) => `<tr><td class="small nowrap">${esc(ago(j.start))}<div class="muted">${new Date(j.start * 1000).toLocaleString('vi-VN')}</div></td><td>${esc(j.title)}</td>
-        <td>${st[j.state] || esc(j.state)}${j.code ? ` <span class="muted small">mã ${j.code}</span>` : ''}</td>
-        <td><button type="button" class="sm" data-openjob="${esc(j.id)}" data-title="${esc(j.title)}">Xem log</button></td></tr>`).join('')}</table></div>`
-      : '<div class="muted">Chưa có job nào.</div>'}`;
-}
 
 /* ---------- sự kiện ---------- */
 export function initManage(c) {
@@ -541,7 +526,6 @@ export function initManage(c) {
     else if (b.dataset.leftDelete) leftDelete(b.dataset.leftType, b.dataset.leftId);
     else if (b.dataset.trashRestore) trashRestore(b.dataset.tid);
     else if (b.dataset.trashPurge) trashPurge(b.dataset.tid);
-    else if (b.id === 'jobs-reload') loadJobs();
     else if (b.dataset.job && !b.dataset.srv) {   // nút có data-srv thuộc trang toàn bộ (Xem log), do overview.js / fleetpages.js xử lý
       const k = b.dataset.job;
       if (k === 'php-install') startJob(k, [$('#i-php-ver').value], `Cài PHP ${$('#i-php-ver').value}-FPM trên VPS?\n(Không ảnh hưởng site đang chạy.)`);
