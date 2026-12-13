@@ -131,7 +131,8 @@ class SpecLoader(unittest.TestCase):
 
     def test_cli_version_reports_caps(self):
         res = _cli(self.tmp, "version")
-        self.assertEqual(res["version"], "0.9.0")
+        self.assertEqual(res["version"], "0.10.0")
+        self.assertIn("calls", res["features"])
         self.assertEqual(res["schema"], 2)
         self.assertEqual(res["types"], ["static", "python"])
         self.assertEqual(res["drivers"], ["static", "python"])
@@ -139,11 +140,11 @@ class SpecLoader(unittest.TestCase):
     def test_status_carries_caps(self):
         # cmd_status đọc /proc và chạy lệnh hệ thống nên không gọi thật: kiểm agent_caps và mã nguồn cmd_status
         caps = self.m.agent_caps()
-        self.assertEqual(set(caps), {"version", "schema", "types", "drivers"})
+        self.assertEqual(set(caps), {"version", "schema", "types", "drivers", "features"})
         with open(AGENT, encoding="utf-8") as fh:
             src = fh.read()
         status_src = src[src.index("def cmd_status"):src.index("# ---------------------------------------------------------------- inventory")]
-        for key in ('"schema"', '"types"', '"drivers"', '"version"'):
+        for key in ('"schema"', '"types"', '"drivers"', '"version"', '"features"'):
             self.assertIn(key, status_src)
 
     # ---- spec_upgrade / load_spec

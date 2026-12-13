@@ -26,8 +26,19 @@ import sys
 import tempfile
 import time
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
+FEATURES = ["calls", "commands"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
+
+# Nhật ký gọi agent (AGLOG-01): mỗi lệnh qua CLI ghi một dòng JSON; refused.jsonl giữ riêng các lần bị từ chối / lỗi.
+CALLS_DIR = STATE_DIR + "/calls"
+CALLS_LOG = CALLS_DIR + "/calls.jsonl"
+REFUSED_LOG = CALLS_DIR + "/refused.jsonl"
+CALLS_MAX_BYTES = 512 << 10
+CALLS_KEEP = 3000
+REFUSED_MAX_BYTES = 128 << 10
+REFUSED_KEEP = 500
+CALLS_SKIP = {"_run", "collect", "calls", "job-status"}   # lệnh nội bộ / thăm dò liên tục: không ghi
 
 # Dịch vụ theo dõi: tên unit hoặc mẫu glob của unit. Có mặt trên máy mới hiện.
 WATCH_UNITS = [
@@ -40,6 +51,10 @@ RE_UNIT = re.compile(r"^[A-Za-z0-9@._-]{1,120}\.service$")
 
 class Fail(Exception):
     pass
+
+
+class Refused(Fail):
+    """Lệnh bị từ chối vì nằm ngoài allowlist hoặc tham số sai dạng (khác với lỗi lúc chạy)."""
 
 
 RUN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"   # PATH run() đưa cho mọi lệnh (test chèn thư mục lệnh giả lên đầu)
@@ -292,6 +307,7 @@ def cmd_status(args):
         "schema": caps["schema"],
         "types": caps["types"],
         "drivers": caps["drivers"],
+        "features": caps["features"],
         "time": int(time.time()),
         "os": os_info(),
         "uptime": int(up),
@@ -5441,7 +5457,8 @@ def cmd_app_scan(args):
 
 def agent_caps():
     """Khả năng agent báo cho dashboard (CORE-07): phiên bản, schema spec, loại app, driver."""
-    return {"version": VERSION, "schema": SPEC_SCHEMA, "types": ["static", "python"], "drivers": ["static", "python"]}
+    return {"version": VERSION, "schema": SPEC_SCHEMA, "types": ["static", "python"], "drivers": ["static", "python"],
+            "features": list(FEATURES)}
 
 
 def cmd_version(args):
@@ -5452,9 +5469,124 @@ def cmd_ping(args):
     return {"pong": int(time.time()), "uid": os.geteuid()}
 
 
+def _clean(text, limit):
+    """Bỏ ký tự điều khiển (U+0000-U+001F, U+007F) rồi cắt còn `limit` ký tự."""
+    return re.sub(r"[\x00-\x1f\x7f]", "", str(text))[:limit]
+
+
+def _trim_log(path, max_bytes, keep):
+    """Giữ `keep` dòng cuối của file nhật ký khi nó vượt `max_bytes`; khóa flock để hai tiến trình không tranh nhau."""
+    lock = os.open(CALLS_DIR + "/.trim.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.stat(path).st_size <= max_bytes:   # đã có tiến trình khác cắt rồi
+            return
+        with open(path, "rb") as fh:
+            lines = fh.read().splitlines(True)[-keep:]
+        tmp = "%s.tmp.%d" % (path, os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            out.write(b"".join(lines))
+        os.replace(tmp, path)
+    finally:
+        os.close(lock)
+
+
+def _append_log(path, line, max_bytes, keep):
+    """Nối một dòng bằng một lần os.write (O_APPEND) rồi cắt bớt nếu file quá cỡ."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)
+        big = os.fstat(fd).st_size > max_bytes
+    finally:
+        os.close(fd)
+    if big:
+        _trim_log(path, max_bytes, keep)
+
+
+def record_call(cmd, args, res, why, ms):
+    """Ghi một lần gọi agent vào nhật ký (AGLOG-01). Không bao giờ raise: lỗi ghi log không được đổi kết quả lệnh.
+
+    Chỉ ghi tối đa 8 đối số, mỗi đối số 80 ký tự, token chuỗi (@dc.*) bị che; không đọc stdin.
+    """
+    try:
+        shown = []
+        for a in list(args)[:8]:
+            a = _clean(a, 80)
+            shown.append("@dc.***" if a.startswith("@dc.") else a)
+        user = os.environ.get("SUDO_USER") or pwd.getpwuid(os.geteuid()).pw_name
+        rec = {"t": int(time.time()), "cmd": _clean(cmd, 80), "args": shown, "res": res,
+               "why": _clean(why, 200) if why else None, "ms": int(ms), "u": user}
+        line = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        os.makedirs(CALLS_DIR, mode=0o700, exist_ok=True)
+        os.chmod(CALLS_DIR, 0o700)
+        _append_log(CALLS_LOG, line, CALLS_MAX_BYTES, CALLS_KEEP)
+        if res in ("refused", "error"):
+            _append_log(REFUSED_LOG, line, REFUSED_MAX_BYTES, REFUSED_KEEP)
+    except Exception:
+        pass
+
+
+def run_cli(argv):
+    """Chạy main(argv) và ghi lại kết quả (ok / refused / error) vào nhật ký; trả đúng kết quả của main."""
+    t0 = time.monotonic()
+    cmd = argv[0] if argv else ""
+    rest = argv[1:]
+
+    def ms():
+        return round((time.monotonic() - t0) * 1000)
+
+    try:
+        res = main(argv)
+    except SystemExit as e:
+        if cmd not in CALLS_SKIP:
+            ok = e.code in (0, None)
+            record_call(cmd, rest, "ok" if ok else "error", None if ok else "thoát mã %s" % (e.code,), ms())
+        raise
+    except BaseException as e:
+        if cmd not in CALLS_SKIP:
+            record_call(cmd, rest, "error", repr(e)[:200], ms())
+        raise
+    if cmd not in CALLS_SKIP:
+        if res.get("ok"):
+            record_call(cmd, rest, "ok", None, ms())
+        elif res.get("refused"):
+            record_call(cmd, rest, "refused", res.get("error"), ms())
+        else:
+            record_call(cmd, rest, "error", res.get("error"), ms())
+    return res
+
+
+def cmd_calls(args):
+    """calls [n 1-200] [all|refused]: các lần gọi agent gần đây, mới nhất trước."""
+    n, flt = 50, "all"
+    if len(args) > 2 or (args and not (args[0].isascii() and args[0].isdigit() and 1 <= int(args[0]) <= 200)):
+        raise Refused("dùng: calls [1-200] [all|refused]")
+    if args:
+        n = int(args[0])
+    if len(args) == 2:
+        flt = args[1]
+    if flt not in ("all", "refused"):
+        raise Refused("dùng: calls [1-200] [all|refused]")
+    out = []
+    try:
+        with open(REFUSED_LOG if flt == "refused" else CALLS_LOG, "r", encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                try:
+                    rec = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+    except OSError:
+        pass
+    return {"calls": out[-n:][::-1], "filter": flt, "n": n}
+
+
 COMMANDS = {
     "ping": (cmd_ping, "kiểm tra kết nối + quyền root"),
     "version": (cmd_version, "phiên bản vpsctl"),
+    "calls": (cmd_calls, "calls [1-200] [all|refused]: nhật ký gọi agent (mới nhất trước)"),
     "status": (cmd_status, "toàn bộ trạng thái server (JSON)"),
     "inventory": (cmd_inventory, "kiểm kê: site nginx, supervisor, unit tự tạo, MySQL, cron, chứng chỉ, user, dấu vết panel khác"),
     "audit": (cmd_audit, "kiểm tra bất thường (chỉ đọc): tiến trình lạ, user, sudo, lịch sử đăng nhập"),
@@ -5504,6 +5636,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    res = main(sys.argv[1:])
+    res = run_cli(sys.argv[1:])
     sys.stdout.write(json.dumps(res, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.exit(0 if res.get("ok") else 1)
