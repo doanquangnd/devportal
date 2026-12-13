@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { PAGES } from '../assets/js/router.js';
 
 const DASH = new URL('../', import.meta.url);
 const read = (rel) => readFileSync(new URL(rel, DASH), 'utf8');
@@ -117,8 +119,8 @@ test('nút cao 40px, nút nhỏ / trong hàng bảng cao 36px', () => {
   assert.ok(find(/td button/, 36), 'td button phải height:36px');
 });
 
+const DENY = ['staging-02', 'build-03', 'shop-demo', 'old-blog', '38 lệnh', 'còn 8 phút', '64%', '1.94 GB'];
 test('UI-10: không còn dữ liệu mẫu của bản mock-up trong mã nguồn dashboard', () => {
-  const DENY = ['staging-02', 'build-03', 'shop-demo', 'old-blog', '38 lệnh', 'còn 8 phút', '64%', '1.94 GB'];
   const files = ['index.php', 'assets/app.css', ...pageCss(), ...readdirSync(new URL('assets/js/', DASH)).filter((f) => f.endsWith('.js')).map((f) => 'assets/js/' + f)];
   for (const rel of files) {
     const t = read(rel);
@@ -154,4 +156,77 @@ test('mọi icon(\'tên\') trong assets/js gọi một biểu tượng có trong
 test('không còn ký tự chữ làm mũi tên / biểu tượng trong JS giao diện', () => {
   for (const rel of jsFiles()) assert.ok(!/[▸▾▴▶]/.test(read(rel)), `${rel} còn mũi tên dạng chữ`);
   assert.ok(!/ℹ/.test(read('assets/js/core.js')), 'core.js còn ℹ');
+});
+
+test('UI-10: danh sách cấm dữ liệu mẫu quét cả các module mới (palette, fleet, fleetpages, servers, sites)', () => {
+  const have = jsFiles();
+  for (const m of ['palette', 'fleet', 'fleetpages', 'servers', 'sites']) {
+    const rel = `assets/js/${m}.js`;
+    assert.ok(have.includes(rel), `${rel} không nằm trong danh sách quét`);
+    for (const w of DENY) assert.ok(!read(rel).includes(w), `${rel} chứa dữ liệu mẫu "${w}"`);
+  }
+});
+
+/* ---------- UI-09: không còn thuộc tính style nội tuyến; mọi trang có mô tả đầu trang ---------- */
+/* Ngoại lệ có tên: apps.js, vùng chuỗi deploy từ dòng `export function deployDialog` tới trước dòng `export async function power`
+ * (Deploy dialog và appLogs, còn 2 thuộc tính style). Vùng này phải giữ nguyên từng byte nên không được sửa để lách lint;
+ * mọi chỗ khác của apps.js (editApp, ciShow, ...) dùng lớp CSS. */
+const APPS = 'assets/js/apps.js';
+const REGION_START = /^export function deployDialog/;
+const REGION_END = /^export async function power/;
+/** [bắt đầu, kết thúc) theo số dòng (0-based) của vùng chuỗi deploy trong apps.js. */
+function chainRegion(lines) {
+  const a = lines.findIndex((l) => REGION_START.test(l));
+  const b = lines.findIndex((l, i) => i > a && REGION_END.test(l));
+  assert.ok(a >= 0 && b > a, 'apps.js phải có `export function deployDialog` ... `export async function power`');
+  return [a, b];
+}
+/** Các dòng chứa style=" của một file (bỏ vùng ngoại lệ nếu là apps.js): [{ rel, line, text }]. */
+function inlineStyles(rel, lines) {
+  const skip = rel === APPS ? chainRegion(lines) : [-1, -1];
+  const hits = [];
+  lines.forEach((text, i) => { if (/style\s*=\s*["']/.test(text) && !(i >= skip[0] && i < skip[1])) hits.push({ rel, line: i + 1, text: text.trim().slice(0, 120) }); });
+  return hits;
+}
+
+test('UI-09: không file JS hay index.php nào có thuộc tính style="" (trừ vùng chuỗi deploy của apps.js)', () => {
+  const bad = [];
+  for (const rel of [...jsFiles(), 'index.php']) bad.push(...inlineStyles(rel, read(rel).split('\n')));
+  assert.deepEqual(bad.map((b) => `${b.rel}:${b.line}: ${b.text}`), [], 'dùng lớp CSS trong app.css hoặc assets/css/ thay cho style=""');
+});
+
+test('UI-09: ngoại lệ của apps.js chỉ gồm đúng vùng deploy; thuộc tính style ở editApp / ciShow bị bắt', () => {
+  const lines = read(APPS).split('\n');
+  const [a, b] = chainRegion(lines);
+  const inside = lines.slice(a, b).filter((l) => /style\s*=\s*["']/.test(l)).length;
+  assert.equal(inside, 2, 'vùng deploy có đúng 2 thuộc tính style như trước (Deploy dialog, nút log của app)');
+  // một style="" thêm vào chỗ khác của apps.js phải bị bắt
+  const dirty = lines.map((l, i) => (l.includes('class="newform dlg-wide"') ? l.replace('class="newform dlg-wide"', 'class="newform" style="min-width:1px"') : l));
+  assert.ok(dirty.some((l, i) => l !== lines[i]), 'không thấy editApp để thử');
+  assert.equal(inlineStyles(APPS, dirty).length, 1);
+  // ... còn một style="" nằm trong vùng thì được bỏ qua
+  const inRegion = lines.map((l, i) => (i === a + 2 ? l + ' <b style="color:red">' : l));
+  assert.equal(inlineStyles(APPS, inRegion).length, 0);
+});
+
+test('UI-09: vùng chuỗi deploy của apps.js (deployDialog .. appLogs) giữ nguyên từng byte', () => {
+  const lines = read(APPS).split('\n');
+  const a = lines.findIndex((l) => REGION_START.test(l));
+  const b = lines.findIndex((l, i) => i > a && /^export function appLogs/.test(l));
+  assert.ok(a >= 0 && b > a, 'thiếu deployDialog hoặc appLogs');
+  const text = lines.slice(a, b + 1).join('\n') + '\n';   // như awk '/deployDialog/,/appLogs/': gồm cả dòng appLogs
+  const sha = createHash('sha256').update(text).digest('hex');
+  assert.ok(sha.startsWith('2972ad344713b297'), 'vùng chuỗi deploy đã bị sửa: ' + sha);
+});
+
+test('UI-09: mỗi trang trong PAGES có mã ghi #page-desc cho nó (bảng DESCS của app.js hoặc module ghi riêng)', () => {
+  const app = read('assets/js/app.js');
+  const m = app.match(/const DESCS = \{([\s\S]*?)\n\};/);
+  assert.ok(m, 'app.js thiếu bảng DESCS');
+  assert.ok(/#page-desc'\)\.textContent\s*=\s*\(DESCS\[/.test(app), 'app.js phải ghi #page-desc từ DESCS');
+  const keys = new Set([...m[1].matchAll(/^\s*([a-z]+):/gm)].map((x) => x[1]));
+  const others = jsFiles().filter((f) => f !== 'assets/js/app.js').map((f) => [f, read(f)]).filter(([, t]) => t.includes('#page-desc'));
+  const missing = PAGES.filter((p) => !keys.has(p) && !others.some(([, t]) => new RegExp(`['"]${p}['"]`).test(t)));
+  assert.deepEqual(missing, [], 'trang chưa có mô tả đầu trang (#page-desc): ' + missing.join(', '));
+  for (const p of PAGES) assert.ok(keys.has(p), `DESCS thiếu trang ${p}`);
 });
