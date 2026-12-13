@@ -90,7 +90,35 @@ Plans:
   3. Máy chủ & kết nối shows the command-path strip, the server table, connection details with the 4 checks, and the agent allowlist by group. The agent call log lists recent calls with OK / TỪ CHỐI and a reason for refusals
   4. Website & app shows the server RAM bar split by component, search + type filters, the app table per spec, and unmanaged sites from inventory with "Nhận quản lý" (existing adopt). The app page has the spec's header, tabs (Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt) and right-hand Git / deploy key / push-to-deploy column, using features that exist today
   5. Giám sát has range buttons, 6 KPI tiles, CPU/load and RAM-by-cgroup charts, the services table, the app 1-hour table and alert rules with on/off switches and "Gửi thử tin nhắn". Ctrl K opens a palette that jumps to any screen, server or app. Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) use the same system
-**Plans**: TBD
+**Plans**: 11 plans
+
+Plans:
+**Wave 1**
+- [ ] 01.1-01-PLAN.md — Hệ thống thiết kế: token theo đặc tả, font Inter + JetBrains Mono chạy cục bộ, sprite icon SVG, tag() icon + nhãn, nút 40/36px, lint chặn màu/cỡ chữ/dữ liệu mẫu (UI-01, UI-09, UI-10)
+- [ ] 01.1-02-PLAN.md — Agent 0.10.0: nhật ký lệnh (kể cả bị từ chối), danh sách lệnh theo nhóm, `features` để dashboard dò khả năng (AGLOG-01)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 01.1-03-PLAN.md — Khung trang và router: menu hai nhóm Toàn bộ / Server đang chọn, chuyển server, đầu trang chung, link cũ vẫn chạy, menu gập dưới 820px (UI-02)
+- [ ] 01.1-04-PLAN.md — Agent giám sát: RAM theo thành phần (cgroup), số liệu app 1 giờ với p95, dịch vụ khởi động lại 24h, công tắc quy tắc cảnh báo, ngưỡng đĩa mặc định 85 (MON-01, MON-02)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 01.1-05-PLAN.md — Tổng quan toàn bộ server: thẻ từng server, "Cần chú ý" liên server, app mọi server, job gần đây; trang Cảnh báo và Job (UI-03, UI-09, UI-10)
+- [ ] 01.1-07-PLAN.md — Website & app (thanh RAM theo app, lọc, site chưa quản lý) và trang app với các tab theo đặc tả; chuỗi deploy giữ nguyên (UI-05, UI-06, MON-01, UI-10)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01.1-06-PLAN.md — Máy chủ & kết nối: dải đường đi lệnh, bảng server, chi tiết kết nối + 4 kiểm tra, allowlist theo nhóm, nhật ký lệnh (UI-04, AGLOG-01, UI-10)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 01.1-08-PLAN.md — Giám sát: ô KPI, biểu đồ CPU/load và RAM theo thành phần, bảng dịch vụ, bảng app 1 giờ, công tắc quy tắc cảnh báo + "Gửi thử tin nhắn" (UI-07, MON-01, MON-02, UI-10)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 01.1-09-PLAN.md — Bảng lệnh Ctrl K và các trang còn lại (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê) cùng hệ thống, bỏ hết style inline (UI-08, UI-02, UI-09, UI-10)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 01.1-10-PLAN.md — Bộ chụp màn hình từ dữ liệu giả (3 độ rộng × 2 giao diện), cổng kiểm tra đầy đủ, cập nhật phạm vi PROJECT.md (UI-01, UI-10)
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 01.1-11-PLAN.md — Chủ máy cùng xem: cập nhật vpsctl 0.10.0 lên srv143 sau cổng xanh, so sánh trước/sau; duyệt giao diện hai chế độ và bảng màu tối D-09 (UI-01, AGLOG-01, MON-01, MON-02)
 **UI hint**: yes
 **Note**: Layout and visuals are mandatory; data in the spec mock-up (staging-02, build-03, shop-demo…) is illustrative. Features in the spec that need new backend behaviour are placed in later phases: app on/off with service auto start/stop (APP-01) and the live deploy stepper with "Hủy và giữ bản cũ" (DEPL-04, DEPL-05) in Phase 2; the 4-step add-server wizard (SRV-01) in Phase 8. Screens show those controls only once their phase lands. "Build frontend on the VPS" in the spec conflicts with Out of Scope and is not built; "Terminal" means copying the SSH command, not a web terminal.
 
