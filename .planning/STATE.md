@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-08-PLAN.md
-last_updated: "2026-12-13T07:12:43.684Z"
+stopped_at: Completed 01.1-09-PLAN.md
+last_updated: "2026-12-13T07:21:26.004Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: 95aeee4b0dcac7054f73b28c2a3098a5dcdf6b2d
+state_head: 6e325a01b59519adc80de86f87f22401be4c7b57
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 18
+  completed_plans: 19
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 9 of 11
+Plan: 10 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -74,6 +74,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01.1 P07 | 35min | 3 tasks | 7 files |
 | Phase 01.1 P06 | 18min | 3 tasks | 7 files |
 | Phase 01.1 P08 | 13 min | 3 tasks | 7 files |
+| Phase 01.1 P09 | 5 min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -127,6 +128,8 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Plan 01.1-08: mức màu sáu ô chỉ số dùng barLevel (70 / 85) cho CPU, RAM, Swap, Đĩa để khớp thẻ server; Tải theo load1 chia số nhân.
 - [Phase 01.1]: Plan 01.1-08: công tắc quy tắc, nút Gửi thử tin nhắn và form cảnh báo dùng server chụp từ data-srv trước await; lưu lỗi thì hoàn công tắc, thành công thì đọc lại trạng thái từ agent mà không vẽ lại thẻ (giữ tiêu điểm bàn phím).
 - [Phase 01.1]: Plan 01.1-08: renderMonitorStatus do app.js gọi sau mỗi lần có trạng thái mới; monitor.js đọc ctx.status() nên bảng Dịch vụ và công tắc theo hasFeature (ram, app-1h, alert-rules) lùi về cách cũ trên agent 0.9.0.
+- [Phase 01.1]: Plan 01.1-09: bảng lệnh Ctrl K chỉ điều hướng (đổi hash, bấm Làm mới, đặt giao diện), không import post; lint UI-09 cấm style nội tuyến, ngoại lệ có tên chỉ là vùng deployDialog..power của apps.js và vùng deployDialog..appLogs giữ hash 2972ad34
+- [Phase 01.1]: Plan 01.1-09: backup.js chụp server lúc bấm (startJob srv mặc định, restoreDialog, backup-push) sửa lỗi restore nhầm server sau await ask; mô tả bốn trang qua DESCS của app.js
 
 ### Pending Todos
 
@@ -161,6 +164,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T07:12:43.619Z
-Stopped at: Completed 01.1-08-PLAN.md
+Last session: 2026-12-13T07:21:25.949Z
+Stopped at: Completed 01.1-09-PLAN.md
 Resume file: None
