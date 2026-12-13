@@ -1,7 +1,7 @@
 /* CORE-07 (phía dashboard): so sánh phiên bản, nhận ra agent cũ, ẩn loại app không được hỗ trợ. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AGENT_MIN, verCmp, agentInfo, visibleTypes } from '../assets/js/agent.js';
+import { AGENT_MIN, verCmp, agentInfo, visibleTypes, hasFeature } from '../assets/js/agent.js';
 import { installFakeDom } from './fake-dom.mjs';
 
 test('AGENT_MIN là 0.9.0', () => {
@@ -67,4 +67,12 @@ test('mẫu Thêm app: đủ static + python thì y hệt mẫu hiện tại, th
     assert.ok('python' in onlyPython && 'proxy' in onlyPython && 'health' in onlyPython);
     assert.ok('name' in onlyPython && 'domain' in onlyPython && 'repo' in onlyPython, 'trường chung luôn còn');
   } finally { dom.dispose(); }
+});
+
+test('hasFeature: chưa biết trạng thái thì cho thử, agent 0.9.0 không có features thì false, có thì tra theo tên', () => {
+  assert.equal(hasFeature(null, 'calls'), true);
+  assert.equal(hasFeature({ version: '0.9.0' }, 'calls'), false);
+  assert.equal(hasFeature({ features: ['calls'] }, 'calls'), true);
+  assert.equal(hasFeature({ features: ['calls'] }, 'ram'), false);
+  assert.equal(AGENT_MIN, '0.9.0', 'AGENT_MIN không đổi: agent 0.9.0 vẫn dùng được');
 });

@@ -187,5 +187,36 @@ class Rotation(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(m.REFUSED_LOG).st_mode), 0o600)
 
 
+class Allowlist(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vpsctl-calls-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = load_vpsctl(self.tmp)
+
+    def test_every_command_is_in_exactly_one_group(self):
+        m = self.m
+        grouped = [n for names in m.COMMAND_GROUPS.values() for n in names]
+        self.assertEqual(len(grouped), len(set(grouped)), "tên lệnh lặp giữa các nhóm")
+        self.assertEqual(set(grouped), set(m.COMMANDS) - {"_run", "collect"})
+
+    def test_commands_listing(self):
+        res = _cli(self.tmp, "commands")
+        m = self.m
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["count"], len(m.COMMANDS) - 2)
+        self.assertEqual(len(res["commands"]), res["count"])
+        for c in res["commands"]:
+            self.assertIn(c["group"], ("read", "service", "app", "job"))
+            self.assertTrue(c["desc"])
+            self.assertNotIn(c["name"], ("_run", "collect"))
+        self.assertEqual([j["name"] for j in res["jobs"]], sorted(m.JOB_KINDS))
+        self.assertEqual(res["jobs_count"], len(m.JOB_KINDS))
+        for j in res["jobs"]:
+            self.assertTrue(j["title"])
+            self.assertNotRegex(j["title"], r"\{\d+\}")
+        titles = {j["name"]: j["title"] for j in res["jobs"]}
+        self.assertEqual(titles["php-install"], "Cài PHP-FPM …")
+
+
 if __name__ == "__main__":
     unittest.main()

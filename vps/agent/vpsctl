@@ -5588,10 +5588,30 @@ def cmd_calls(args):
     return {"calls": out[-n:][::-1], "filter": flt, "n": n}
 
 
+# Nhóm lệnh cho màn hình allowlist của dashboard (AGLOG-01). _run và collect là nội bộ nên không nằm trong nhóm nào.
+COMMAND_GROUPS = {
+    "read": ["ping", "version", "status", "inventory", "audit", "logs", "job-status", "jobs", "backups", "backup-get",
+             "metrics", "alerts", "apps", "app-get", "app-buildenv", "app-logs", "app-pydiff", "app-scan",
+             "leftovers", "trash-list", "calls", "commands"],
+    "service": ["svc", "alert-config", "alert-test"],
+    "app": ["app-save", "app-upload", "deploy-hold", "deploy-release", "app-power", "ci-key", "ci", "backup-put"],
+    "job": ["job-start"],
+}
+
+
+def cmd_commands(args):
+    """commands: allowlist của agent theo nhóm (read / service / app / job), kèm các loại job."""
+    group_of = {name: g for g, names in COMMAND_GROUPS.items() for name in names}
+    cmds = [{"name": k, "group": group_of[k], "desc": v[1]} for k, v in COMMANDS.items() if k not in ("_run", "collect")]
+    jobs = [{"name": k, "title": re.sub(r"\{\d+\}", "…", JOB_KINDS[k][1])} for k in sorted(JOB_KINDS)]
+    return {"commands": cmds, "count": len(cmds), "jobs": jobs, "jobs_count": len(JOB_KINDS)}
+
+
 COMMANDS = {
     "ping": (cmd_ping, "kiểm tra kết nối + quyền root"),
     "version": (cmd_version, "phiên bản vpsctl"),
     "calls": (cmd_calls, "calls [1-200] [all|refused]: nhật ký gọi agent (mới nhất trước)"),
+    "commands": (cmd_commands, "commands: allowlist theo nhóm"),
     "status": (cmd_status, "toàn bộ trạng thái server (JSON)"),
     "inventory": (cmd_inventory, "kiểm kê: site nginx, supervisor, unit tự tạo, MySQL, cron, chứng chỉ, user, dấu vết panel khác"),
     "audit": (cmd_audit, "kiểm tra bất thường (chỉ đọc): tiến trình lạ, user, sudo, lịch sử đăng nhập"),

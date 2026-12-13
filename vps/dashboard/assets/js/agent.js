@@ -42,3 +42,13 @@ export function visibleTypes(st, wanted) {
   const info = agentInfo(st);
   return info.unknown ? [...wanted] : wanted.filter((t) => info.types.includes(t));
 }
+
+/**
+ * Agent có báo khả năng `name` không (vd. 'calls', 'commands')?
+ *  - chưa có payload → true: chưa biết thì cho thử, không ẩn gì
+ *  - payload không có mảng `features` (agent 0.9.0 trở xuống) → false, để giao diện lùi về cách cũ thay vì gọi lệnh agent không có
+ */
+export function hasFeature(st, name) {
+  if (!st) return true;
+  return Array.isArray(st.features) && st.features.includes(name);
+}
