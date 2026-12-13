@@ -18,6 +18,18 @@ NOW = int(time.time())
 T0 = NOW // 60 * 60
 
 
+class FrozenClock:
+    """Thay module `time` của vpsctl: time() đứng yên ở T0 + 30 giây, mọi hàm khác (strftime, gmtime...) dùng của thật.
+    Mẫu trong test nằm ở T0 - k*60, nên nếu cmd_metrics đọc đồng hồ thật thì đồng hồ bị lùi (WSL / NTP chỉnh giờ) hoặc
+    sang phút mới giữa lúc nạp test và lúc chạy sẽ làm rơi mẫu ở mép cửa sổ ("90 != 100"): test phải không phụ thuộc đồng hồ máy."""
+
+    def time(self):
+        return T0 + 30
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def _log_line(code, rt):
     return '1.2.3.4 - - [01/Jan/2026:00:00:00 +0000] "GET / HTTP/1.1" %s 10 "-" "ua" rt=%s\n' % (code, rt)
 
@@ -70,6 +82,7 @@ class MetricsSeries(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="vpsctl-met-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.m = load_vpsctl(self.tmp)
+        self.m.time = FrozenClock()   # cmd_metrics gọi time.time() trên module vpsctl
 
     def _sample(self, k, **extra):
         s = {"t": T0 - k * 60, "load": 0.1, "mem_used": 100, "mem_cache": 10, "mem_total": 1000, "mem_avail": 900,
