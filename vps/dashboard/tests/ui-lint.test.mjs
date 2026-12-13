@@ -76,3 +76,52 @@ test('hai khối giao diện tối khai báo cùng tên → cùng giá trị', (
   assert.deepEqual(DARK_MEDIA, DARK_FORCED);
   assert.ok(Object.keys(DARK_FORCED).length >= 20);
 });
+
+/* ---------- quy tắc CSS: chỉ dùng token, cỡ chữ, không ký tự làm biểu tượng ---------- */
+const allCss = () => ['assets/app.css', ...pageCss()].map((rel) => [rel, read(rel)]);
+/** Bỏ chú thích và các khối :root{…} (khối token, gồm cả khối trong @media tối) để chỉ còn quy tắc thành phần. */
+const rules = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/:root[^{]*\{[^}]*\}/g, '');
+
+test('không còn mã màu hex ngoài các khối token', () => {
+  for (const [rel, css] of allCss()) {
+    const hex = rules(css).match(/#[0-9a-fA-F]{3,8}\b(?![-\w])/g);
+    assert.equal(hex, null, `${rel} có màu cứng ${hex}: dùng var(--token)`);
+  }
+});
+
+test('cỡ chữ ≥ 13px (12px chỉ cho chữ đơn cách có var(--font-mono))', () => {
+  for (const [rel, css] of allCss()) {
+    for (const m of rules(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+      for (const f of m[2].matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)) {
+        const n = Number(f[1]);
+        const mono = /var\(--font-mono\)/.test(m[2]);
+        assert.ok(n >= 13 || (n === 12 && mono), `${rel}: font-size ${n}px trong "${m[1].trim()}"`);
+      }
+    }
+  }
+});
+
+test('không dùng ký tự làm biểu tượng trong content: của CSS', () => {
+  for (const [rel, css] of allCss()) {
+    for (const m of rules(css).matchAll(/content:\s*(["'][^"']*["'])/g)) {
+      assert.ok(!/[✓✔▲●✕✘▸▾▴▶]/.test(m[1]), `${rel}: content ${m[1]}`);
+    }
+  }
+});
+
+test('nút cao 40px, nút nhỏ / trong hàng bảng cao 36px', () => {
+  const css = rules(read('assets/app.css'));
+  const find = (selRe, px) => [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].some((m) => selRe.test(m[1]) && new RegExp(`(?:^|[;\\s])height:${px}px`).test(m[2]));
+  assert.ok(find(/(^|,)\s*button,\s*\.btn\s*(,|$)/, 40), 'button,.btn phải height:40px');
+  assert.ok(find(/button\.sm/, 36), 'button.sm phải height:36px');
+  assert.ok(find(/td button/, 36), 'td button phải height:36px');
+});
+
+test('UI-10: không còn dữ liệu mẫu của bản mock-up trong mã nguồn dashboard', () => {
+  const DENY = ['staging-02', 'build-03', 'shop-demo', 'old-blog', '38 lệnh', 'còn 8 phút', '64%', '1.94 GB'];
+  const files = ['index.php', 'assets/app.css', ...pageCss(), ...readdirSync(new URL('assets/js/', DASH)).filter((f) => f.endsWith('.js')).map((f) => 'assets/js/' + f)];
+  for (const rel of files) {
+    const t = read(rel);
+    for (const w of DENY) assert.ok(!t.includes(w), `${rel} chứa dữ liệu mẫu "${w}"`);
+  }
+});
