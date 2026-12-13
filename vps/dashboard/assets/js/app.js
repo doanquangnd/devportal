@@ -1,5 +1,5 @@
 /* VPS Portal: khung điều hướng (sidebar theo việc + địa chỉ #srv=…&p=…), trạng thái server (vpsctl status), thêm server. */
-import { $, $$, ago, ask, esc, fmtBytes, fmtDur, get, level, pct, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
+import { $, $$, ago, esc, fmtBytes, fmtDur, get, level, pct, svcLabel, svcLevel, tag, toast } from './core.js';
 import { initManage, onStatus, resetServer, serviceActions, showSub, currentSub } from './manage.js';
 import { fetchApps, initApps } from './apps.js';
 import { initMonitor, resetMonitor } from './monitor.js';
@@ -13,7 +13,7 @@ import { fleetAge, fleetState, loadFleet, startFleetTimer } from './fleet.js';
 import { initFleetPages } from './fleetpages.js';
 import { initServers } from './servers.js';
 
-let servers = [], pubkey = null, installer = null;
+let servers = [], pubkey = null, installer = null, persist = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
 let st = null;           // trạng thái gần nhất { ok, ..., live, cached }
 let netPrev = null;      // để tính tốc độ mạng giữa hai lần làm mới
@@ -38,7 +38,7 @@ function route() {
   if (!servers.length) {
     selectServer(null);
     showSub('servers');
-    renderSetup(); renderNav(); setTitle(); setMenu(false);
+    renderNav(); setTitle(); setMenu(false);
     return;
   }
   const known = (id) => servers.some((s) => s.id === id);
@@ -51,7 +51,7 @@ function route() {
   $('#page-primary').innerHTML = '';
   showSub(r.page, r.app, r.tab);
   if (GLOBAL_PAGES.includes(r.page) && fleetAge() > 10000) loadFleet(servers);   // trang toàn bộ: nạp mọi server (nạp gần đây thì dùng lại)
-  if (r.page === 'servers') { renderSetup(); if (r.add) $('#srvForm').name.focus(); }
+  if (r.page === 'servers' && r.add) $('#srvForm').name.focus();
   if (fresh && r.page !== 'overview' && r.page !== 'apps') fetchApps();   // cần danh sách app cho liên kết Git & deploy
   renderNav();
   setTitle();
@@ -70,14 +70,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const wasOpen = $('#sidebar').classList.contains('open');
   $('#srv-switch').open = false;
-  $('#srv-menu').open = false;
   if (wasOpen) { setMenu(false); $('#menubtn').focus(); }
 });
 
 /** Chọn server làm việc (null: chưa có server nào). Đổi server thì xoá sạch trạng thái của server cũ. */
 function selectServer(id) {
   cur = id;
-  $('#srv-menu').hidden = !id;
   $('#srv-group').hidden = !id;
   if (id) {
     st = null; netPrev = null;
@@ -162,7 +160,7 @@ document.addEventListener('vps:sub', setTitle);
 
 async function loadServers() {
   const d = await get('servers');
-  servers = d.servers; pubkey = d.pubkey; installer = d.installer;
+  servers = d.servers; pubkey = d.pubkey; installer = d.installer; persist = d.persist ?? null;
   renderNav();
 }
 
@@ -207,20 +205,6 @@ function renderServer() {
 
   if (st) reach[s.id] = st.ok ? 'ok' : 'bad';
   renderSwitch();
-  $('#srv-menu-pop').innerHTML = `<div class="kv small">
-      <div>Trạng thái</div><div>${!st ? tag('unk', 'đang kết nối') : st.ok ? tag('ok', 'đã kết nối') : tag('bad', 'không kết nối được')}</div>
-      ${d ? `<div>Hệ điều hành</div><div>${esc(d.os.name)}</div><div>Chạy được</div><div>${esc(fmtDur(d.uptime))}</div>` : ''}
-      <div>SSH</div><div class="mono">${esc(s.user)}@${esc(s.host)}:${esc(s.port)}</div>
-      <div>Host key</div><div class="mono">${s.fingerprint ? esc(s.fingerprint) : '<span class="muted">chưa kết nối lần nào</span>'}</div>
-      ${d ? `<div>Hostname</div><div class="mono">${esc(d.os.hostname)}</div>
-      <div>Máy</div><div>${esc(d.os.arch)} · kernel <span class="mono">${esc(d.os.kernel)}</span>${d.os.virt ? ' · ' + esc(d.os.virt) : ''}</div>
-      <div>vpsctl</div><div><span class="mono">${esc(ai.version || 'không rõ')}</span> · loại app: ${esc(ai.types.join(', ') || 'không rõ')}${ai.old ? ' ' + tag('warn', 'cũ') : ''}</div>` : ''}</div>
-    <div class="menu-actions">
-      <button type="button" data-act="test">Kiểm tra kết nối</button>
-      <button type="button" data-act="edit">Sửa thông tin kết nối</button>
-      ${s.fingerprint ? '<button type="button" data-act="forget" title="Dùng khi cài lại VPS (host key đổi)">Quên host key…</button>' : ''}
-      <button type="button" class="danger" data-act="delete">Xóa khỏi dashboard…</button></div>`;
-
   if (!d) {
     $('#kpis').innerHTML = `<div class="muted">${st ? 'Chưa có số liệu.' : 'đang tải…'}</div>`;
     ['#c-services', '#c-security', '#c-ports'].forEach((q) => { $(q).innerHTML = $(q).querySelector('h2').outerHTML + '<div class="muted">–</div>'; });
@@ -296,74 +280,6 @@ function renderPorts(d) {
     <p class="note">"Mở ra ngoài" chưa chắc truy cập được từ internet: còn tùy tường lửa (ufw, firewall của nhà cung cấp).</p>`;
 }
 
-/* ---------- menu ⋯ của server ---------- */
-$('#srv-menu').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-act]');
-  if (!b || !cur) return;
-  const s = servers.find((x) => x.id === cur);
-  const a = b.dataset.act;
-  if (a === 'test') {
-    const r = await post('server-test', { id: cur });
-    toastResult(r);
-    if (r.ok) { await loadServers(); renderServer(); loadStatus(); }
-  } else if (a === 'delete') {
-    if (!(await ask({ title: `Xóa ${s.name} khỏi dashboard?`, danger: true, ok: 'Xóa khỏi dashboard', body: 'Chỉ xóa khỏi danh sách ở máy này. VPS không bị thay đổi: user panel, vpsctl, app đang chạy vẫn còn; thêm lại được bất cứ lúc nào.' }))) return;
-    const r = await post('server-delete', { id: cur });
-    toastResult(r);
-    if (r.ok) { await loadServers(); cur = null; location.hash = servers.length ? routeHref('overview', { srv: servers[0].id }) : '#add'; route(); }
-  } else if (a === 'forget') {
-    if (!(await ask({ title: `Quên host key của ${s.host}?`, danger: true, ok: 'Quên host key', body: 'Lần kết nối tới sẽ tin host key mới mà không hỏi.', impact: ['Chỉ làm khi biết chắc VPS vừa được cài lại', 'Nếu không, host key đổi có thể là dấu hiệu bị giả mạo (MITM)'] }))) return;
-    toastResult(await post('hostkey-forget', { id: cur }));
-    await loadServers(); renderServer();
-  } else if (a === 'edit') {
-    const f = $('#srvForm');
-    f.dataset.edit = s.id;
-    f.name.value = s.name; f.host.value = s.host; f.port.value = s.port; f.user.value = s.user;
-    f.querySelector('button[type=submit]').textContent = 'Lưu thay đổi';
-    location.hash = routeHref('servers', { srv: s.id });
-    route();
-    f.name.focus();
-  }
-});
-
-/* ---------- thêm server ---------- */
-function renderSetup() {
-  const target = 'root@IP-VPS';
-  $('#c-setup').innerHTML = `<h2>Chuẩn bị VPS (một lần)</h2>
-    <ol class="steps">
-      <li>${pubkey ? `Key của dashboard: <code class="mono small">${esc(pubkey.slice(0, 40))}…</code>` : `Dashboard chưa có key SSH. <button type="button" class="sm primary" id="key-create">Tạo key</button> (hoặc để bước 2 tự tạo).`}</li>
-      <li>Trong terminal WSL, chạy (thay <span class="mono">${target}</span> bằng tên Host trong <span class="mono">~/.ssh/config</span> hoặc <span class="mono">root@ip</span>):
-        <div class="copy"><code id="inst-cmd">bash ${esc(installer || 'vps/agent/install-remote.sh')} ${target}</code><button type="button" class="sm" id="inst-copy">Sao chép</button></div>
-        Script dùng quyền SSH sẵn có của bạn để: tạo user <span class="mono">panel</span> (chỉ vào bằng key của dashboard), cho phép
-        <span class="mono">panel</span> chạy <b>đúng một lệnh</b> <span class="mono">sudo /usr/local/bin/vpsctl</span>, cài vpsctl.
-        Không đụng cấu hình hay dịch vụ đang có trên VPS.</li>
-      <li>Điền form bên dưới (host, cổng SSH thật của VPS, user <span class="mono">panel</span>) rồi lưu.</li>
-    </ol>`;
-  const f = $('#srvForm');
-  if (!f.dataset.edit) f.querySelector('button[type=submit]').textContent = 'Lưu & kết nối thử';
-}
-$('#tab-server [data-pane=servers]').addEventListener('click', async (e) => {
-  if (e.target.id === 'key-create') { const r = await post('key-create'); toastResult(r); if (r.ok) { pubkey = r.pubkey; renderSetup(); } }
-  if (e.target.id === 'inst-copy') navigator.clipboard.writeText($('#inst-cmd').textContent).then(() => toast('Đã sao chép'), () => toast('Trình duyệt chặn clipboard', 'bad'));
-});
-$('#srvForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const body = { name: f.name.value, host: f.host.value, port: +f.port.value, user: f.user.value };
-  if (f.dataset.edit) Object.assign(body, { id: f.dataset.edit, update: true });
-  const r = await post('server-save', body);
-  if (!r.ok) { toastResult(r); return; }
-  toast(r.out);
-  delete f.dataset.edit; f.reset();
-  await loadServers();
-  cur = null;
-  location.hash = routeHref('overview', { srv: r.id });
-  route();
-  const t = await post('server-test', { id: r.id });
-  toastResult(t);
-  if (t.ok) { await loadServers(); renderServer(); }
-});
-
 /* ---------- làm mới ---------- */
 $('#reload').addEventListener('click', () => {
   loadStatus();
@@ -385,7 +301,14 @@ initMonitor({ cur: () => cur });
 initBackup({ cur: () => cur });
 initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app), servers: () => servers });
 initFleetPages({ cur: () => cur, servers: () => servers });
-initServers({ cur: () => cur, servers: () => servers, status: curStatus, href: (sub, app) => href(sub, app), installer: () => installer, reloadServers: loadServers });
+initServers({
+  cur: () => cur, servers: () => servers, status: curStatus, href: (sub, app) => href(sub, app),
+  installer: () => installer, pubkey: () => pubkey, persist: () => persist,
+  reloadServers: loadServers,                 // đọc lại danh sách server (host key, key dashboard) từ máy này
+  reload: () => loadStatus(),                 // đo lại trạng thái server đang chọn
+  retitle: setTitle,                          // tiêu đề đổi sang "Sửa server …" khi form đang sửa
+  goto: (hash) => { cur = null; location.hash = hash; route(); },   // chọn lại server từ đầu sau khi thêm / xóa
+});
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }

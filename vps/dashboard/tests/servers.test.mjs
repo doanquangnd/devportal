@@ -181,3 +181,171 @@ test('initServers: mở trang servers thì hỏi status trước, calls / comman
   assert.equal(kinds()[0], 'status');
   assert.deepEqual(kinds().slice(1).sort(), ['calls', 'commands']);
 });
+
+/* ---------- đường đi, bảng server, chi tiết kết nối, hành động (Task 2) ---------- */
+const SRVS = [
+  { id: 'a', name: 'lab <b>a</b>', host: 'a.test', port: 2222, user: 'panel', fingerprint: 'SHA256:abc', last: { version: '0.10.0', types: ['static'], os: 'Ubuntu 24.04' } },
+  { id: 'b', name: 'bad', host: 'b.test', port: 22, user: 'panel', fingerprint: null, last: { version: '0.8.0', os: 'Debian' } },
+  { id: 'c', name: 'old', host: 'c.test', port: 22, user: 'panel', fingerprint: null, last: null },
+];
+const FLEET = {
+  a: { id: 'a', live: true, status: { ok: true, version: '0.10.0', types: ['static'], _ms: 42, os: { name: 'Ubuntu 24.04' }, security: { ssh_password: false } }, conn: true },
+  b: { id: 'b', live: false, status: null, error: 'Connection <refused>', conn: false },
+  c: { id: 'c', live: true, status: { ok: true, version: '0.8.0', types: ['static'], _ms: 7, os: { name: 'Debian' }, security: { ssh_password: true } }, conn: true },
+};
+
+test('pathStrip: năm bước từ Dashboard tới vpsctl, user lấy từ server, không có số liệu mẫu', () => {
+  const h = S.pathStrip('deploy');
+  for (const t of ['Dashboard', 'SSH key ed25519', 'BatchMode', 'user deploy', 'restrict', 'sudo -n', 'vpsctl', 'allowlist · JSON']) assert.ok(h.includes(t), t);
+  assert.equal([...h.matchAll(/class="path-step"/g)].length, 5);
+  assert.equal([...h.matchAll(/class="path-arrow"/g)].length, 4);
+  assert.ok(S.pathStrip('<x>').includes('user &lt;x&gt;'));
+});
+
+test('serverRows: dòng đang chọn có lớp sel, server lỗi hiện lý do đã escape và nút Thử lại, agent cũ có nhãn cũ', () => {
+  const h = S.serverRows(SRVS, FLEET, 'a');
+  assert.equal([...h.matchAll(/<tr class="sel">/g)].length, 1);
+  assert.match(h, /<tr class="sel"><td><a class="row-title"[^>]*>lab &lt;b&gt;a&lt;\/b&gt;/);
+  assert.ok(!h.includes('<b>a</b>'));
+  assert.ok(h.includes('42 ms') && h.includes('7 ms'));
+  assert.ok(h.includes('Connection &lt;refused&gt;') && !h.includes('<refused>'));
+  assert.match(h, /data-act="retry" data-srv="b">Thử lại</);
+  assert.equal([...h.matchAll(/data-act="retry"/g)].length, 1);
+  // agent 0.8.0 (< AGENT_MIN) của server c có tag cũ; server a (0.10.0) không có
+  const rowC = h.split('<tr').find((r) => r.includes('>old<'));
+  const rowA = h.split('<tr').find((r) => r.includes('0.10.0'));
+  assert.ok(rowC.includes('<span>cũ</span>'));
+  assert.ok(!rowA.includes('<span>cũ</span>'));
+  for (const col of ['Tên', 'Địa chỉ', 'Trạng thái', 'Độ trễ', 'Agent', 'OS', 'Thao tác']) assert.ok(h.includes(`>${col}</th>`) || h.includes(`">${col}</th>`), col);
+  assert.ok(h.includes('a.test:2222'));
+});
+
+test('serverRows: chưa có bản ghi fleet thì chưa đo, rỗng thì có câu hướng dẫn; không có style inline', () => {
+  const h = S.serverRows(SRVS, {}, null);
+  assert.ok(h.includes('chưa đo'));
+  assert.equal([...h.matchAll(/class="sel"/g)].length, 0);
+  assert.match(S.serverRows([], {}, null), /Chưa có server nào/);
+});
+
+test('checks: bốn mục đạt / không đạt / chưa rõ theo dữ liệu thật', () => {
+  const ok = S.checks(SRVS[0], FLEET.a);
+  assert.deepEqual(ok.map((c) => c.label), ['Đăng nhập bằng key (BatchMode)', 'sudo -n vpsctl ping', 'Bản agent khớp', 'SSH chỉ nhận key']);
+  assert.deepEqual(ok.map((c) => c.text), ['đạt', 'đạt', 'đạt', 'đạt']);
+  // server c: agent cũ, SSH còn nhận mật khẩu
+  assert.deepEqual(S.checks(SRVS[2], FLEET.c).map((c) => c.text), ['đạt', 'đạt', 'không đạt', 'không đạt']);
+  // lỗi tầng SSH: đăng nhập không đạt, sudo chưa rõ; không có dữ liệu → chưa rõ hết
+  assert.deepEqual(S.checks(SRVS[1], FLEET.b).slice(0, 2).map((c) => c.text), ['không đạt', 'chưa rõ']);
+  assert.deepEqual(S.checks({ id: 'z', last: null }, undefined).map((c) => c.text), ['chưa rõ', 'chưa rõ', 'chưa rõ', 'chưa rõ']);
+  // lệnh từ xa lỗi (sudo): đăng nhập đạt, sudo không đạt
+  assert.deepEqual(S.checks(SRVS[0], { live: false, conn: true, error: 'sudo: a password is required' }).slice(0, 2).map((c) => c.text), ['đạt', 'không đạt']);
+  // kết quả kiểm tra tay mới hơn bản ghi fleet
+  assert.deepEqual(S.checks(SRVS[1], FLEET.b, { ok: true }).slice(0, 2).map((c) => c.text), ['đạt', 'đạt']);
+  assert.deepEqual(S.checks(SRVS[0], FLEET.a, { ok: false, conn: false }).slice(0, 2).map((c) => c.text), ['không đạt', 'chưa rõ']);
+});
+
+test('sshCmd và updateCmd: đúng lệnh sao chép', () => {
+  assert.equal(S.sshCmd({ user: 'panel', host: 'h', port: 2222 }), 'ssh -p 2222 panel@h');
+  assert.equal(S.updateCmd('/x/install-remote.sh', { host: 'h' }), 'bash /x/install-remote.sh root@h');
+});
+
+const PUB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyThatIsLong vps-portal@lab';
+
+test('connDetails: host key, key dashboard rút gọn, restrict, sudoers, ControlMaster theo persist thật, không đếm ngược', () => {
+  const h = S.connDetails(SRVS[0], FLEET.a, PUB, 600);
+  assert.ok(h.includes('SHA256:abc'));
+  assert.ok(h.includes('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…'));
+  assert.ok(!h.includes('ExampleKeyBody'));
+  assert.ok(h.includes('restrict ssh-ed25519'));
+  assert.ok(h.includes('panel ALL=(root) NOPASSWD: /usr/local/bin/vpsctl'));
+  assert.ok(h.includes('tự đóng sau 10 phút không dùng'));
+  assert.ok(!/còn \d|đếm ngược|countdown/i.test(h));
+  assert.ok(S.connDetails(SRVS[0], FLEET.a, PUB, 90).includes('tự đóng sau 2 phút'));
+  assert.ok(S.connDetails(SRVS[0], FLEET.a, PUB, null).includes('dùng lại kết nối SSH giữa các lệnh'));
+  assert.ok(S.connDetails(SRVS[1], FLEET.b, null, 600).includes('chưa kết nối lần nào'));
+  assert.ok(S.connDetails(SRVS[1], FLEET.b, null, 600).includes('chưa có key'));
+});
+
+test('connDetails: nút hành động mang data-srv, Quên host key chỉ khi có host key, không có Thay khóa, Gỡ khỏi dashboard nằm bên phải', () => {
+  const h = S.connDetails(SRVS[0], FLEET.a, PUB, 600);
+  for (const a of ['test', 'edit', 'forget', 'delete', 'copy-ssh', 'copy-update']) assert.ok(h.includes(`data-act="${a}" data-srv="a"`), a);
+  assert.ok(!S.connDetails(SRVS[1], FLEET.b, PUB, 600).includes('data-act="forget"'));
+  assert.ok(!/Thay khóa/.test(h));
+  assert.match(h, /class="sm danger conn-del" data-act="delete" data-srv="a">Gỡ khỏi dashboard</);
+  // tên server có HTML bị escape ở tiêu đề
+  assert.ok(h.includes('lab &lt;b&gt;a&lt;/b&gt;') && !h.includes('<b>a</b>'));
+});
+
+test('setupHtml: key chưa có thì có nút Tạo key, lệnh cài dùng đường dẫn installer đã escape', () => {
+  assert.ok(S.setupHtml(null, '/x/<i>.sh').includes('id="key-create"'));
+  assert.ok(S.setupHtml(null, '/x/<i>.sh').includes('/x/&lt;i&gt;.sh'));
+  assert.ok(!S.setupHtml(PUB, null).includes('id="key-create"'));
+  assert.ok(S.setupHtml(PUB, null).includes('vps/agent/install-remote.sh root@IP-VPS'));
+});
+
+/** io giả cho onServerAction: ghi lại các lần gọi; ask trả `yes`. */
+function actIo(yes = true) {
+  const calls = [];
+  return { calls, io: {
+    post: async (act, body) => { calls.push(['post', act, body]); return { ok: true, out: 'ok', ...(act === 'server-test' ? { fingerprint: 'x' } : {}) }; },
+    ask: async (o) => { calls.push(['ask', o.title, o.danger]); return yes; },
+    toast: () => {}, toastResult: () => {},
+    copy: (text, msg) => { calls.push(['copy', text, msg]); },
+  } };
+}
+function initWith(over = {}) {
+  const gone = [];
+  S.initServers({ cur: () => 'a', servers: () => SRVS, installer: () => '/x/install-remote.sh', pubkey: () => PUB, persist: () => 600,
+    reloadServers: async () => {}, reload: () => {}, retitle: () => {}, goto: (h) => gone.push(h), ...over });
+  return gone;
+}
+
+test('onServerAction: Thử lại / Kiểm tra lại gửi server-test tới server của nút dù đang chọn server khác', async () => {
+  const gone = initWith();
+  reset();
+  dom.onFetch(async () => ({ ok: true }));
+  const { calls, io } = actIo();
+  await S.onServerAction({ act: 'retry', srv: 'b' }, io);
+  assert.deepEqual(calls, [['post', 'server-test', { id: 'b' }]]);
+  assert.deepEqual(gone, []);
+});
+
+test('onServerAction: copy-ssh và copy-update sao chép lệnh của server trên nút, không phải server đang chọn', async () => {
+  initWith();
+  const { calls, io } = actIo();
+  await S.onServerAction({ act: 'copy-ssh', srv: 'a' }, io);
+  await S.onServerAction({ act: 'copy-update', srv: 'b' }, io);
+  await S.onServerAction({ act: 'copy-pub', srv: 'a' }, io);
+  assert.deepEqual(calls.map((c) => c[1]), ['ssh -p 2222 panel@a.test', 'bash /x/install-remote.sh root@b.test', PUB]);
+});
+
+test('onServerAction: Gỡ khỏi dashboard và Quên host key hỏi trước (danger), từ chối thì không POST, đồng ý thì POST đúng id', async () => {
+  const gone = initWith();
+  const no = actIo(false);
+  await S.onServerAction({ act: 'delete', srv: 'b' }, no.io);
+  await S.onServerAction({ act: 'forget', srv: 'a' }, no.io);
+  assert.deepEqual(no.calls.map((c) => c[0]), ['ask', 'ask']);
+  assert.ok(no.calls.every((c) => c[2] === true));
+  assert.deepEqual(gone, []);
+  const yes = actIo(true);
+  await S.onServerAction({ act: 'delete', srv: 'b' }, yes.io);
+  assert.deepEqual(yes.calls.filter((c) => c[0] === 'post'), [['post', 'server-delete', { id: 'b' }]]);
+  assert.deepEqual(gone, ['#p=overview&srv=a']);   // còn server → về Tổng quan của server đầu tiên
+  await S.onServerAction({ act: 'forget', srv: 'a' }, yes.io);
+  assert.deepEqual(yes.calls.filter((c) => c[0] === 'post').pop(), ['post', 'hostkey-forget', { id: 'a' }]);
+});
+
+test('onServerAction: nút của server đã biến mất hoặc không có data-srv thì không làm gì', async () => {
+  initWith();
+  const { calls, io } = actIo();
+  await S.onServerAction({ act: 'delete', srv: 'zzz' }, io);
+  await S.onServerAction({ act: 'delete' }, io);
+  assert.deepEqual(calls, []);
+});
+
+test('servers.js: không có thuộc tính style inline, không có Thay khóa, không có terminal web', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../assets/js/servers.js', import.meta.url), 'utf8');
+  assert.ok(!/style="/.test(src));
+  assert.ok(!/Thay khóa/.test(src));
+  assert.ok(!/xterm|websocket/i.test(src));
+});

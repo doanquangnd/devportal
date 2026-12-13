@@ -70,7 +70,7 @@ if ($part !== '') {
                 ];
             }
             $pub = is_file(sshKey() . '.pub') ? trim((string) file_get_contents(sshKey() . '.pub')) : null;
-            out(['ok' => true, 'servers' => $list, 'pubkey' => $pub, 'installer' => realpath(__DIR__ . '/../agent/install-remote.sh') ?: null]);
+            out(['ok' => true, 'servers' => $list, 'pubkey' => $pub, 'installer' => realpath(__DIR__ . '/../agent/install-remote.sh') ?: null, 'persist' => SSH_PERSIST]);
 
         case 'status':
             $s = needServer((string) ($_GET['id'] ?? ''));
@@ -237,7 +237,7 @@ if ($act !== '') {
             $s = needServer((string) ($in['id'] ?? ''));
             $r = vpsctl($s, ['ping'], 20);
             if (!$r['ok']) {
-                out(['ok' => false, 'out' => $r['error'] ?? 'lỗi']);
+                out(['ok' => false, 'out' => $r['error'] ?? 'lỗi', 'conn' => $r['conn'] ?? false]);
             }
             out(['ok' => true, 'out' => 'Kết nối OK (' . $r['_ms'] . ' ms), vpsctl chạy bằng ' . (($r['uid'] ?? -1) === 0 ? 'root' : 'uid ' . $r['uid']),
                  'fingerprint' => hostKeyFingerprint($s)]);
@@ -443,6 +443,7 @@ if ($act !== '') {
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8"/><path d="M20 3v5h-5"/></symbol>
   <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
   <symbol id="i-servers" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></symbol>
@@ -508,10 +509,6 @@ if ($act !== '') {
       <span id="stamp" class="muted small" aria-live="polite"></span>
       <label class="check small"><input type="checkbox" id="auto" checked> <span>Tự làm mới</span></label>
       <button type="button" class="sm" id="reload">Làm mới</button>
-      <details class="menu" id="srv-menu" hidden>
-        <summary class="btn sm icon" aria-label="Thao tác với server"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
-        <div class="menu-pop" id="srv-menu-pop"></div>
-      </details>
       <span id="page-primary"></span>
     </div>
   </div>
@@ -561,6 +558,9 @@ if ($act !== '') {
     <section class="card wide" id="c-inv"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="servers" hidden>
+    <section class="card wide" id="c-path"></section>
+    <section class="card wide" id="c-servers"></section>
+    <section class="card wide" id="c-conn"></section>
     <section class="card wide" id="c-allow"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-calls"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-setup"></section>
@@ -571,7 +571,7 @@ if ($act !== '') {
         <label class="fld"><span>Host (IP hoặc tên miền)</span><input type="text" name="host" placeholder="103.x.x.x" required></label>
         <label class="fld"><span>Cổng SSH</span><input type="number" name="port" value="22" min="1" max="65535" required></label>
         <label class="fld"><span>User SSH</span><input type="text" name="user" value="<?= PANEL_USER ?>" required pattern="[a-z_][a-z0-9_\-]{0,31}"></label>
-        <div class="actions" style="justify-content:flex-end"><button class="primary" type="submit">Lưu &amp; kết nối thử</button></div>
+        <div class="actions form-end"><button class="primary" type="submit">Lưu &amp; kết nối thử</button></div>
       </form>
     </section>
   </div>
