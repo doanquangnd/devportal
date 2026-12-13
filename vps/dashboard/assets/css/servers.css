@@ -1,0 +1,21 @@
+/* VPS Portal: trang Máy chủ & kết nối — bảng allowlist, nhật ký gọi agent (khung tối). Chỉ dùng token của app.css. */
+
+/* allowlist: bốn cột, tự xuống dòng khi hẹp */
+.allow-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px 24px}
+.allow-col h3{margin:0 0 8px;font-size:15px;font-weight:600}
+.allow-col ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.allow-col li{font-size:13px;overflow-wrap:anywhere}
+
+/* nhật ký gọi agent: khung tối, cuộn riêng */
+.calllog{background:var(--log-bg);color:var(--log-ink);border-radius:var(--radius);padding:12px 16px;max-height:360px;overflow:auto;font-family:var(--font-mono);font-size:12px;line-height:1.7}
+.calllog:focus-visible{outline:2px solid var(--action);outline-offset:2px}
+.call-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.call-t{flex:none;opacity:.7}
+.call-cmd{min-width:0;overflow-wrap:anywhere;color:var(--log-ink)}
+.call-why{flex-basis:100%;padding-left:84px;opacity:.8;overflow-wrap:anywhere}
+.call-empty{opacity:.8}
+.ctag{flex:none;display:inline-block;min-width:70px;text-align:center;padding:0 8px;border-radius:999px;font-family:var(--font-mono);font-size:12px;font-weight:600;line-height:1.6}
+.ctag.ok{color:var(--ok);background:var(--ok-bg)}
+.ctag.bad{color:var(--bad);background:var(--bad-bg)}
+.ctag.warn{color:var(--warn);background:var(--warn-bg)}
+[data-calls-filter][aria-pressed=true]{background:var(--info-bg);border-color:var(--action);color:var(--action)}

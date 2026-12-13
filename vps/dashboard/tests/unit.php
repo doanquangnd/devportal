@@ -165,6 +165,18 @@ check('alert-config lưu, token bị che khi đọc', $r['ok'] && $a['ok'] && $a
 check('file cấu hình cảnh báo quyền 600', (fileperms("$tmp/vstate/alert.json") & 0777) === 0600);
 check('alert-config chặn ngưỡng ngoài khoảng', !vpsctl($s, ['alert-config'], 20, '{"disk_pct":5}')['ok']);
 
+echo "▶ Nhật ký gọi agent (calls, commands)\n";
+$r = vpsctl($s, ['nope']);
+check('lệnh ngoài allowlist bị từ chối', !$r['ok'] && !empty($r['refused']), json_encode($r));
+$r = vpsctl($s, ['calls', '5', 'refused']);
+$c0 = $r['calls'][0] ?? [];
+check('calls refused: lần bị từ chối nằm đầu, kèm lý do', $r['ok'] && ($c0['cmd'] ?? '') === 'nope' && ($c0['res'] ?? '') === 'refused' && ($c0['why'] ?? '') === 'lệnh không hợp lệ', json_encode($r));
+check('calls chặn bộ lọc và số lần lạ', !vpsctl($s, ['calls', '5', 'x'])['ok'] && !vpsctl($s, ['calls', '999'])['ok']);
+$r = vpsctl($s, ['commands']);
+$byName = array_column($r['commands'] ?? [], 'group', 'name');
+check('commands: số đếm thật, status thuộc nhóm read, có loại job', $r['ok'] && $r['count'] > 0 && $r['count'] === count($r['commands']) && ($byName['status'] ?? '') === 'read'
+    && ($r['jobs_count'] ?? 0) > 0, json_encode($r));
+
 echo "▶ Backup / restore\n";
 putenv("VPSCTL_BACKUP_ROOT=$tmp/bak");
 $env = "VPSCTL_STATE=$tmp/vstate VPSCTL_APPS_ROOT=$tmp/srv VPSCTL_BACKUP_ROOT=$tmp/bak";

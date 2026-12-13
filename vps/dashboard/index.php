@@ -170,6 +170,18 @@ if ($part !== '') {
             $last = @file_get_contents(dataDir('backups') . "/{$s['id']}/.last-sync");
             out($r + ['local' => localBackups($s['id']), 'local_dir' => dataDir('backups') . '/' . $s['id'], 'last_sync' => $last ? (int) $last : null]);
 
+        case 'calls':
+            // nhật ký gọi agent (AGLOG-01): n kẹp 1-200, bộ lọc chỉ all|refused, agent kiểm lại lần nữa
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            $n = max(1, min(200, (int) ($_GET['n'] ?? 50)));
+            $filter = (string) ($_GET['filter'] ?? 'all');
+            in_array($filter, ['all', 'refused'], true) || fail('bộ lọc không hợp lệ');
+            out(vpsctl($s, ['calls', (string) $n, $filter], 20));
+
+        case 'commands':
+            $s = needServer((string) ($_GET['id'] ?? ''));
+            out(vpsctl($s, ['commands'], 20));
+
         case 'ljob':
             $j = (string) ($_GET['job'] ?? '');
             if (!preg_match(RE_LJOB, $j)) {
@@ -549,6 +561,8 @@ if ($act !== '') {
     <section class="card wide" id="c-inv"><div class="muted">đang tải…</div></section>
   </div>
   <div class="contents" data-pane="servers" hidden>
+    <section class="card wide" id="c-allow"><div class="muted">đang tải…</div></section>
+    <section class="card wide" id="c-calls"><div class="muted">đang tải…</div></section>
     <section class="card wide" id="c-setup"></section>
     <section class="card">
       <h2>Thêm server vào dashboard</h2>

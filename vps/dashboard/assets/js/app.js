@@ -11,6 +11,7 @@ import { icon } from './icons.js';
 import { GLOBAL_PAGES, gitDeployHref, href as routeHref, parseHash } from './router.js';
 import { fleetAge, fleetState, loadFleet, startFleetTimer } from './fleet.js';
 import { initFleetPages } from './fleetpages.js';
+import { initServers } from './servers.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
@@ -384,6 +385,7 @@ initMonitor({ cur: () => cur });
 initBackup({ cur: () => cur });
 initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app), servers: () => servers });
 initFleetPages({ cur: () => cur, servers: () => servers });
+initServers({ cur: () => cur, servers: () => servers, status: curStatus, href: (sub, app) => href(sub, app), installer: () => installer, reloadServers: loadServers });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }
