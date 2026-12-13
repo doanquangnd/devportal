@@ -453,7 +453,8 @@ if ($act !== '') {
 </svg>
 <a class="skip" href="#main">Bỏ qua menu</a>
 <aside class="sidebar" id="sidebar" aria-label="Điều hướng">
-  <div class="brand"><span class="logo" aria-hidden="true">VP</span><span>VPS Portal</span></div>
+  <div class="brand"><span class="logo" aria-hidden="true">VP</span>
+    <span class="brand-t"><span class="brand-name">VPS Portal</span><span class="brand-host mono"><?= htmlspecialchars(PORTAL_HOST) ?></span></span></div>
   <div class="navgroup">Toàn bộ</div>
   <nav id="nav-global" aria-label="Toàn bộ">
     <a data-page="overview" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-grid"></use></svg><span class="nav-label">Tổng quan</span></a>
@@ -463,7 +464,10 @@ if ($act !== '') {
   </nav>
   <div id="srv-group">
   <div class="navgroup">Server đang chọn</div>
-  <div class="srv-pick"><label for="srv-pick">Server</label><select id="srv-pick"></select></div>
+  <details class="menu srv-switch" id="srv-switch">
+    <summary id="srv-switch-btn"></summary>
+    <div class="menu-pop" id="srv-switch-pop"></div>
+  </details>
   <nav id="nav-server" aria-label="Server đang chọn">
     <a data-page="apps" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-globe"></use></svg><span class="nav-label">Website &amp; app</span></a>
     <a data-page="git" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-git-branch"></use></svg><span class="nav-label">Git &amp; deploy</span></a>
@@ -474,7 +478,7 @@ if ($act !== '') {
     <a data-page="security" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-shield-check"></use></svg><span class="nav-label">Bảo mật &amp; kiểm kê</span></a>
   </nav>
   </div>
-  <div class="side-foot muted small">Dashboard chạy ở máy này, SSH vào VPS bằng user <span class="mono"><?= PANEL_USER ?></span>.</div>
+  <div class="side-foot muted small">SSH bằng user <span class="mono"><?= htmlspecialchars(PANEL_USER) ?></span>, chỉ được chạy <span class="mono">sudo -n vpsctl</span>.</div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <div class="content" id="main" tabindex="-1">
@@ -483,9 +487,9 @@ if ($act !== '') {
     <button type="button" class="menubtn icon" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     <div class="titles">
       <h1 id="page-title">VPS Portal</h1>
-      <div class="srv-line" id="srv-line" hidden></div>
+      <p class="page-desc" id="page-desc"></p>
     </div>
-    <div class="bar-actions">
+    <div id="page-actions">
       <span id="stamp" class="muted small" aria-live="polite"></span>
       <label class="check small"><input type="checkbox" id="auto" checked> <span>Tự làm mới</span></label>
       <button type="button" class="sm" id="reload">Làm mới</button>
@@ -493,11 +497,12 @@ if ($act !== '') {
         <summary class="btn sm icon" aria-label="Thao tác với server"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
         <div class="menu-pop" id="srv-menu-pop"></div>
       </details>
+      <span id="page-primary"></span>
     </div>
   </div>
 </header>
 
-<main id="tab-server" class="tab" hidden>
+<main id="tab-server">
   <div class="banner" id="srv-banner" hidden></div>
   <div class="contents" data-pane="overview">
     <section class="card wide attn-card" id="c-attn"><h2>Cần chú ý</h2><div class="muted">đang kiểm tra…</div></section>

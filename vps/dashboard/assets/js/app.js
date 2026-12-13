@@ -7,6 +7,7 @@ import { initBackup, syncBackups } from './backup.js';
 import { initOverview, loadOverview, renderOverview } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
 import { agentInfo, AGENT_MIN } from './agent.js';
+import { icon } from './icons.js';
 import { gitDeployHref, href as routeHref, parseHash } from './router.js';
 
 let servers = [], pubkey = null, installer = null;
@@ -77,31 +78,62 @@ function selectServer(id) {
   }
 }
 
+/** Mô tả một câu cho từng trang; trang theo server nêu tên server đang chọn. Ba trang toàn bộ vẫn hiện nội dung của server đang chọn
+ * cho tới khi các plan sau thay bằng bảng nhiều server, nên câu mô tả cũng nói đúng như vậy. */
+const DESCS = {
+  overview: (n) => `Tình trạng, việc cần chú ý, app và việc gần đây của ${n}.`,
+  servers: () => 'Thêm server và chuẩn bị VPS để dashboard kết nối được.',
+  alerts: (n) => `Cảnh báo đang bật và ngưỡng theo dõi của ${n}.`,
+  jobs: (n) => `Các việc đang chạy và đã chạy trên ${n}.`,
+  apps: (n) => `Website và app chạy trên ${n}: trạng thái, deploy, log và cấu hình.`,
+  app: (n, app) => `Chi tiết, deploy và cấu hình của ${app || 'app'} trên ${n}.`,
+  monitor: (n) => `CPU, RAM, ổ đĩa và mạng của ${n} theo thời gian.`,
+  services: (n) => `Dịch vụ hệ thống và cổng đang mở trên ${n}.`,
+  install: (n) => `Cài PHP, cơ sở dữ liệu và runtime lên ${n}.`,
+  backup: (n) => `Lịch backup và các bản đã tạo của ${n}.`,
+  security: (n) => `Tình trạng bảo mật, kiểm tra bất thường và kiểm kê của ${n}.`,
+};
+
 function setTitle() {
   const s = servers.find((x) => x.id === cur);
   const sub = currentSub(), app = parseHash(location.hash).app;
   const form = $('#srvForm');
-  const t = sub === 'servers' && form.dataset.edit ? 'Sửa server ' + form.name.value : sub === 'app' && app ? app : TITLES[sub] || 'Tổng quan';
+  const editing = sub === 'servers' && form.dataset.edit;
+  const t = editing ? 'Sửa server ' + form.name.value : sub === 'app' && app ? app : TITLES[sub] || 'Tổng quan';
   $('#page-title').textContent = t;
+  $('#page-desc').textContent = (DESCS[sub] || DESCS.overview)(s ? s.name : 'server', app);
   document.title = (s && sub !== 'servers' ? `${t} · ${s.name}` : t) + ' · VPS Portal';
 }
 
 /** Cập nhật liên kết của menu theo server đang chọn: trang toàn bộ nhớ server, "Git & deploy" theo D-05. */
 function renderNav() {
-  $('#srv-pick').innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.last?.version ? ' · vpsctl ' + esc(s.last.version) : ''}</option>`).join('')
-    + '<option value="__add">＋ Thêm server…</option>';
-  $('#srv-pick').value = cur || '__add';
   $$('#sidebar [data-page]').forEach((a) => {
     const p = a.dataset.page;
     a.href = p === 'git' ? gitDeployHref(cur, appNames[cur] ?? null, store.get('vps.lastApp.' + cur)) : routeHref(p, { srv: cur });
   });
   $('#nav-servers-n').textContent = servers.length || '';
+  renderSwitch();
 }
-$('#srv-pick').addEventListener('change', (e) => {
-  if (e.target.value === '__add') { location.hash = '#add'; return; }
+
+/* ---------- nút chọn server: biểu tượng trạng thái + tên + host:port ---------- */
+const reach = {};   // id server → 'ok' | 'bad' (kết quả lần đo gần nhất trong phiên này)
+const srvLevel = (s) => (s.id === cur ? (!st ? 'unk' : st.ok ? 'ok' : 'bad') : reach[s.id] || 'unk');
+const srvAddr = (s) => `${s.host}:${s.port}`;
+function renderSwitch() {
+  const s = servers.find((x) => x.id === cur);
+  $('#srv-switch-btn').innerHTML = s
+    ? `${tag(srvLevel(s), '', 'Trạng thái kết nối tới server')}<span class="srv-t"><span class="srv-name">${esc(s.name)}</span><span class="srv-addr mono">${esc(srvAddr(s))}</span></span>${icon('chevron-down', 'chev')}`
+    : `${icon('plus')}<span class="srv-t"><span class="srv-name">Chưa có server</span></span>`;
   // đổi server: giữ trang theo server đang mở (trừ trang một app cụ thể), ở lại trang toàn bộ nếu đang ở đó
-  const p = currentSub();
-  location.hash = routeHref(p === 'app' ? 'apps' : p, { srv: e.target.value });
+  const page = currentSub() === 'app' ? 'apps' : currentSub();
+  $('#srv-switch-pop').innerHTML = servers.map((x) => `<a class="srv-opt" href="${esc(routeHref(page, { srv: x.id }))}"${x.id === cur ? ' aria-current="true"' : ''}>
+      ${tag(srvLevel(x), '')}<span class="srv-t"><span class="srv-name">${esc(x.name)}</span><span class="srv-addr mono">${esc(srvAddr(x))}</span></span></a>`).join('')
+    + `<a class="srv-opt srv-add" id="srv-add" href="#add">${icon('plus')}<span class="srv-name">Thêm server</span></a>`;
+}
+$('#srv-switch').addEventListener('click', (e) => {
+  if (!e.target.closest('a')) return;
+  $('#srv-switch').open = false;
+  if (e.target.closest('#srv-add') && location.hash === '#add') $('#srvForm').name.focus();   // đã ở #add thì hashchange không bắn
 });
 
 /* danh sách app của server đang chọn: chỉ nhớ tên để dựng liên kết Git & deploy (app nằm ở Website & app) */
@@ -165,11 +197,11 @@ function renderServer() {
       <code class="mono small">bash ${esc(installer || 'vps/agent/install-remote.sh')} root@${esc(s.host)}</code>`;
   } else ban.hidden = true;
 
-  /* dòng thông tin server dưới tiêu đề trang */
-  const conn = !st ? '' : st.ok ? 'ok' : 'bad';
-  $('#srv-line').innerHTML = `<span class="dot ${conn}" aria-hidden="true"></span><b>${esc(s.name)}</b>
-    ${d ? `<span>${esc(d.os.name)}</span><span>chạy ${esc(fmtDur(d.uptime))}</span>` : `<span class="mono">${esc(s.host)}</span>`}`;
+  if (st) reach[s.id] = st.ok ? 'ok' : 'bad';
+  renderSwitch();
   $('#srv-menu-pop').innerHTML = `<div class="kv small">
+      <div>Trạng thái</div><div>${!st ? tag('unk', 'đang kết nối') : st.ok ? tag('ok', 'đã kết nối') : tag('bad', 'không kết nối được')}</div>
+      ${d ? `<div>Hệ điều hành</div><div>${esc(d.os.name)}</div><div>Chạy được</div><div>${esc(fmtDur(d.uptime))}</div>` : ''}
       <div>SSH</div><div class="mono">${esc(s.user)}@${esc(s.host)}:${esc(s.port)}</div>
       <div>Host key</div><div class="mono">${s.fingerprint ? esc(s.fingerprint) : '<span class="muted">chưa kết nối lần nào</span>'}</div>
       ${d ? `<div>Hostname</div><div class="mono">${esc(d.os.hostname)}</div>
