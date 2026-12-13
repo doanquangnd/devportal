@@ -90,7 +90,7 @@ Plans:
   3. Máy chủ & kết nối shows the command-path strip, the server table, connection details with the 4 checks, and the agent allowlist by group. The agent call log lists recent calls with OK / TỪ CHỐI and a reason for refusals
   4. Website & app shows the server RAM bar split by component, search + type filters, the app table per spec, and unmanaged sites from inventory with "Nhận quản lý" (existing adopt). The app page has the spec's header, tabs (Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt) and right-hand Git / deploy key / push-to-deploy column, using features that exist today
   5. Giám sát has range buttons, 6 KPI tiles, CPU/load and RAM-by-cgroup charts, the services table, the app 1-hour table and alert rules with on/off switches and "Gửi thử tin nhắn". Ctrl K opens a palette that jumps to any screen, server or app. Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) use the same system
-**Plans**: 6/11 plans executed
+**Plans**: 7/11 plans executed
 
 Plans:
 **Wave 1**
@@ -106,7 +106,7 @@ Plans:
 - [x] 01.1-07-PLAN.md — Website & app (thanh RAM theo app, lọc, site chưa quản lý) và trang app với các tab theo đặc tả; chuỗi deploy giữ nguyên (UI-05, UI-06, MON-01, UI-10)
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 01.1-06-PLAN.md — Máy chủ & kết nối: dải đường đi lệnh, bảng server, chi tiết kết nối + 4 kiểm tra, allowlist theo nhóm, nhật ký lệnh (UI-04, AGLOG-01, UI-10)
+- [x] 01.1-06-PLAN.md — Máy chủ & kết nối: dải đường đi lệnh, bảng server, chi tiết kết nối + 4 kiểm tra, allowlist theo nhóm, nhật ký lệnh (UI-04, AGLOG-01, UI-10)
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 01.1-08-PLAN.md — Giám sát: ô KPI, biểu đồ CPU/load và RAM theo thành phần, bảng dịch vụ, bảng app 1 giờ, công tắc quy tắc cảnh báo + "Gửi thử tin nhắn" (UI-07, MON-01, MON-02, UI-10)

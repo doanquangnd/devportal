@@ -16,7 +16,7 @@
 - [ ] **UI-01**: Every page uses the spec's visual system (tokens, dark menu, Inter + JetBrains Mono served locally, 40/36px buttons, SVG icons, table style, icon + label status, contrast ≥ 4.5:1); dark mode still works
 - [ ] **UI-02**: Navigation splits into "Toàn bộ" and "Server đang chọn" with a server switcher, Ctrl K entry and the security-model footer; content max 1180px, page header with title, description and primary action; responsive layout
 - [x] **UI-03**: Tổng quan shows one card per server (CPU/RAM/disk bars with 70%/85% thresholds, app count, agent version, SSH latency; disconnected = dimmed with last-seen), a cross-server "Cần chú ý" list sorted by severity with an action per row, apps on all servers, and recent jobs with progress
-- [ ] **UI-04**: Máy chủ & kết nối shows the command-path strip, the server table (status, latency, agent, OS, reason on failure, "cũ" agent tag), connection details with 4 checks, connection actions, and the agent allowlist grouped
+- [x] **UI-04**: Máy chủ & kết nối shows the command-path strip, the server table (status, latency, agent, OS, reason on failure, "cũ" agent tag), connection details with 4 checks, connection actions, and the agent allowlist grouped
 - [x] **UI-05**: Website & app shows server RAM split by component, search and type filters, the app table per spec (type, status, RAM, SSL days left, release sha, Deploy), and unmanaged sites from inventory with "Nhận quản lý"
 - [x] **UI-06**: App page follows the spec: header (status, domain, runtime, port, slice), tabs Deploy · Tổng quan · Biến môi trường · Log · Domain & SSL · Cài đặt, releases table with Rollback, right column with Git, deploy key and push-to-deploy
 - [ ] **UI-07**: Giám sát follows the spec: range buttons, 6 KPI tiles with coloured remark, charts, services table (version, RAM, restarts 24h, ports, actions), app 1-hour table
@@ -206,7 +206,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | UI-01 | Phase 01.1 | Pending |
 | UI-02 | Phase 01.1 | Pending |
 | UI-03 | Phase 01.1 | Complete |
-| UI-04 | Phase 01.1 | Pending |
+| UI-04 | Phase 01.1 | Complete |
 | UI-05 | Phase 01.1 | Complete |
 | UI-06 | Phase 01.1 | Complete |
 | UI-07 | Phase 01.1 | Pending |

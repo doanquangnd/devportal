@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: "01.1"
 current_phase_name: UI redesign per docs spec
 status: executing
-stopped_at: Completed 01.1-07-PLAN.md
-last_updated: "2026-12-13T06:44:56.299Z"
+stopped_at: Completed 01.1-06-PLAN.md
+last_updated: "2026-12-13T06:58:28.127Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 01.1 execution started
-state_head: 20a270796f49a34b7f20d845c144c91f10a80a9d
+state_head: 8da063abd83e1033829ad5aeeddf488513858519
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 24
-  completed_plans: 16
+  completed_plans: 17
   percent: 0
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-12)
 ## Current Position
 
 Phase: 01.1 (UI redesign per docs spec) — EXECUTING
-Plan: 7 of 11
+Plan: 8 of 11
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 01.1 execution started
 
@@ -72,6 +72,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01.1 P04 | 22min | 3 tasks | 4 files |
 | Phase 01.1 P05 | 45min | 3 tasks | 11 files |
 | Phase 01.1 P07 | 35min | 3 tasks | 7 files |
+| Phase 01.1 P06 | 18min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -120,6 +121,8 @@ Recent decisions affecting current work:
 - [Phase 01.1]: Mô tả đầu trang Website & app ghi trong renderSites vì setTitle của app.js ghi đè sau vps:sub
 - [Phase 01.1]: Site chưa quản lý so server_name với domain và aliases của app; kiểm kê tải nền, dùng lại 1 phút
 - [Phase 01.1]: Bản chưa build giữ data-p=activate nhưng nhãn Build + kích hoạt; mọi bản khác ngoài bản đang chạy là Rollback
+- [Phase 01.1]: 01.1-06: checks tách lỗi SSH (conn false) khỏi lỗi sudo (conn true); server-test trả thêm conn
+- [Phase 01.1]: 01.1-06: calls / commands chỉ gửi sau khi status đã tải và hasFeature đúng; mô tả đầu trang qua DESCS (serversDesc) vì setTitle chạy sau vps:sub
 
 ### Pending Todos
 
@@ -154,6 +157,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T06:44:56.244Z
-Stopped at: Completed 01.1-07-PLAN.md
+Last session: 2026-12-13T06:58:28.069Z
+Stopped at: Completed 01.1-06-PLAN.md
 Resume file: None
