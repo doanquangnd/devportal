@@ -1,0 +1,3247 @@
+{
+ "servers": {
+  "*": {
+   "ok": true,
+   "servers": [
+    {
+     "id": "lab-a",
+     "name": "lab-a",
+     "host": "192.0.2.10",
+     "port": 22,
+     "user": "panel",
+     "fingerprint": "SHA256:Zm9yLXNjcmVlbnNob3RzLW9ubHktbm90LWEtcmVhbC1maW5nZXJwcmludA",
+     "last": {
+      "time": "@now-300",
+      "hostname": "lab-a",
+      "os": "Ubuntu 24.04.1 LTS",
+      "version": "0.10.0",
+      "types": [
+       "static",
+       "python"
+      ]
+     }
+    },
+    {
+     "id": "lab-b",
+     "name": "lab-b",
+     "host": "192.0.2.11",
+     "port": 22,
+     "user": "panel",
+     "fingerprint": "SHA256:Zm9yLXNjcmVlbnNob3RzLW9ubHktbm90LWEtcmVhbC1maW5nZXJwcmludA",
+     "last": {
+      "time": "@now-300",
+      "hostname": "lab-b",
+      "os": "Ubuntu 24.04.1 LTS",
+      "version": "0.9.0",
+      "types": [
+       "static",
+       "python"
+      ]
+     }
+    },
+    {
+     "id": "lab-c",
+     "name": "lab-c",
+     "host": "192.0.2.12",
+     "port": 22,
+     "user": "panel",
+     "fingerprint": "SHA256:Zm9yLXNjcmVlbnNob3RzLW9ubHktbm90LWEtcmVhbC1maW5nZXJwcmludA",
+     "last": {
+      "time": "@now-15000",
+      "hostname": "lab-c",
+      "os": "Ubuntu 24.04.1 LTS",
+      "version": "0.10.0",
+      "types": [
+       "static",
+       "python"
+      ]
+     }
+    }
+   ],
+   "pubkey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyNotARealKeyForScreenshots0000 dashboard@lab",
+   "installer": "/home/user/devportal/vps/agent/install-remote.sh",
+   "persist": 600
+  }
+ },
+ "status": {
+  "lab-a": {
+   "ok": true,
+   "live": true,
+   "_ms": 118,
+   "version": "0.10.0",
+   "schema": 2,
+   "types": [
+    "static",
+    "python"
+   ],
+   "drivers": [
+    "static",
+    "python"
+   ],
+   "time": "@now-20",
+   "os": {
+    "hostname": "lab-a",
+    "name": "Ubuntu 24.04.1 LTS",
+    "id": "ubuntu",
+    "version": "24.04",
+    "kernel": "6.8.0-45-generic",
+    "arch": "x86_64",
+    "virt": "kvm"
+   },
+   "uptime": 263400,
+   "cpus": 2,
+   "load": [
+    0.39,
+    0.33,
+    0.29
+   ],
+   "cpu": {
+    "pct": 23.4,
+    "iowait": 0.3,
+    "steal": 0.1
+   },
+   "mem": {
+    "total": 2147483648,
+    "available": 994050048,
+    "used": 1153433600,
+    "cached": 429916160,
+    "swap_total": 2147483648,
+    "swap_used": 100663296
+   },
+   "disks": [
+    {
+     "mount": "/",
+     "fs": "ext4",
+     "total": 42949672960,
+     "used": 37366215475,
+     "free": 5583457484
+    }
+   ],
+   "net": {
+    "rx": 51539607552,
+    "tx": 65498251264
+   },
+   "services": [
+    {
+     "unit": "nginx.service",
+     "desc": "A high performance web server and a reverse proxy server",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 29360128,
+     "pid": 812,
+     "restarts": 0,
+     "uptime": 263200
+    },
+    {
+     "unit": "php8.3-fpm.service",
+     "desc": "The PHP 8.3 FastCGI Process Manager",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 74448896,
+     "pid": 840,
+     "restarts": 0,
+     "uptime": 263200
+    },
+    {
+     "unit": "mysql.service",
+     "desc": "MySQL Community Server, version 8.0",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 327155712,
+     "pid": 905,
+     "restarts": 0,
+     "uptime": 263100
+    },
+    {
+     "unit": "redis-server.service",
+     "desc": "Advanced key-value store",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 9437184,
+     "pid": 777,
+     "restarts": 0,
+     "uptime": 263200
+    },
+    {
+     "unit": "cron.service",
+     "desc": "Regular background program processing daemon",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 1048576,
+     "pid": 611,
+     "restarts": 0,
+     "uptime": 263300
+    },
+    {
+     "unit": "fail2ban.service",
+     "desc": "Fail2Ban Service",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 23068672,
+     "pid": 702,
+     "restarts": 0,
+     "uptime": 263200
+    }
+   ],
+   "ports": [
+    {
+     "proto": "tcp",
+     "port": 22,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "sshd",
+     "pid": 701
+    },
+    {
+     "proto": "tcp",
+     "port": 80,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "nginx",
+     "pid": 812
+    },
+    {
+     "proto": "tcp",
+     "port": 443,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "nginx",
+     "pid": 812
+    },
+    {
+     "proto": "tcp",
+     "port": 3306,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "mysqld",
+     "pid": 905
+    },
+    {
+     "proto": "tcp",
+     "port": 6379,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "redis-server",
+     "pid": 777
+    },
+    {
+     "proto": "tcp",
+     "port": 8100,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "python3",
+     "pid": 1544
+    }
+   ],
+   "versions": {
+    "nginx": "1.24.0",
+    "php_fpm": [
+     "8.3"
+    ],
+    "php_cli": [
+     "8.3"
+    ],
+    "mysql": "8.0.39",
+    "mariadb": false,
+    "postgresql": [],
+    "redis": "7.0.15",
+    "node_system": null,
+    "node": [
+     "20.17.0"
+    ],
+    "python3": "3.12.3",
+    "uv": "0.4.18",
+    "certbot": "2.9.0",
+    "git": "2.43.0"
+   },
+   "security": {
+    "ssh_password": false,
+    "ssh_root": "prohibit-password",
+    "ssh_port": 22,
+    "ufw": "active",
+    "reboot_required": false,
+    "updates": 6,
+    "security_updates": 2
+   },
+   "features": [
+    "calls",
+    "commands",
+    "ram",
+    "app-1h",
+    "alert-rules"
+   ],
+   "ram": {
+    "total": 2147483648,
+    "used": 1153433600,
+    "available": 994050048,
+    "cache": 429916160,
+    "free": 629145600,
+    "system": 188743680,
+    "mysql": 327155712,
+    "nginx": 29360128,
+    "phpfpm": 74448896,
+    "other": 41943040,
+    "apps": {
+     "notes-api": 100663296,
+     "wiki": 0
+    },
+    "approx": []
+   }
+  },
+  "lab-b": {
+   "ok": true,
+   "live": true,
+   "_ms": 212,
+   "version": "0.9.0",
+   "schema": 2,
+   "types": [
+    "static",
+    "python"
+   ],
+   "drivers": [
+    "static",
+    "python"
+   ],
+   "time": "@now-20",
+   "os": {
+    "hostname": "lab-b",
+    "name": "Ubuntu 24.04.1 LTS",
+    "id": "ubuntu",
+    "version": "24.04",
+    "kernel": "6.8.0-45-generic",
+    "arch": "x86_64",
+    "virt": "kvm"
+   },
+   "uptime": 263400,
+   "cpus": 2,
+   "load": [
+    0.13,
+    0.12,
+    0.1
+   ],
+   "cpu": {
+    "pct": 8.1,
+    "iowait": 0.3,
+    "steal": 0.1
+   },
+   "mem": {
+    "total": 2147483648,
+    "available": 1350565888,
+    "used": 796917760,
+    "cached": 429916160,
+    "swap_total": 2147483648,
+    "swap_used": 100663296
+   },
+   "disks": [
+    {
+     "mount": "/",
+     "fs": "ext4",
+     "total": 42949672960,
+     "used": 22333829939,
+     "free": 20615843020
+    }
+   ],
+   "net": {
+    "rx": 51539607552,
+    "tx": 65498251264
+   },
+   "services": [
+    {
+     "unit": "nginx.service",
+     "desc": "A high performance web server and a reverse proxy server",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 29360128,
+     "pid": 812,
+     "restarts": 0,
+     "uptime": 263200
+    },
+    {
+     "unit": "php8.3-fpm.service",
+     "desc": "The PHP 8.3 FastCGI Process Manager",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 74448896,
+     "pid": 840,
+     "restarts": 0,
+     "uptime": 263200
+    },
+    {
+     "unit": "mysql.service",
+     "desc": "MySQL Community Server, version 8.0",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 327155712,
+     "pid": 905,
+     "restarts": 0,
+     "uptime": 263100
+    },
+    {
+     "unit": "redis-server.service",
+     "desc": "Advanced key-value store",
+     "active": "failed",
+     "sub": "failed",
+     "enabled": "enabled",
+     "mem": null,
+     "pid": null,
+     "restarts": 0,
+     "uptime": null
+    },
+    {
+     "unit": "cron.service",
+     "desc": "Regular background program processing daemon",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 1048576,
+     "pid": 611,
+     "restarts": 0,
+     "uptime": 263300
+    },
+    {
+     "unit": "fail2ban.service",
+     "desc": "Fail2Ban Service",
+     "active": "active",
+     "sub": "running",
+     "enabled": "enabled",
+     "mem": 23068672,
+     "pid": 702,
+     "restarts": 0,
+     "uptime": 263200
+    }
+   ],
+   "ports": [
+    {
+     "proto": "tcp",
+     "port": 22,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "sshd",
+     "pid": 701
+    },
+    {
+     "proto": "tcp",
+     "port": 80,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "nginx",
+     "pid": 812
+    },
+    {
+     "proto": "tcp",
+     "port": 443,
+     "addr": "0.0.0.0",
+     "public": true,
+     "proc": "nginx",
+     "pid": 812
+    },
+    {
+     "proto": "tcp",
+     "port": 3306,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "mysqld",
+     "pid": 905
+    },
+    {
+     "proto": "tcp",
+     "port": 6379,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "redis-server",
+     "pid": 777
+    },
+    {
+     "proto": "tcp",
+     "port": 8100,
+     "addr": "127.0.0.1",
+     "public": false,
+     "proc": "python3",
+     "pid": 1544
+    }
+   ],
+   "versions": {
+    "nginx": "1.24.0",
+    "php_fpm": [
+     "8.3"
+    ],
+    "php_cli": [
+     "8.3"
+    ],
+    "mysql": "8.0.39",
+    "mariadb": false,
+    "postgresql": [],
+    "redis": "7.0.15",
+    "node_system": null,
+    "node": [
+     "20.17.0"
+    ],
+    "python3": "3.12.3",
+    "uv": "0.4.18",
+    "certbot": "2.9.0",
+    "git": "2.43.0"
+   },
+   "security": {
+    "ssh_password": false,
+    "ssh_root": "prohibit-password",
+    "ssh_port": 22,
+    "ufw": "active",
+    "reboot_required": false,
+    "updates": 6,
+    "security_updates": 0
+   }
+  },
+  "lab-c": {
+   "ok": false,
+   "error": "ssh: connect to host 192.0.2.12 port 22: Connection timed out",
+   "conn": false,
+   "cached": {
+    "ok": true,
+    "version": "0.10.0",
+    "schema": 2,
+    "types": [
+     "static",
+     "python"
+    ],
+    "drivers": [
+     "static",
+     "python"
+    ],
+    "time": "@now-15000",
+    "os": {
+     "hostname": "lab-c",
+     "name": "Ubuntu 24.04.1 LTS",
+     "id": "ubuntu",
+     "version": "24.04",
+     "kernel": "6.8.0-45-generic",
+     "arch": "x86_64",
+     "virt": "kvm"
+    },
+    "uptime": 263400,
+    "cpus": 2,
+    "load": [
+     0.18,
+     0.16,
+     0.14
+    ],
+    "cpu": {
+     "pct": 11.0,
+     "iowait": 0.3,
+     "steal": 0.1
+    },
+    "mem": {
+     "total": 2147483648,
+     "available": 1476395008,
+     "used": 671088640,
+     "cached": 429916160,
+     "swap_total": 2147483648,
+     "swap_used": 100663296
+    },
+    "disks": [
+     {
+      "mount": "/",
+      "fs": "ext4",
+      "total": 42949672960,
+      "used": 18897856102,
+      "free": 24051816857
+     }
+    ],
+    "net": {
+     "rx": 51539607552,
+     "tx": 65498251264
+    },
+    "services": [
+     {
+      "unit": "nginx.service",
+      "desc": "A high performance web server and a reverse proxy server",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 29360128,
+      "pid": 812,
+      "restarts": 0,
+      "uptime": 263200
+     },
+     {
+      "unit": "php8.3-fpm.service",
+      "desc": "The PHP 8.3 FastCGI Process Manager",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 74448896,
+      "pid": 840,
+      "restarts": 0,
+      "uptime": 263200
+     },
+     {
+      "unit": "mysql.service",
+      "desc": "MySQL Community Server, version 8.0",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 327155712,
+      "pid": 905,
+      "restarts": 0,
+      "uptime": 263100
+     },
+     {
+      "unit": "redis-server.service",
+      "desc": "Advanced key-value store",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 9437184,
+      "pid": 777,
+      "restarts": 0,
+      "uptime": 263200
+     },
+     {
+      "unit": "cron.service",
+      "desc": "Regular background program processing daemon",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 1048576,
+      "pid": 611,
+      "restarts": 0,
+      "uptime": 263300
+     },
+     {
+      "unit": "fail2ban.service",
+      "desc": "Fail2Ban Service",
+      "active": "active",
+      "sub": "running",
+      "enabled": "enabled",
+      "mem": 23068672,
+      "pid": 702,
+      "restarts": 0,
+      "uptime": 263200
+     }
+    ],
+    "ports": [
+     {
+      "proto": "tcp",
+      "port": 22,
+      "addr": "0.0.0.0",
+      "public": true,
+      "proc": "sshd",
+      "pid": 701
+     },
+     {
+      "proto": "tcp",
+      "port": 80,
+      "addr": "0.0.0.0",
+      "public": true,
+      "proc": "nginx",
+      "pid": 812
+     },
+     {
+      "proto": "tcp",
+      "port": 443,
+      "addr": "0.0.0.0",
+      "public": true,
+      "proc": "nginx",
+      "pid": 812
+     },
+     {
+      "proto": "tcp",
+      "port": 3306,
+      "addr": "127.0.0.1",
+      "public": false,
+      "proc": "mysqld",
+      "pid": 905
+     },
+     {
+      "proto": "tcp",
+      "port": 6379,
+      "addr": "127.0.0.1",
+      "public": false,
+      "proc": "redis-server",
+      "pid": 777
+     },
+     {
+      "proto": "tcp",
+      "port": 8100,
+      "addr": "127.0.0.1",
+      "public": false,
+      "proc": "python3",
+      "pid": 1544
+     }
+    ],
+    "versions": {
+     "nginx": "1.24.0",
+     "php_fpm": [
+      "8.3"
+     ],
+     "php_cli": [
+      "8.3"
+     ],
+     "mysql": "8.0.39",
+     "mariadb": false,
+     "postgresql": [],
+     "redis": "7.0.15",
+     "node_system": null,
+     "node": [
+      "20.17.0"
+     ],
+     "python3": "3.12.3",
+     "uv": "0.4.18",
+     "certbot": "2.9.0",
+     "git": "2.43.0"
+    },
+    "security": {
+     "ssh_password": false,
+     "ssh_root": "prohibit-password",
+     "ssh_port": 22,
+     "ufw": "active",
+     "reboot_required": false,
+     "updates": 6,
+     "security_updates": 0
+    },
+    "features": [
+     "calls",
+     "commands",
+     "ram",
+     "app-1h",
+     "alert-rules"
+    ],
+    "ram": {
+     "total": 2147483648,
+     "used": 671088640,
+     "available": 1476395008,
+     "cache": 429916160,
+     "free": 629145600,
+     "system": 188743680,
+     "mysql": 327155712,
+     "nginx": 29360128,
+     "phpfpm": 74448896,
+     "other": 41943040,
+     "apps": {
+      "notes-api": 100663296,
+      "wiki": 0
+     },
+     "approx": []
+    }
+   }
+  }
+ },
+ "apps": {
+  "lab-a": {
+   "ok": true,
+   "apps": [
+    {
+     "name": "notes-api",
+     "domain": "notes.example.test",
+     "repo": "git@git.example.test:example/notes-api.git",
+     "branch": "main",
+     "type": "static+python",
+     "active": "@date-18000-9f3c2ab",
+     "port": 8100,
+     "adopted": null,
+     "ssl": true,
+     "ssl_days": 61,
+     "release": {
+      "id": "@date-18000-9f3c2ab",
+      "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+      "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+      "time": "@now-18000"
+     },
+     "state": "active",
+     "memory": 100663296,
+     "restarts": "0"
+    },
+    {
+     "name": "landing",
+     "domain": "landing.example.test",
+     "repo": "git@git.example.test:example/landing.git",
+     "branch": "main",
+     "type": "static",
+     "active": "@date-86400-a41c9e2",
+     "port": null,
+     "adopted": null,
+     "ssl": true,
+     "ssl_days": 9,
+     "release": {
+      "id": "@date-86400-a41c9e2",
+      "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+      "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+      "time": "@now-18000"
+     },
+     "state": "static",
+     "memory": null
+    },
+    {
+     "name": "wiki",
+     "domain": "wiki.example.test",
+     "repo": "git@git.example.test:example/wiki.git",
+     "branch": "main",
+     "type": "static+python",
+     "active": "@date-259200-77e0b13",
+     "port": 8110,
+     "adopted": null,
+     "ssl": true,
+     "ssl_days": 40,
+     "release": {
+      "id": "@date-259200-77e0b13",
+      "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+      "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+      "time": "@now-18000"
+     },
+     "state": "inactive",
+     "memory": null,
+     "restarts": "0"
+    }
+   ],
+   "broken": []
+  },
+  "lab-b": {
+   "ok": true,
+   "apps": [
+    {
+     "name": "docs-site",
+     "domain": "docs.example.test",
+     "repo": "git@git.example.test:example/docs-site.git",
+     "branch": "main",
+     "type": "static",
+     "active": "@date-7200-0c11f5d",
+     "port": null,
+     "adopted": null,
+     "ssl": true,
+     "ssl_days": 77,
+     "release": {
+      "id": "@date-7200-0c11f5d",
+      "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+      "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+      "time": "@now-18000"
+     },
+     "state": "static",
+     "memory": null
+    },
+    {
+     "name": "status-board",
+     "domain": "status.example.test",
+     "repo": "git@git.example.test:example/status-board.git",
+     "branch": "main",
+     "type": "static+python",
+     "active": "@date-43200-5d2e8a9",
+     "port": 8120,
+     "adopted": null,
+     "ssl": true,
+     "ssl_days": 52,
+     "release": {
+      "id": "@date-43200-5d2e8a9",
+      "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+      "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+      "time": "@now-18000"
+     },
+     "state": "active",
+     "memory": 60817408,
+     "restarts": "4"
+    }
+   ],
+   "broken": []
+  }
+ },
+ "app": {
+  "lab-a/notes-api": {
+   "ok": true,
+   "spec": {
+    "name": "notes-api",
+    "user": "app-notes-api",
+    "domain": "notes.example.test",
+    "aliases": [],
+    "repo": "git@git.example.test:example/notes-api.git",
+    "branch": "main",
+    "static": "frontend/dist",
+    "spa": true,
+    "proxy": [
+     "/api/"
+    ],
+    "health": "/health",
+    "max_body": "16m",
+    "memory_max": "400M",
+    "keep": 3,
+    "shared": [
+     "backend/.env"
+    ],
+    "python": {
+     "dir": "backend",
+     "version": "3.12",
+     "requirements": [
+      "requirements.txt"
+     ],
+     "cmd": "main.py --port ${PORT}",
+     "pythonpath": null,
+     "env_file": "backend/.env"
+    },
+    "build": {
+     "dir": "frontend",
+     "cmd": "npm run build",
+     "node": "20",
+     "env_files": []
+    },
+    "adopt": null,
+    "databases": [
+     {
+      "engine": "mysql",
+      "name": "notes",
+      "user": "notes"
+     }
+    ],
+    "ports": [
+     8100,
+     8101
+    ],
+    "runtime": "python",
+    "schema": 2
+   },
+   "summary": {
+    "name": "notes-api",
+    "domain": "notes.example.test",
+    "repo": "git@git.example.test:example/notes-api.git",
+    "branch": "main",
+    "type": "static+python",
+    "active": "@date-18000-9f3c2ab",
+    "port": 8100,
+    "adopted": null,
+    "ssl": true,
+    "ssl_days": 61,
+    "release": {
+     "id": "@date-18000-9f3c2ab",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    "state": "active",
+    "memory": 100663296,
+    "restarts": "0"
+   },
+   "state": {
+    "active": "@date-18000-9f3c2ab",
+    "port": 8100,
+    "previous": "@date-172800-4be10c7"
+   },
+   "releases": [
+    {
+     "id": "@date-18000-9f3c2ab",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    {
+     "id": "@date-172800-4be10c7",
+     "sha": "4be10c7aa1d2f3e4c5b6a7d8e9f00112233445566",
+     "subject": "Thêm bộ lọc theo thẻ cho danh sách ghi chú",
+     "time": "@now-172800"
+    },
+    {
+     "id": "@date-518400-d7a9150",
+     "sha": "d7a915001a2b3c4d5e6f708192a3b4c5d6e7f809",
+     "subject": "Sửa lỗi múi giờ khi xuất báo cáo",
+     "time": "@now-518400"
+    }
+   ],
+   "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleDeployKeyOnlyForScreenshots000 vpsportal-notes-api",
+   "vhost": "/etc/nginx/sites-available/vpsportal-notes-api.conf",
+   "ci": {
+    "enabled": false
+   }
+  },
+  "lab-a/landing": {
+   "ok": true,
+   "spec": {
+    "name": "landing",
+    "user": "app-landing",
+    "domain": "landing.example.test",
+    "aliases": [],
+    "repo": "git@git.example.test:example/landing.git",
+    "branch": "main",
+    "static": "dist",
+    "spa": true,
+    "proxy": [],
+    "health": "/",
+    "max_body": "16m",
+    "memory_max": null,
+    "keep": 3,
+    "shared": [],
+    "python": null,
+    "build": null,
+    "adopt": null,
+    "databases": [],
+    "ports": [],
+    "runtime": "static",
+    "schema": 2
+   },
+   "summary": {
+    "name": "landing",
+    "domain": "landing.example.test",
+    "repo": "git@git.example.test:example/landing.git",
+    "branch": "main",
+    "type": "static",
+    "active": "@date-86400-a41c9e2",
+    "port": null,
+    "adopted": null,
+    "ssl": true,
+    "ssl_days": 9,
+    "release": {
+     "id": "@date-86400-a41c9e2",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    "state": "static",
+    "memory": null
+   },
+   "state": {
+    "active": "@date-86400-a41c9e2",
+    "port": null,
+    "previous": null
+   },
+   "releases": [
+    {
+     "id": "@date-86400-a41c9e2",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    }
+   ],
+   "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleDeployKeyOnlyForScreenshots000 vpsportal-notes-api",
+   "vhost": "/etc/nginx/sites-available/vpsportal-landing.conf",
+   "ci": {
+    "enabled": false
+   }
+  },
+  "lab-a/wiki": {
+   "ok": true,
+   "spec": {
+    "name": "wiki",
+    "user": "app-wiki",
+    "domain": "wiki.example.test",
+    "aliases": [],
+    "repo": "git@git.example.test:example/wiki.git",
+    "branch": "main",
+    "static": null,
+    "spa": false,
+    "proxy": [
+     "/api/"
+    ],
+    "health": "/health",
+    "max_body": "16m",
+    "memory_max": "400M",
+    "keep": 3,
+    "shared": [
+     "backend/.env"
+    ],
+    "python": {
+     "dir": "backend",
+     "version": "3.12",
+     "requirements": [
+      "requirements.txt"
+     ],
+     "cmd": "main.py --port ${PORT}",
+     "pythonpath": null,
+     "env_file": "backend/.env"
+    },
+    "build": null,
+    "adopt": null,
+    "databases": [],
+    "ports": [
+     8110,
+     8111
+    ],
+    "runtime": "python",
+    "schema": 2
+   },
+   "summary": {
+    "name": "wiki",
+    "domain": "wiki.example.test",
+    "repo": "git@git.example.test:example/wiki.git",
+    "branch": "main",
+    "type": "static+python",
+    "active": "@date-259200-77e0b13",
+    "port": 8110,
+    "adopted": null,
+    "ssl": true,
+    "ssl_days": 40,
+    "release": {
+     "id": "@date-259200-77e0b13",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    "state": "inactive",
+    "memory": null,
+    "restarts": "0"
+   },
+   "state": {
+    "active": "@date-259200-77e0b13",
+    "port": 8110,
+    "previous": null
+   },
+   "releases": [
+    {
+     "id": "@date-259200-77e0b13",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    }
+   ],
+   "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleDeployKeyOnlyForScreenshots000 vpsportal-notes-api",
+   "vhost": "/etc/nginx/sites-available/vpsportal-wiki.conf",
+   "ci": {
+    "enabled": false
+   }
+  },
+  "lab-b/docs-site": {
+   "ok": true,
+   "spec": {
+    "name": "docs-site",
+    "user": "app-docs-site",
+    "domain": "docs.example.test",
+    "aliases": [],
+    "repo": "git@git.example.test:example/docs-site.git",
+    "branch": "main",
+    "static": "dist",
+    "spa": true,
+    "proxy": [],
+    "health": "/",
+    "max_body": "16m",
+    "memory_max": null,
+    "keep": 3,
+    "shared": [],
+    "python": null,
+    "build": null,
+    "adopt": null,
+    "databases": [],
+    "ports": [],
+    "runtime": "static",
+    "schema": 2
+   },
+   "summary": {
+    "name": "docs-site",
+    "domain": "docs.example.test",
+    "repo": "git@git.example.test:example/docs-site.git",
+    "branch": "main",
+    "type": "static",
+    "active": "@date-7200-0c11f5d",
+    "port": null,
+    "adopted": null,
+    "ssl": true,
+    "ssl_days": 77,
+    "release": {
+     "id": "@date-7200-0c11f5d",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    "state": "static",
+    "memory": null
+   },
+   "state": {
+    "active": "@date-7200-0c11f5d",
+    "port": null,
+    "previous": null
+   },
+   "releases": [
+    {
+     "id": "@date-7200-0c11f5d",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    }
+   ],
+   "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleDeployKeyOnlyForScreenshots000 vpsportal-notes-api",
+   "vhost": "/etc/nginx/sites-available/vpsportal-docs-site.conf",
+   "ci": {
+    "enabled": false
+   }
+  },
+  "lab-b/status-board": {
+   "ok": true,
+   "spec": {
+    "name": "status-board",
+    "user": "app-status-board",
+    "domain": "status.example.test",
+    "aliases": [],
+    "repo": "git@git.example.test:example/status-board.git",
+    "branch": "main",
+    "static": null,
+    "spa": false,
+    "proxy": [
+     "/api/"
+    ],
+    "health": "/health",
+    "max_body": "16m",
+    "memory_max": "400M",
+    "keep": 3,
+    "shared": [
+     "backend/.env"
+    ],
+    "python": {
+     "dir": "backend",
+     "version": "3.12",
+     "requirements": [
+      "requirements.txt"
+     ],
+     "cmd": "main.py --port ${PORT}",
+     "pythonpath": null,
+     "env_file": "backend/.env"
+    },
+    "build": null,
+    "adopt": null,
+    "databases": [],
+    "ports": [
+     8120,
+     8121
+    ],
+    "runtime": "python",
+    "schema": 2
+   },
+   "summary": {
+    "name": "status-board",
+    "domain": "status.example.test",
+    "repo": "git@git.example.test:example/status-board.git",
+    "branch": "main",
+    "type": "static+python",
+    "active": "@date-43200-5d2e8a9",
+    "port": 8120,
+    "adopted": null,
+    "ssl": true,
+    "ssl_days": 52,
+    "release": {
+     "id": "@date-43200-5d2e8a9",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    },
+    "state": "active",
+    "memory": 60817408,
+    "restarts": "4"
+   },
+   "state": {
+    "active": "@date-43200-5d2e8a9",
+    "port": 8120,
+    "previous": null
+   },
+   "releases": [
+    {
+     "id": "@date-43200-5d2e8a9",
+     "sha": "9f3c2ab41d07e5c8b6a1d2f3e4c5b6a7d8e9f001",
+     "subject": "Cập nhật trang chính và sửa lỗi phân trang",
+     "time": "@now-18000"
+    }
+   ],
+   "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleDeployKeyOnlyForScreenshots000 vpsportal-notes-api",
+   "vhost": "/etc/nginx/sites-available/vpsportal-status-board.conf",
+   "ci": {
+    "enabled": false
+   }
+  }
+ },
+ "jobs": {
+  "lab-a": {
+   "ok": true,
+   "jobs": [
+    {
+     "id": "20260101-093000-0c1d",
+     "kind": "app-deploy",
+     "params": [
+      "notes-api"
+     ],
+     "title": "Deploy notes-api (main)",
+     "start": "@now-95",
+     "state": "running",
+     "code": null,
+     "end": null
+    },
+    {
+     "id": "20260101-070000-1a2b",
+     "kind": "backup-schedule",
+     "params": [
+      "on"
+     ],
+     "title": "Bật backup hằng ngày",
+     "start": "@now-9000",
+     "state": "done",
+     "code": 0,
+     "end": "@now-8960"
+    },
+    {
+     "id": "20260101-050000-3c4d",
+     "kind": "app-deploy",
+     "params": [
+      "landing"
+     ],
+     "title": "Deploy landing (main)",
+     "start": "@now-15000",
+     "state": "done",
+     "code": 0,
+     "end": "@now-14880"
+    }
+   ]
+  },
+  "lab-b": {
+   "ok": true,
+   "jobs": [
+    {
+     "id": "20260101-080000-5e6f",
+     "kind": "php-install",
+     "params": [
+      "8.4"
+     ],
+     "title": "Cài PHP 8.4-FPM",
+     "start": "@now-4000",
+     "state": "failed",
+     "code": 100,
+     "end": "@now-3880"
+    },
+    {
+     "id": "20260101-020000-7a8b",
+     "kind": "app-backup",
+     "params": [
+      "status-board"
+     ],
+     "title": "Backup status-board",
+     "start": "@now-30000",
+     "state": "done",
+     "code": 0,
+     "end": "@now-29950"
+    }
+   ]
+  }
+ },
+ "job": {
+  "lab-a/20260101-093000-0c1d": {
+   "ok": true,
+   "job": "20260101-093000-0c1d",
+   "meta": {
+    "id": "20260101-093000-0c1d",
+    "kind": "app-deploy",
+    "params": [
+     "notes-api"
+    ],
+    "title": "Deploy notes-api (main)",
+    "start": "@now-95",
+    "state": "running",
+    "code": null,
+    "end": null
+   },
+   "state": "running",
+   "code": null,
+   "offset": 420,
+   "text": "$ git fetch origin main\n$ git checkout -f 9f3c2ab\n▶ build giao diện: npm ci && npm run build\nadded 214 packages in 11s\n"
+  },
+  "lab-b/20260101-080000-5e6f": {
+   "ok": true,
+   "job": "20260101-080000-5e6f",
+   "meta": {
+    "id": "20260101-080000-5e6f",
+    "kind": "php-install",
+    "params": [
+     "8.4"
+    ],
+    "title": "Cài PHP 8.4-FPM",
+    "start": "@now-4000",
+    "state": "failed",
+    "code": 100,
+    "end": "@now-3880"
+   },
+   "state": "failed",
+   "code": 100,
+   "offset": 250,
+   "text": "$ apt-get install -y php8.4-fpm\nE: Unable to locate package php8.4-fpm\n[exit:100]\n"
+  },
+  "*": {
+   "ok": true,
+   "job": "20260101-000000-0000",
+   "meta": {},
+   "state": "done",
+   "code": 0,
+   "offset": 60,
+   "text": "$ systemctl reload nginx\n▶ xong\n"
+  }
+ },
+ "alerts": {
+  "lab-a": {
+   "ok": true,
+   "config": {
+    "enabled": true,
+    "telegram_token": "",
+    "chat_id": "-1000000000000",
+    "ram_avail_pct": 10,
+    "swap_pct": 80,
+    "disk_pct": 85,
+    "cpu_pct": 95,
+    "down_minutes": 3,
+    "ssl_days": 14,
+    "remind_hours": 6,
+    "rules": {
+     "site": true,
+     "ram": true,
+     "disk": true,
+     "svc": true,
+     "ssl": true,
+     "job": true,
+     "swap": false,
+     "cpu": true
+    }
+   },
+   "tg_error": null,
+   "alert_error": null,
+   "last_collect": "@now-30",
+   "active": [
+    {
+     "key": "disk:/",
+     "text": "Ổ đĩa / đã dùng 87% (ngưỡng 85%)",
+     "since": "@now-5400"
+    }
+   ],
+   "log": [
+    {
+     "t": "@now-5400",
+     "kind": "fire",
+     "text": "Ổ đĩa / đã dùng 87% (ngưỡng 85%)"
+    },
+    {
+     "t": "@now-86400",
+     "kind": "ok",
+     "text": "SSL của notes-api đã được gia hạn"
+    },
+    {
+     "t": "@now-90000",
+     "kind": "fire",
+     "text": "SSL của notes-api còn 13 ngày"
+    }
+   ]
+  },
+  "lab-b": {
+   "ok": true,
+   "config": {
+    "enabled": false,
+    "telegram_token": "",
+    "chat_id": "-1000000000000",
+    "ram_avail_pct": 10,
+    "swap_pct": 80,
+    "disk_pct": 85,
+    "cpu_pct": 95,
+    "down_minutes": 3,
+    "ssl_days": 14,
+    "remind_hours": 6
+   },
+   "tg_error": null,
+   "alert_error": null,
+   "last_collect": "@now-45",
+   "active": [
+    {
+     "key": "svc:redis-server",
+     "text": "Dịch vụ redis-server đã dừng",
+     "since": "@now-1800"
+    }
+   ],
+   "log": [
+    {
+     "t": "@now-1800",
+     "kind": "fire",
+     "text": "Dịch vụ redis-server đã dừng"
+    },
+    {
+     "t": "@now-7000",
+     "kind": "remind",
+     "text": "RAM trên 90% trong 5 phút"
+    },
+    {
+     "t": "@now-7300",
+     "kind": "fire",
+     "text": "RAM trên 90% trong 5 phút"
+    }
+   ]
+  }
+ },
+ "backups": {
+  "lab-a": {
+   "ok": true,
+   "schedule": "active",
+   "next": "Tue 2027-01-02 03:30:00 UTC",
+   "root": "/var/backups/vpsportal",
+   "apps": {
+    "notes-api": {
+     "databases": [
+      {
+       "engine": "mysql",
+       "name": "notes",
+       "user": "notes",
+       "exists": true
+      }
+     ],
+     "backups": [
+      {
+       "file": "notes-api-@date-72000.tar",
+       "size": 18874368,
+       "time": "@now-72000",
+       "pre": false,
+       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+       "file": "notes-api-@date-158400.tar",
+       "size": 17825792,
+       "time": "@now-158400",
+       "pre": false,
+       "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+       "file": "notes-api-@date-180000-pre.tar",
+       "size": 17825792,
+       "time": "@now-180000",
+       "pre": true,
+       "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+     ]
+    },
+    "landing": {
+     "databases": [],
+     "backups": []
+    },
+    "wiki": {
+     "databases": [
+      {
+       "engine": "pgsql",
+       "name": "wiki",
+       "user": "wiki",
+       "exists": false
+      }
+     ],
+     "backups": []
+    }
+   },
+   "local": {
+    "notes-api": {
+     "notes-api-@date-72000.tar": {
+      "size": 18874368,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "time": "@now-72000"
+     },
+     "notes-api-@date-158400.tar": {
+      "size": 17825792,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "time": "@now-158400"
+     }
+    }
+   },
+   "local_dir": "/home/user/.vpsportal/backups/lab-a",
+   "last_sync": "@now-3600"
+  },
+  "lab-b": {
+   "ok": true,
+   "schedule": "inactive",
+   "next": "n/a",
+   "root": "/var/backups/vpsportal",
+   "apps": {
+    "docs-site": {
+     "databases": [],
+     "backups": []
+    },
+    "status-board": {
+     "databases": [
+      {
+       "engine": "mysql",
+       "name": "status",
+       "user": "status",
+       "exists": true
+      }
+     ],
+     "backups": [
+      {
+       "file": "status-board-@date-108000.tar",
+       "size": 9437184,
+       "time": "@now-108000",
+       "pre": false,
+       "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+     ]
+    }
+   },
+   "local": {},
+   "local_dir": "/home/user/.vpsportal/backups/lab-b",
+   "last_sync": null
+  }
+ },
+ "metrics": {
+  "lab-a": {
+   "ok": true,
+   "range": "1h",
+   "step": 60,
+   "ts": {
+    "$ts": [
+     61,
+     60
+    ]
+   },
+   "series": {
+    "cpu.pct": {
+     "$wave": [
+      22,
+      14,
+      61,
+      23,
+      3
+     ]
+    },
+    "cpu.steal": {
+     "$wave": [
+      0.5,
+      0.4,
+      61,
+      17,
+      2
+     ]
+    },
+    "load": {
+     "$wave": [
+      0.42,
+      0.25,
+      61,
+      19,
+      5
+     ]
+    },
+    "mem.used": {
+     "$wave": [
+      1127428915.2,
+      62914560,
+      61,
+      29,
+      4
+     ]
+    },
+    "mem.cache": {
+     "$wave": [
+      419430400,
+      20971520,
+      61,
+      31,
+      9
+     ]
+    },
+    "swap.used": {
+     "$wave": [
+      94371840,
+      8388608,
+      61,
+      40,
+      1
+     ]
+    },
+    "disk.used": {
+     "$wave": [
+      37366215475.2,
+      53687091.2,
+      61,
+      55,
+      0
+     ]
+    },
+    "net.rx": {
+     "$wave": [
+      40000,
+      22000,
+      61,
+      13,
+      2
+     ]
+    },
+    "net.tx": {
+     "$wave": [
+      61000,
+      30000,
+      61,
+      11,
+      7
+     ]
+    },
+    "svc.mem.nginx": {
+     "$wave": [
+      29360128,
+      1048576,
+      61,
+      21,
+      2
+     ]
+    },
+    "svc.mem.mysql": {
+     "$wave": [
+      325058560,
+      8388608,
+      61,
+      27,
+      5
+     ]
+    },
+    "svc.mem.php8.3-fpm": {
+     "$wave": [
+      73400320,
+      6291456,
+      61,
+      18,
+      1
+     ]
+    },
+    "svc.mem.redis-server": {
+     "$wave": [
+      9437184,
+      419430.4,
+      61,
+      33,
+      3
+     ]
+    },
+    "app.mem.notes-api": {
+     "$wave": [
+      100663296,
+      4194304,
+      61,
+      24,
+      0
+     ]
+    },
+    "app.req.notes-api": {
+     "$wave": [
+      46,
+      22,
+      61,
+      15,
+      0
+     ]
+    },
+    "app.rt.notes-api": {
+     "$wave": [
+      48,
+      18,
+      61,
+      17,
+      0
+     ]
+    },
+    "app.s5.notes-api": {
+     "$wave": [
+      0,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.up.notes-api": {
+     "$wave": [
+      1,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.mem.landing": {
+     "$wave": [
+      41943040,
+      4194304,
+      61,
+      25,
+      1
+     ]
+    },
+    "app.req.landing": {
+     "$wave": [
+      34,
+      17,
+      61,
+      16,
+      2
+     ]
+    },
+    "app.rt.landing": {
+     "$wave": [
+      68,
+      18,
+      61,
+      18,
+      3
+     ]
+    },
+    "app.s5.landing": {
+     "$wave": [
+      0,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.up.landing": {
+     "$wave": [
+      1,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.mem.wiki": {
+     "$wave": [
+      41943040,
+      4194304,
+      61,
+      26,
+      2
+     ]
+    },
+    "app.req.wiki": {
+     "$wave": [
+      22,
+      12,
+      61,
+      17,
+      4
+     ]
+    },
+    "app.rt.wiki": {
+     "$wave": [
+      88,
+      18,
+      61,
+      19,
+      6
+     ]
+    },
+    "app.s5.wiki": {
+     "$wave": [
+      0,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.up.wiki": {
+     "$wave": [
+      1,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "ram.system": {
+     "$wave": [
+      188743680,
+      4194304,
+      61,
+      30,
+      0
+     ]
+    },
+    "ram.mysql": {
+     "$wave": [
+      325058560,
+      8388608,
+      61,
+      27,
+      5
+     ]
+    },
+    "ram.nginx": {
+     "$wave": [
+      29360128,
+      1048576,
+      61,
+      21,
+      2
+     ]
+    },
+    "ram.phpfpm": {
+     "$wave": [
+      73400320,
+      6291456,
+      61,
+      18,
+      1
+     ]
+    },
+    "ram.other": {
+     "$wave": [
+      41943040,
+      3145728,
+      61,
+      26,
+      8
+     ]
+    },
+    "ram.cache": {
+     "$wave": [
+      419430400,
+      20971520,
+      61,
+      31,
+      9
+     ]
+    },
+    "ram.app.notes-api": {
+     "$wave": [
+      100663296,
+      4194304,
+      61,
+      24,
+      0
+     ]
+    }
+   },
+   "last": {
+    "t": "@now-30",
+    "cpu": 22.5,
+    "load": 0.44,
+    "mem_used": 1127428915.2,
+    "app": {
+     "notes-api": {
+      "mem": 100663296,
+      "cpu": 2.1,
+      "req": 46,
+      "s5": 0,
+      "rt": 48,
+      "hc": 200,
+      "hms": 41,
+      "state": "active"
+     },
+     "landing": {
+      "mem": 41943040,
+      "cpu": 2.1,
+      "req": 34,
+      "s5": 0,
+      "rt": 68,
+      "hc": 200,
+      "hms": 50,
+      "state": "static"
+     },
+     "wiki": {
+      "state": "inactive"
+     }
+    },
+    "svc": {
+     "nginx.service": {
+      "mem": 29360128
+     },
+     "mysql.service": {
+      "mem": 325058560
+     }
+    }
+   },
+   "svc_restarts_24h": {
+    "nginx.service": 0,
+    "php8.3-fpm.service": 1,
+    "mysql.service": 0
+   },
+   "collector": "active",
+   "collect_ms": 96,
+   "apps_1h": {
+    "notes-api": {
+     "req": 2760,
+     "s5": 0,
+     "p95": 180,
+     "p95_over": false,
+     "hc": 200,
+     "hms": 41,
+     "state": "active"
+    },
+    "landing": {
+     "req": 910,
+     "s5": 0,
+     "p95": 22,
+     "p95_over": false,
+     "hc": 200,
+     "hms": 18,
+     "state": "static"
+    },
+    "wiki": {
+     "req": null,
+     "s5": null,
+     "p95": null,
+     "p95_over": false,
+     "hc": null,
+     "hms": null,
+     "state": "inactive"
+    }
+   }
+  },
+  "lab-b": {
+   "ok": true,
+   "range": "1h",
+   "step": 60,
+   "ts": {
+    "$ts": [
+     61,
+     60
+    ]
+   },
+   "series": {
+    "cpu.pct": {
+     "$wave": [
+      22,
+      14,
+      61,
+      23,
+      3
+     ]
+    },
+    "cpu.steal": {
+     "$wave": [
+      0.5,
+      0.4,
+      61,
+      17,
+      2
+     ]
+    },
+    "load": {
+     "$wave": [
+      0.42,
+      0.25,
+      61,
+      19,
+      5
+     ]
+    },
+    "mem.used": {
+     "$wave": [
+      1127428915.2,
+      62914560,
+      61,
+      29,
+      4
+     ]
+    },
+    "mem.cache": {
+     "$wave": [
+      419430400,
+      20971520,
+      61,
+      31,
+      9
+     ]
+    },
+    "swap.used": {
+     "$wave": [
+      94371840,
+      8388608,
+      61,
+      40,
+      1
+     ]
+    },
+    "disk.used": {
+     "$wave": [
+      37366215475.2,
+      53687091.2,
+      61,
+      55,
+      0
+     ]
+    },
+    "net.rx": {
+     "$wave": [
+      40000,
+      22000,
+      61,
+      13,
+      2
+     ]
+    },
+    "net.tx": {
+     "$wave": [
+      61000,
+      30000,
+      61,
+      11,
+      7
+     ]
+    },
+    "svc.mem.nginx": {
+     "$wave": [
+      29360128,
+      1048576,
+      61,
+      21,
+      2
+     ]
+    },
+    "svc.mem.mysql": {
+     "$wave": [
+      325058560,
+      8388608,
+      61,
+      27,
+      5
+     ]
+    },
+    "svc.mem.php8.3-fpm": {
+     "$wave": [
+      73400320,
+      6291456,
+      61,
+      18,
+      1
+     ]
+    },
+    "svc.mem.redis-server": {
+     "$wave": [
+      9437184,
+      419430.4,
+      61,
+      33,
+      3
+     ]
+    },
+    "app.mem.status-board": {
+     "$wave": [
+      100663296,
+      4194304,
+      61,
+      24,
+      0
+     ]
+    },
+    "app.req.status-board": {
+     "$wave": [
+      46,
+      22,
+      61,
+      15,
+      0
+     ]
+    },
+    "app.rt.status-board": {
+     "$wave": [
+      48,
+      18,
+      61,
+      17,
+      0
+     ]
+    },
+    "app.s5.status-board": {
+     "$wave": [
+      0,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.up.status-board": {
+     "$wave": [
+      1,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.mem.docs-site": {
+     "$wave": [
+      41943040,
+      4194304,
+      61,
+      25,
+      1
+     ]
+    },
+    "app.req.docs-site": {
+     "$wave": [
+      34,
+      17,
+      61,
+      16,
+      2
+     ]
+    },
+    "app.rt.docs-site": {
+     "$wave": [
+      68,
+      18,
+      61,
+      18,
+      3
+     ]
+    },
+    "app.s5.docs-site": {
+     "$wave": [
+      0,
+      0,
+      61,
+      10,
+      0
+     ]
+    },
+    "app.up.docs-site": {
+     "$wave": [
+      1,
+      0,
+      61,
+      10,
+      0
+     ]
+    }
+   },
+   "last": {
+    "t": "@now-30",
+    "cpu": 22.5,
+    "load": 0.44,
+    "mem_used": 1127428915.2,
+    "app": {
+     "status-board": {
+      "mem": 100663296,
+      "cpu": 2.1,
+      "req": 46,
+      "s5": 0,
+      "rt": 48,
+      "hc": 200,
+      "hms": 41,
+      "state": "active"
+     },
+     "docs-site": {
+      "mem": 41943040,
+      "cpu": 2.1,
+      "req": 34,
+      "s5": 0,
+      "rt": 68,
+      "hc": 200,
+      "hms": 50,
+      "state": "static"
+     }
+    },
+    "svc": {
+     "nginx.service": {
+      "mem": 29360128
+     },
+     "mysql.service": {
+      "mem": 325058560
+     }
+    }
+   },
+   "svc_restarts_24h": {
+    "nginx.service": 0,
+    "php8.3-fpm.service": 1,
+    "mysql.service": 0
+   },
+   "collector": "active",
+   "collect_ms": 96
+  }
+ },
+ "calls": {
+  "lab-a": {
+   "ok": true,
+   "calls": [
+    {
+     "t": "@now-12",
+     "cmd": "status",
+     "args": [],
+     "res": "ok",
+     "why": null,
+     "ms": 118,
+     "u": "panel"
+    },
+    {
+     "t": "@now-14",
+     "cmd": "apps",
+     "args": [],
+     "res": "ok",
+     "why": null,
+     "ms": 36,
+     "u": "panel"
+    },
+    {
+     "t": "@now-14",
+     "cmd": "alerts",
+     "args": [],
+     "res": "ok",
+     "why": null,
+     "ms": 22,
+     "u": "panel"
+    },
+    {
+     "t": "@now-15",
+     "cmd": "jobs",
+     "args": [],
+     "res": "ok",
+     "why": null,
+     "ms": 18,
+     "u": "panel"
+    },
+    {
+     "t": "@now-16",
+     "cmd": "backups",
+     "args": [],
+     "res": "ok",
+     "why": null,
+     "ms": 41,
+     "u": "panel"
+    },
+    {
+     "t": "@now-45",
+     "cmd": "metrics",
+     "args": [
+      "1h"
+     ],
+     "res": "ok",
+     "why": null,
+     "ms": 64,
+     "u": "panel"
+    },
+    {
+     "t": "@now-300",
+     "cmd": "job-start",
+     "args": [
+      "app-deploy",
+      "notes-api"
+     ],
+     "res": "ok",
+     "why": null,
+     "ms": 90,
+     "u": "panel"
+    },
+    {
+     "t": "@now-420",
+     "cmd": "rm",
+     "args": [
+      "-rf",
+      "/"
+     ],
+     "res": "refused",
+     "why": "lệnh không nằm trong allowlist",
+     "ms": 5,
+     "u": "panel"
+    },
+    {
+     "t": "@now-900",
+     "cmd": "svc",
+     "args": [
+      "restart",
+      "nginx"
+     ],
+     "res": "ok",
+     "why": null,
+     "ms": 210,
+     "u": "panel"
+    },
+    {
+     "t": "@now-1500",
+     "cmd": "logs",
+     "args": [
+      "unit",
+      "nginx",
+      "200"
+     ],
+     "res": "ok",
+     "why": null,
+     "ms": 75,
+     "u": "panel"
+    }
+   ],
+   "filter": "all",
+   "n": 50
+  },
+  "lab-b": {
+   "ok": false,
+   "error": "lệnh không hợp lệ: calls"
+  }
+ },
+ "commands": {
+  "lab-a": {
+   "ok": true,
+   "commands": [
+    {
+     "name": "ping",
+     "group": "read",
+     "desc": "kiểm tra kết nối + quyền root"
+    },
+    {
+     "name": "version",
+     "group": "read",
+     "desc": "phiên bản vpsctl"
+    },
+    {
+     "name": "calls",
+     "group": "read",
+     "desc": "calls [1-200] [all|refused]: nhật ký gọi agent (mới nhất trước)"
+    },
+    {
+     "name": "commands",
+     "group": "read",
+     "desc": "commands: allowlist theo nhóm"
+    },
+    {
+     "name": "status",
+     "group": "read",
+     "desc": "toàn bộ trạng thái server (JSON)"
+    },
+    {
+     "name": "inventory",
+     "group": "read",
+     "desc": "kiểm kê: site nginx, supervisor, unit tự tạo, MySQL, cron, chứng chỉ, user, dấu vết panel khác"
+    },
+    {
+     "name": "audit",
+     "group": "read",
+     "desc": "kiểm tra bất thường (chỉ đọc): tiến trình lạ, user, sudo, lịch sử đăng nhập"
+    },
+    {
+     "name": "svc",
+     "group": "service",
+     "desc": "svc <start|stop|restart|reload|enable|disable> <unit>"
+    },
+    {
+     "name": "logs",
+     "group": "read",
+     "desc": "logs unit <unit> [n] | logs file <tên> [n]"
+    },
+    {
+     "name": "job-start",
+     "group": "job",
+     "desc": "job-start <loại> [tham số]: cài đặt / tinh chỉnh chạy nền"
+    },
+    {
+     "name": "job-status",
+     "group": "read",
+     "desc": "job-status <id> [offset]"
+    },
+    {
+     "name": "jobs",
+     "group": "read",
+     "desc": "20 job gần nhất"
+    },
+    {
+     "name": "backups",
+     "group": "read",
+     "desc": "database + bản backup của mọi app"
+    },
+    {
+     "name": "backup-get",
+     "group": "read",
+     "desc": "backup-get <app> <file>: tải file backup (stdout thô)"
+    },
+    {
+     "name": "backup-put",
+     "group": "app",
+     "desc": "backup-put <app> <file> <sha256>: nhận file backup qua stdin"
+    },
+    {
+     "name": "ci-key",
+     "group": "app",
+     "desc": "ci-key <app> on|off: key GitHub Actions (public key qua stdin)"
+    },
+    {
+     "name": "ci",
+     "group": "app",
+     "desc": "(key CI) ci <app> \"buildenv | deploy <sha>\""
+    },
+    {
+     "name": "metrics",
+     "group": "read",
+     "desc": "metrics <1h|6h|24h|7d>: chuỗi số liệu"
+    },
+    {
+     "name": "alerts",
+     "group": "read",
+     "desc": "cấu hình + nhật ký cảnh báo"
+    },
+    {
+     "name": "alert-config",
+     "group": "service",
+     "desc": "alert-config (JSON qua stdin)"
+    },
+    {
+     "name": "alert-test",
+     "group": "service",
+     "desc": "gửi tin thử Telegram"
+    },
+    {
+     "name": "apps",
+     "group": "read",
+     "desc": "danh sách app + trạng thái"
+    },
+    {
+     "name": "app-get",
+     "group": "read",
+     "desc": "app-get <app>: khai báo, release, deploy key"
+    },
+    {
+     "name": "app-save",
+     "group": "app",
+     "desc": "app-save (JSON qua stdin): lưu khai báo app"
+    },
+    {
+     "name": "app-buildenv",
+     "group": "read",
+     "desc": "app-buildenv <app>: file env công khai để build frontend"
+    },
+    {
+     "name": "app-upload",
+     "group": "app",
+     "desc": "app-upload <app> <release> [token] (tar.gz qua stdin): bản build static"
+    },
+    {
+     "name": "deploy-hold",
+     "group": "app",
+     "desc": "deploy-hold <app> <token>: giữ app cho một chuỗi deploy (dashboard)"
+    },
+    {
+     "name": "deploy-release",
+     "group": "app",
+     "desc": "deploy-release <app> <token>: nhả dấu deploy của chuỗi"
+    },
+    {
+     "name": "app-logs",
+     "group": "read",
+     "desc": "app-logs <app> <app|access|error> [n]"
+    },
+    {
+     "name": "app-pydiff",
+     "group": "read",
+     "desc": "app-pydiff <app> <release>: so gói Python với bản đang chạy"
+    },
+    {
+     "name": "app-power",
+     "group": "app",
+     "desc": "app-power <app> <start|stop>"
+    },
+    {
+     "name": "app-scan",
+     "group": "read",
+     "desc": "app-scan <unit>: quét app đang chạy (chỉ đọc, không trả giá trị bí mật)"
+    },
+    {
+     "name": "leftovers",
+     "group": "read",
+     "desc": "leftovers: đồ còn sót sau khi chuyển app (chỉ đọc, không trả nội dung file)"
+    },
+    {
+     "name": "trash-list",
+     "group": "read",
+     "desc": "trash-list: thùng rác (giữ 7 ngày)"
+    }
+   ],
+   "count": 34,
+   "jobs": [
+    {
+     "name": "app-activate",
+     "title": "App …: kích hoạt …"
+    },
+    {
+     "name": "app-adopt-cleanup",
+     "title": "App …: dọn unit cũ sau khi chuyển"
+    },
+    {
+     "name": "app-backup",
+     "title": "App …: backup"
+    },
+    {
+     "name": "app-ci-deploy",
+     "title": "App …: deploy từ GitHub ({1:.7})"
+    },
+    {
+     "name": "app-db-create",
+     "title": "App …: tạo database"
+    },
+    {
+     "name": "app-delete",
+     "title": "App …: gỡ (…)"
+    },
+    {
+     "name": "app-init",
+     "title": "App …: khởi tạo (user, thư mục, deploy key, Python)"
+    },
+    {
+     "name": "app-prepare",
+     "title": "App …: chuẩn bị release"
+    },
+    {
+     "name": "app-restore",
+     "title": "App …: restore … (…)"
+    },
+    {
+     "name": "app-ssl",
+     "title": "App …: chứng chỉ SSL"
+    },
+    {
+     "name": "apt-update",
+     "title": "apt update (xem gói có thể nâng cấp)"
+    },
+    {
+     "name": "backup-all",
+     "title": "Backup mọi app"
+    },
+    {
+     "name": "backup-schedule",
+     "title": "Lịch backup: …"
+    },
+    {
+     "name": "fail2ban-install",
+     "title": "Cài fail2ban (chặn dò mật khẩu SSH)"
+    },
+    {
+     "name": "flashpanel-remove",
+     "title": "Gỡ FlashPanel (giữ bản sao lưu)"
+    },
+    {
+     "name": "leftover-delete",
+     "title": "Xoá vĩnh viễn: … …"
+    },
+    {
+     "name": "leftover-trash",
+     "title": "Dọn đồ còn sót: … …"
+    },
+    {
+     "name": "monitor-install",
+     "title": "Giám sát: bật thu số liệu mỗi phút"
+    },
+    {
+     "name": "monitor-remove",
+     "title": "Giám sát: tắt thu số liệu"
+    },
+    {
+     "name": "mysql-tune",
+     "title": "MySQL: cấu hình cho RAM 2GB"
+    },
+    {
+     "name": "node-install",
+     "title": "Cài Node …"
+    },
+    {
+     "name": "pg-install",
+     "title": "Cài PostgreSQL …"
+    },
+    {
+     "name": "php-ext",
+     "title": "PHP …: cài extension"
+    },
+    {
+     "name": "php-install",
+     "title": "Cài PHP-FPM …"
+    },
+    {
+     "name": "php-tune",
+     "title": "PHP-FPM …: pool tiết kiệm RAM"
+    },
+    {
+     "name": "redis-install",
+     "title": "Cài Redis"
+    },
+    {
+     "name": "ssh-harden",
+     "title": "SSH: chỉ đăng nhập bằng key"
+    },
+    {
+     "name": "swappiness",
+     "title": "Kernel: vm.swappiness=10"
+    },
+    {
+     "name": "trash-purge",
+     "title": "Xoá vĩnh viễn khỏi thùng rác: …"
+    },
+    {
+     "name": "trash-restore",
+     "title": "Khôi phục từ thùng rác: …"
+    },
+    {
+     "name": "uv-install",
+     "title": "Cài uv (Python)"
+    }
+   ],
+   "jobs_count": 31
+  },
+  "lab-b": {
+   "ok": false,
+   "error": "lệnh không hợp lệ: commands"
+  }
+ },
+ "inventory": {
+  "lab-a": {
+   "ok": true,
+   "time": "@now-600",
+   "nginx": {
+    "ok": true,
+    "files": [
+     "/etc/nginx/sites-enabled/vpsportal-notes-api.conf",
+     "/etc/nginx/sites-enabled/vpsportal-landing.conf",
+     "/etc/nginx/sites-enabled/vpsportal-wiki.conf"
+    ],
+    "sites": [
+     {
+      "file": "/etc/nginx/sites-enabled/vpsportal-notes-api.conf",
+      "server_name": [
+       "notes.example.test"
+      ],
+      "listen": [
+       "80",
+       "443"
+      ],
+      "ssl": true,
+      "root": "/srv/apps/notes-api/current/dist",
+      "cert": "/etc/letsencrypt/live/notes.example.test/fullchain.pem",
+      "proxy_pass": [
+       "http://127.0.0.1:8100"
+      ],
+      "fastcgi_pass": [],
+      "locations": 2,
+      "enabled": true
+     },
+     {
+      "file": "/etc/nginx/sites-enabled/vpsportal-landing.conf",
+      "server_name": [
+       "landing.example.test"
+      ],
+      "listen": [
+       "80",
+       "443"
+      ],
+      "ssl": true,
+      "root": "/srv/apps/landing/current/dist",
+      "cert": "/etc/letsencrypt/live/landing.example.test/fullchain.pem",
+      "proxy_pass": [],
+      "fastcgi_pass": [],
+      "locations": 2,
+      "enabled": true
+     },
+     {
+      "file": "/etc/nginx/sites-enabled/vpsportal-wiki.conf",
+      "server_name": [
+       "wiki.example.test"
+      ],
+      "listen": [
+       "80",
+       "443"
+      ],
+      "ssl": true,
+      "root": "/srv/apps/wiki/current/dist",
+      "cert": "/etc/letsencrypt/live/wiki.example.test/fullchain.pem",
+      "proxy_pass": [
+       "http://127.0.0.1:8100"
+      ],
+      "fastcgi_pass": [],
+      "locations": 2,
+      "enabled": true
+     }
+    ]
+   },
+   "supervisor": [],
+   "units": [
+    {
+     "unit": "legacy-cron-sync.service",
+     "active": "inactive",
+     "enabled": "disabled",
+     "exec": "/usr/local/bin/sync.sh",
+     "user": "root"
+    }
+   ],
+   "mysql": {
+    "ok": true,
+    "databases": [
+     {
+      "name": "notes",
+      "tables": 7,
+      "size": 12582912
+     },
+     {
+      "name": "status",
+      "tables": 4,
+      "size": 3145728
+     }
+    ],
+    "users": [
+     {
+      "user": "notes",
+      "host": "localhost"
+     },
+     {
+      "user": "status",
+      "host": "localhost"
+     }
+    ]
+   },
+   "cron": [
+    {
+     "user": "root",
+     "line": "17 3 * * * /usr/local/bin/vpsctl collect"
+    }
+   ],
+   "certs": [
+    {
+     "name": "notes.example.test",
+     "domains": [
+      "notes.example.test"
+     ],
+     "expires": "@now+5270400"
+    },
+    {
+     "name": "landing.example.test",
+     "domains": [
+      "landing.example.test"
+     ],
+     "expires": "@now+777600"
+    },
+    {
+     "name": "wiki.example.test",
+     "domains": [
+      "wiki.example.test"
+     ],
+     "expires": "@now+3456000"
+    }
+   ],
+   "users": [
+    {
+     "user": "root",
+     "uid": 0,
+     "home": "/root",
+     "shell": "/bin/bash",
+     "login": true
+    },
+    {
+     "user": "panel",
+     "uid": 1001,
+     "home": "/home/panel",
+     "shell": "/bin/bash",
+     "login": true
+    }
+   ],
+   "ssh_keys": [
+    {
+     "user": "panel",
+     "type": "ssh-ed25519",
+     "comment": "dashboard@lab",
+     "fingerprint": "SHA256:Zm9yLXNjcmVlbnNob3RzLW9ubHktbm90LWEtcmVhbC1maW5nZXJwcmludA",
+     "options": "restrict"
+    }
+   ],
+   "ufw": {
+    "active": true,
+    "rules": [
+     {
+      "to": "22/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     },
+     {
+      "to": "80/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     },
+     {
+      "to": "443/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     }
+    ]
+   },
+   "certbot": {
+    "timer": "active",
+    "renewal": [
+     {
+      "name": "notes.example.test",
+      "authenticator": "nginx",
+      "installer": "nginx"
+     }
+    ]
+   },
+   "apt_sources": [
+    {
+     "file": "/etc/apt/sources.list.d/nodesource.list",
+     "urls": [
+      "https://deb.nodesource.example.test/node_20.x"
+     ]
+    }
+   ],
+   "panel": {
+    "units": [],
+    "procs": [],
+    "paths": [],
+    "users": [],
+    "ports": []
+   }
+  },
+  "lab-b": {
+   "ok": true,
+   "time": "@now-600",
+   "nginx": {
+    "ok": true,
+    "files": [
+     "/etc/nginx/sites-enabled/vpsportal-docs-site.conf",
+     "/etc/nginx/sites-enabled/vpsportal-status-board.conf"
+    ],
+    "sites": [
+     {
+      "file": "/etc/nginx/sites-enabled/vpsportal-docs-site.conf",
+      "server_name": [
+       "docs.example.test"
+      ],
+      "listen": [
+       "80",
+       "443"
+      ],
+      "ssl": true,
+      "root": "/srv/apps/docs-site/current/dist",
+      "cert": "/etc/letsencrypt/live/docs.example.test/fullchain.pem",
+      "proxy_pass": [],
+      "fastcgi_pass": [],
+      "locations": 2,
+      "enabled": true
+     },
+     {
+      "file": "/etc/nginx/sites-enabled/vpsportal-status-board.conf",
+      "server_name": [
+       "status.example.test"
+      ],
+      "listen": [
+       "80",
+       "443"
+      ],
+      "ssl": true,
+      "root": "/srv/apps/status-board/current/dist",
+      "cert": "/etc/letsencrypt/live/status.example.test/fullchain.pem",
+      "proxy_pass": [
+       "http://127.0.0.1:8100"
+      ],
+      "fastcgi_pass": [],
+      "locations": 2,
+      "enabled": true
+     }
+    ]
+   },
+   "supervisor": [],
+   "units": [
+    {
+     "unit": "legacy-cron-sync.service",
+     "active": "inactive",
+     "enabled": "disabled",
+     "exec": "/usr/local/bin/sync.sh",
+     "user": "root"
+    }
+   ],
+   "mysql": {
+    "ok": true,
+    "databases": [
+     {
+      "name": "notes",
+      "tables": 7,
+      "size": 12582912
+     },
+     {
+      "name": "status",
+      "tables": 4,
+      "size": 3145728
+     }
+    ],
+    "users": [
+     {
+      "user": "notes",
+      "host": "localhost"
+     },
+     {
+      "user": "status",
+      "host": "localhost"
+     }
+    ]
+   },
+   "cron": [
+    {
+     "user": "root",
+     "line": "17 3 * * * /usr/local/bin/vpsctl collect"
+    }
+   ],
+   "certs": [
+    {
+     "name": "docs.example.test",
+     "domains": [
+      "docs.example.test"
+     ],
+     "expires": "@now+5270400"
+    },
+    {
+     "name": "status.example.test",
+     "domains": [
+      "status.example.test"
+     ],
+     "expires": "@now+777600"
+    }
+   ],
+   "users": [
+    {
+     "user": "root",
+     "uid": 0,
+     "home": "/root",
+     "shell": "/bin/bash",
+     "login": true
+    },
+    {
+     "user": "panel",
+     "uid": 1001,
+     "home": "/home/panel",
+     "shell": "/bin/bash",
+     "login": true
+    }
+   ],
+   "ssh_keys": [
+    {
+     "user": "panel",
+     "type": "ssh-ed25519",
+     "comment": "dashboard@lab",
+     "fingerprint": "SHA256:Zm9yLXNjcmVlbnNob3RzLW9ubHktbm90LWEtcmVhbC1maW5nZXJwcmludA",
+     "options": "restrict"
+    }
+   ],
+   "ufw": {
+    "active": true,
+    "rules": [
+     {
+      "to": "22/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     },
+     {
+      "to": "80/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     },
+     {
+      "to": "443/tcp",
+      "action": "ALLOW",
+      "from": "Anywhere"
+     }
+    ]
+   },
+   "certbot": {
+    "timer": "active",
+    "renewal": [
+     {
+      "name": "docs.example.test",
+      "authenticator": "nginx",
+      "installer": "nginx"
+     }
+    ]
+   },
+   "apt_sources": [
+    {
+     "file": "/etc/apt/sources.list.d/nodesource.list",
+     "urls": [
+      "https://deb.nodesource.example.test/node_20.x"
+     ]
+    }
+   ],
+   "panel": {
+    "units": [],
+    "procs": [],
+    "paths": [],
+    "users": [],
+    "ports": []
+   }
+  }
+ },
+ "audit": {
+  "*": {
+   "ok": true,
+   "suspicious": [
+    {
+     "pid": 4242,
+     "user": "www-data",
+     "exe": "/usr/sbin/nginx (deleted)",
+     "argv": "nginx: worker process",
+     "started": "@now-86400",
+     "parent": "/usr/sbin/nginx (pid 812)",
+     "reasons": [
+      "file chạy đã bị xóa"
+     ],
+     "ports": [],
+     "level": "low"
+    }
+   ],
+   "users": [
+    {
+     "user": "root",
+     "uid": 0,
+     "home": "/root",
+     "shell": "/bin/bash",
+     "login": true,
+     "groups": [
+      "root"
+     ],
+     "sudo": true,
+     "password": "đã khóa",
+     "keys": 1,
+     "lastlog": "192.0.2.50 Mon Jan 1 08:12:44 2026",
+     "home_ctime": "@now-7776000",
+     "procs": 18,
+     "proc_names": []
+    },
+    {
+     "user": "panel",
+     "uid": 1001,
+     "home": "/home/panel",
+     "shell": "/bin/bash",
+     "login": true,
+     "groups": [
+      "panel"
+     ],
+     "sudo": false,
+     "password": "đã khóa",
+     "keys": 1,
+     "lastlog": "192.0.2.50 Mon Jan 1 09:29:10 2026",
+     "home_ctime": "@now-5184000",
+     "procs": 0,
+     "proc_names": []
+    }
+   ],
+   "sudoers": [
+    {
+     "file": "/etc/sudoers.d/vpsportal",
+     "line": "panel ALL=(root) NOPASSWD: /usr/local/bin/vpsctl"
+    }
+   ],
+   "logins": [
+    "2026-01-01T09:29:10+00:00 lab sshd[1920]: Accepted publickey for panel from 192.0.2.50 port 51322 ssh2"
+   ],
+   "failed_logins_24h": 7,
+   "panel_units": {}
+  }
+ },
+ "leftovers": {
+  "lab-a": {
+   "ok": true,
+   "items": [
+    {
+     "type": "unit",
+     "id": "legacy-notes",
+     "rule": "unit-adopted",
+     "app": "notes-api",
+     "path": "/etc/systemd/system/legacy-notes.service",
+     "points_to": [
+      "/srv/old/notes"
+     ],
+     "size": 4096,
+     "owner": "root",
+     "mtime": "@now-1728000",
+     "refs": [],
+     "blocks": [],
+     "warn": null,
+     "fits_trash": true
+    },
+    {
+     "type": "dir",
+     "id": "notes-api",
+     "rule": "adopt-dir",
+     "app": "notes-api",
+     "path": "/srv/old/notes",
+     "points_to": [
+      "/srv/old/notes"
+     ],
+     "size": 671088640,
+     "owner": "app-notes-api",
+     "mtime": "@now-1728000",
+     "refs": [
+      "/etc/nginx/sites-enabled/old-notes.conf"
+     ],
+     "blocks": [],
+     "warn": "Thư mục còn chứa file .env",
+     "fits_trash": true
+    },
+    {
+     "type": "backup",
+     "id": "wiki-old",
+     "rule": "orphan-backup",
+     "app": null,
+     "path": "/var/backups/vpsportal/wiki-old",
+     "points_to": [
+      "/var/backups/vpsportal/wiki-old"
+     ],
+     "size": 2147483648,
+     "owner": "root",
+     "mtime": "@now-3456000",
+     "refs": [],
+     "blocks": [],
+     "warn": null,
+     "fits_trash": false
+    }
+   ]
+  },
+  "lab-b": {
+   "ok": false,
+   "error": "lệnh không hợp lệ: leftovers"
+  }
+ },
+ "trash": {
+  "lab-a": {
+   "ok": true,
+   "free": 9663676416,
+   "items": [
+    {
+     "id": "20251229-101500-ab12",
+     "type": "vhost",
+     "item_id": "old-notes",
+     "rule": "vhost-adopted",
+     "app": "notes-api",
+     "original_path": "/etc/nginx/sites-available/old-notes.conf",
+     "size": 2048,
+     "time": "@now-172800",
+     "expires_at": "@now+432000",
+     "archive_size": 1024
+    }
+   ]
+  },
+  "lab-b": {
+   "ok": false,
+   "error": "lệnh không hợp lệ: trash-list"
+  }
+ },
+ "logs": {
+  "*": {
+   "ok": true,
+   "source": "journalctl -u nginx",
+   "text": "2026-01-01T09:30:02+00:00 lab nginx[812]: signal process started\n"
+  }
+ },
+ "app-logs": {
+  "*": {
+   "ok": true,
+   "text": "2026-01-01T09:31:12+00:00 lab app-notes-api[1544]: GET /health 200 3ms\n2026-01-01T09:31:42+00:00 lab app-notes-api[1544]: GET /api/notes 200 18ms\n"
+  }
+ },
+ "app-scan": {
+  "*": {
+   "ok": true,
+   "unit": "legacy-notes.service",
+   "unit_text": "[Service]\nExecStart=/srv/old/notes/venv/bin/python main.py --port 8100\n",
+   "state": {
+    "ActiveState": "active",
+    "SubState": "running"
+   },
+   "workdir": "/srv/old/notes",
+   "ports": [
+    "8100"
+   ],
+   "sites": [],
+   "names": []
+  }
+ },
+ "ljob": {
+  "*": {
+   "ok": true,
+   "state": "done",
+   "code": 0,
+   "text": "",
+   "offset": 0
+  }
+ }
+}
