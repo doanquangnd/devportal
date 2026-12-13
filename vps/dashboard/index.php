@@ -453,8 +453,12 @@ if ($act !== '') {
 </svg>
 <a class="skip" href="#main">Bỏ qua menu</a>
 <aside class="sidebar" id="sidebar" aria-label="Điều hướng">
-  <div class="brand"><span class="logo" aria-hidden="true">VP</span>
-    <span class="brand-t"><span class="brand-name">VPS Portal</span><span class="brand-host mono"><?= htmlspecialchars(PORTAL_HOST) ?></span></span></div>
+  <div class="side-head">
+    <div class="brand"><span class="logo" aria-hidden="true">VP</span>
+      <span class="brand-t"><span class="brand-name">VPS Portal</span><span class="brand-host mono"><?= htmlspecialchars(PORTAL_HOST) ?></span></span></div>
+    <button type="button" class="menubtn" id="menubtn" aria-expanded="false" aria-controls="side-menu"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg><span>Menu</span></button>
+  </div>
+  <div class="side-menu" id="side-menu">
   <div class="navgroup">Toàn bộ</div>
   <nav id="nav-global" aria-label="Toàn bộ">
     <a data-page="overview" href="#"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-grid"></use></svg><span class="nav-label">Tổng quan</span></a>
@@ -479,12 +483,11 @@ if ($act !== '') {
   </nav>
   </div>
   <div class="side-foot muted small">SSH bằng user <span class="mono"><?= htmlspecialchars(PANEL_USER) ?></span>, chỉ được chạy <span class="mono">sudo -n vpsctl</span>.</div>
+  </div><!-- #side-menu -->
 </aside>
-<div class="scrim" id="scrim" hidden></div>
 <div class="content" id="main" tabindex="-1">
 <header>
   <div class="top">
-    <button type="button" class="menubtn icon" id="menubtn" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     <div class="titles">
       <h1 id="page-title">VPS Portal</h1>
       <p class="page-desc" id="page-desc"></p>

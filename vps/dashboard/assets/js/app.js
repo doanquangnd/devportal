@@ -35,7 +35,7 @@ function route() {
   if (!servers.length) {
     selectServer(null);
     showSub('servers');
-    renderSetup(); renderNav(); setTitle(); setSidebar(false);
+    renderSetup(); renderNav(); setTitle(); setMenu(false);
     return;
   }
   const known = (id) => servers.some((s) => s.id === id);
@@ -51,18 +51,24 @@ function route() {
   if (fresh && r.page !== 'overview' && r.page !== 'apps') fetchApps();   // cần danh sách app cho liên kết Git & deploy
   renderNav();
   setTitle();
-  setSidebar(false);
+  setMenu(false);
 }
 window.addEventListener('hashchange', () => { if (location.hash === '' || REROUTE.test(location.hash)) route(); });
 
 /* ---------- sidebar ---------- */
-function setSidebar(open) {
-  document.body.classList.toggle('nav-open', open);
-  $('#scrim').hidden = !open;
+/** Mở / đóng menu xếp chồng trên đầu trang (chỉ có tác dụng dưới 820px, D-01); nút Menu báo trạng thái qua aria-expanded. */
+function setMenu(open) {
+  $('#sidebar').classList.toggle('open', open);
+  $('#menubtn').setAttribute('aria-expanded', String(open));
 }
-$('#menubtn').addEventListener('click', () => setSidebar(!document.body.classList.contains('nav-open')));
-$('#scrim').addEventListener('click', () => setSidebar(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setSidebar(false); $('#srv-menu').open = false; } });
+$('#menubtn').addEventListener('click', () => setMenu(!$('#sidebar').classList.contains('open')));
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const wasOpen = $('#sidebar').classList.contains('open');
+  $('#srv-switch').open = false;
+  $('#srv-menu').open = false;
+  if (wasOpen) { setMenu(false); $('#menubtn').focus(); }
+});
 
 /** Chọn server làm việc (null: chưa có server nào). Đổi server thì xoá sạch trạng thái của server cũ. */
 function selectServer(id) {

@@ -174,8 +174,10 @@ button.tag{cursor:pointer;height:auto;border:0}
 .srv-opt:hover{background:var(--hover);text-decoration:none}
 .srv-opt[aria-current=true]{background:var(--sel-row)}
 .srv-add{color:var(--action);border-top:1px solid var(--line);border-radius:0 0 8px 8px;margin-top:4px}
-.scrim{position:fixed;inset:0;background:rgb(0 0 0 / .4);z-index:15}
-.menubtn{display:none}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.side-menu{display:flex;flex-direction:column;flex:1;min-height:0}
+.menubtn{display:none;flex:none;background:var(--menu-hover);color:var(--menu-ink);border-color:var(--menu-line)}
+.menubtn:hover:not(:disabled){background:var(--menu-sel)}
 
 /* ---------- đầu trang ---------- */
 .content{flex:1;min-width:0;display:flex;flex-direction:column}
@@ -328,10 +330,16 @@ pre.log,#con-out{background:var(--log-bg);color:var(--log-ink);padding:12px 16px
 @keyframes toastin{from{opacity:0;transform:translateY(8px)}}
 
 /* ---------- màn hình nhỏ ---------- */
-@media (max-width: 900px){
-  .sidebar{position:fixed;left:0;top:0;transform:translateX(-105%);transition:transform 150ms var(--ease);box-shadow:var(--shadow-pop)}
-  body.nav-open .sidebar{transform:none}
+/* dưới 820px (D-01): menu xếp chồng phía trên trang, thu lại sau nút "Menu"; không có lớp phủ */
+@media (max-width: 820px){
+  body{flex-direction:column}
+  .sidebar{position:static;width:auto;flex:none;height:auto;overflow:visible;padding:12px 16px;border-right:0;border-bottom:1px solid var(--menu-line)}
   .menubtn{display:inline-flex}
+  .side-menu{display:none;padding-top:8px}
+  .sidebar.open .side-menu{display:flex}
+  .brand{padding-bottom:0}
+  header{padding:20px 16px 0}
+  main{padding:20px 16px 32px}
 }
 @media (max-width: 640px){
   header{padding:16px 12px 0}
@@ -354,7 +362,7 @@ pre.log,#con-out{background:var(--log-bg);color:var(--log-ink);padding:12px 16px
 @media (pointer: coarse){
   button,.btn,button.sm,.btn.sm,input[type=text],input[type=number],input[type=password],select{min-height:44px}
   button.sm.icon,.btn.sm.icon{width:44px}
-  .sidebar nav a{min-height:44px}
+  .sidebar nav a,.srv-switch>summary,.srv-opt,.menubtn{min-height:44px}
   .segs .seg{min-height:44px}
 }
 @media (prefers-reduced-motion: reduce){
