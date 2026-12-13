@@ -24,8 +24,8 @@
 - [ ] **UI-09**: Pages not drawn in the spec (Dịch vụ, Cài phần mềm, Backup, Bảo mật & kiểm kê, Job) and confirm dialogs use the same system
 - [ ] **UI-10**: Spec mock data is replaced by real data from each server; nothing in the UI is hard-coded sample data
 - [x] **AGLOG-01**: Agent records each call (time, OK / refused, command, refusal reason) and the dashboard shows recent calls on Máy chủ & kết nối
-- [ ] **MON-01**: Collector records RAM per component/cgroup (system, MySQL, nginx + PHP-FPM, each app, cache) for the Website & app RAM bar and the Giám sát chart
-- [ ] **MON-02**: Alert rules (site down 3×, RAM > 90% 5 min, disk > 85%, service stopped, SSL < 14 days, deploy failed/rolled back) each have an on/off switch, plus "Gửi thử tin nhắn"
+- [x] **MON-01**: Collector records RAM per component/cgroup (system, MySQL, nginx + PHP-FPM, each app, cache) for the Website & app RAM bar and the Giám sát chart
+- [x] **MON-02**: Alert rules (site down 3×, RAM > 90% 5 min, disk > 85%, service stopped, SSL < 14 days, deploy failed/rolled back) each have an on/off switch, plus "Gửi thử tin nhắn"
 
 ### App power & deploy UX from spec (APP / DEPL / SRV)
 
@@ -214,8 +214,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | UI-09 | Phase 01.1 | Pending |
 | UI-10 | Phase 01.1 | Pending |
 | AGLOG-01 | Phase 01.1 | Complete |
-| MON-01 | Phase 01.1 | Pending |
-| MON-02 | Phase 01.1 | Pending |
+| MON-01 | Phase 01.1 | Complete |
+| MON-02 | Phase 01.1 | Complete |
 | APP-01 | Phase 2 | Pending |
 | DEPL-04 | Phase 2 | Pending |
 | DEPL-05 | Phase 2 | Pending |
