@@ -27,7 +27,7 @@ import tempfile
 import time
 
 VERSION = "0.10.0"
-FEATURES = ["calls", "commands", "ram", "app-1h"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
+FEATURES = ["calls", "commands", "ram", "app-1h", "alert-rules"]   # khả năng mới agent báo cho dashboard; bản cũ (0.9.0) không có khóa này
 STATE_DIR = os.environ.get("VPSCTL_STATE", "/var/lib/vpsctl")   # đổi được khi test (sudo env_reset xóa biến này)
 CGROUP_ROOT = os.environ.get("VPSCTL_CGROUP_ROOT", "/sys/fs/cgroup")   # gốc cgroup v2; đổi được khi test
 
@@ -1354,6 +1354,10 @@ def cmd_jobs(args):
         if RE_JOB.match(jid):
             d = json.loads(read(m, "{}"))
             d["state"], d["code"] = job_state(jid)
+            try:   # giờ kết thúc = mtime của file .exit; job đang chạy chưa có
+                d["end"] = int(os.stat(job_paths(jid)[2]).st_mtime)
+            except OSError:
+                d["end"] = None
             res.append(d)
     return {"jobs": res}
 
@@ -2258,6 +2262,7 @@ def app_summary(s):
            "type": "+".join(x for x in ("static" if s["static"] else "", "python" if s["python"] else "") if x),
            "active": rel, "port": st.get("port"), "adopted": st.get("adopted"), "ssl": has_cert(s["domain"]),
            "release": None, "state": None, "memory": None}
+    res["ssl_days"] = cert_days(s["domain"]) if res["ssl"] else None   # số ngày còn lại của chứng chỉ (một lần openssl)
     if rel:
         m = json.loads(read(app_dir(s["name"], "releases", rel, ".vpsportal-release.json"), "{}") or "{}")
         res["release"] = {"id": rel, "sha": m.get("sha"), "subject": m.get("subject"), "time": m.get("time")}
@@ -3090,22 +3095,37 @@ ALERT_DEFAULTS = {
     "enabled": False, "telegram_token": "", "chat_id": "",
     "ram_avail_pct": 10,      # RAM còn trống < x% liên tục 5 phút
     "swap_pct": 80,           # swap dùng > x% liên tục 10 phút
-    "disk_pct": 90,           # ổ / dùng > x%
+    "disk_pct": 85,           # ổ / dùng > x% (D-02; server đã lưu alert.json giữ giá trị đã lưu)
     "cpu_pct": 95,            # CPU > x% liên tục 15 phút
     "down_minutes": 3,        # app không phản hồi (000/5xx) liên tục n phút
     "ssl_days": 14,           # chứng chỉ còn < n ngày
     "remind_hours": 6,        # nhắc lại khi lỗi kéo dài
+    # từng luật có thể tắt riêng từ dashboard; tắt thì không báo và không giữ cảnh báo đang bật
+    "rules": {"site": True, "ram": True, "disk": True, "svc": True, "ssl": True, "job": True, "swap": True, "cpu": True},
 }
 RE_ACCESS = re.compile(r'" (\d{3}) \d+ "[^"]*" "[^"]*"(?: rt=([\d.]+))?')
 
 
 def alert_cfg():
-    c = dict(ALERT_DEFAULTS)
+    c = copy.deepcopy(ALERT_DEFAULTS)   # sao sâu: sửa rules của kết quả không được đổi ALERT_DEFAULTS
     try:
-        c.update(json.loads(read(ALERT_CFG, "{}") or "{}"))
+        saved = json.loads(read(ALERT_CFG, "{}") or "{}")
     except ValueError:
-        pass
+        saved = {}
+    if isinstance(saved, dict):
+        rules = saved.pop("rules", None)
+        c.update(saved)
+        if isinstance(rules, dict):   # gộp từng luật: file cũ chưa có luật nào thì giữ mặc định bật
+            for k in c["rules"]:
+                if k in rules:
+                    c["rules"][k] = bool(rules[k])
     return c
+
+
+def rule_of(key):
+    """Nhóm luật của một khóa điều kiện cảnh báo (khóa luật trong cfg["rules"])."""
+    head = key.split(":", 1)[0]
+    return {"app": "site", "proc": "svc"}.get(head, head)
 
 
 def all_specs():
@@ -3376,6 +3396,8 @@ def fmt_b(n):
 def run_alerts(s, st):
     cfg = alert_cfg()
     conds, host = alert_conditions(s, cfg, st)
+    # lọc luật đã tắt sau khi alert_conditions chạy xong (hàm đó cập nhật state ssl/jobs_seen, bật lại luật sẽ không báo lại job cũ)
+    conds = [c for c in conds if cfg["rules"].get(rule_of(c[0]), True)]
     act = st.setdefault("alerts", {})
     msgs = []
     now = s["t"]
@@ -3604,6 +3626,16 @@ def cmd_alert_config(args):
         cfg["chat_id"] = str(d["chat_id"])
     if "enabled" in d:
         cfg["enabled"] = bool(d["enabled"])
+    if "rules" in d:   # cập nhật từng phần: {"rules": {"ram": false}} chỉ đổi luật ram
+        r = d["rules"]
+        if not isinstance(r, dict):
+            raise Refused("rules: phải là object")
+        bad = sorted(str(k) for k in r if k not in ALERT_DEFAULTS["rules"])
+        if bad:
+            raise Refused("rules: khóa lạ %s" % ", ".join(bad[:5]))
+        if not all(isinstance(v, bool) for v in r.values()):
+            raise Refused("rules: giá trị phải là true/false")
+        cfg["rules"].update(r)
     lim = {"ram_avail_pct": (1, 50), "swap_pct": (10, 100), "disk_pct": (50, 99), "cpu_pct": (50, 100),
            "down_minutes": (1, 60), "ssl_days": (1, 60), "remind_hours": (1, 72)}
     for k, (lo, hi) in lim.items():
