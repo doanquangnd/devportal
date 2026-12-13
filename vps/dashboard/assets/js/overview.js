@@ -3,6 +3,9 @@
 import { $, ago, esc, fmtBytes, get, pct, svcLabel, svcLevel, tag } from './core.js';
 import { appCmd, appState, fetchApps } from './apps.js';
 import { adoptRunning, JOB_STATE } from './manage.js';
+import { agentInfo } from './agent.js';
+import { barLevel, barSvg, fleetState } from './fleet.js';
+import { href as routeHref } from './router.js';
 
 let ctx = null;          // { cur(), status(), href(sub, app) }
 let x = {};              // { apps, alerts, jobs, backups } của server đang xem
@@ -115,8 +118,42 @@ function renderJobs() {
     : '<div class="muted">Chưa có job nào.</div>');
 }
 
+/* ---------- thẻ server (Tổng quan, mọi server) ---------- */
+/** Một thanh có nhãn: CPU / RAM / Đĩa. Chưa có số thì chỉ hiện dấu gạch. */
+function barRow(label, p) {
+  const known = p != null && Number.isFinite(p);
+  return `<div class="ov-bar"><span class="ov-bar-l">${esc(label)}</span>${known ? barSvg(p, label) : '<span class="bar"></span>'}`
+    + `<span class="ov-bar-v mono${known && barLevel(p) ? ' ' + barLevel(p) : ''}">${known ? p + '%' : '–'}</span></div>`;
+}
+
+/** Thẻ của một server từ bản ghi fleet `rec` (xem fleet.js). Server mất kết nối: thẻ mờ, giữ số liệu lưu, ghi "lần cuối …". */
+export function serverCard(srv, rec) {
+  const st = rec?.status || null;
+  const live = rec?.live === true;
+  const dead = rec?.live === false;
+  const root = st?.disks?.find((k) => k.mount === '/') || st?.disks?.[0];
+  const ai = agentInfo(st);
+  const conn = live ? tag('ok', 'Kết nối') : dead ? tag('bad', 'Mất kết nối') : tag('unk', 'Đang kết nối');
+  const lat = live ? (st?._ms != null ? `<span class="mono">${esc(st._ms)} ms</span>` : '')
+    : dead ? `<span class="muted">${st?.time ? 'lần cuối ' + esc(ago(st.time)) : 'chưa có số liệu lưu'}</span>` : '';
+  return `<article class="ov-card${dead ? ' dim' : ''}" data-srv="${esc(srv.id)}">
+    <header class="ov-card-head"><div class="ov-card-t"><a class="ov-card-name" href="${esc(routeHref('monitor', { srv: srv.id }))}">${esc(srv.name)}</a>
+      <div class="mono small muted">${esc(srv.host)}:${esc(srv.port)}</div></div>${conn}</header>
+    <div class="ov-bars">${barRow('CPU', st?.cpu ? st.cpu.pct : null)}${barRow('RAM', st?.mem ? pct(st.mem.used, st.mem.total) : null)}${barRow('Đĩa', root ? pct(root.used, root.total) : null)}</div>
+    <footer class="ov-card-foot"><span>${rec?.apps ? rec.apps.length : '–'} app</span>
+      <span>vpsctl <span class="mono">${esc(ai.version || '–')}</span>${ai.old && !ai.unknown ? ' ' + tag('warn', 'cũ') : ''}</span>${lat ? `<span>${lat}</span>` : ''}</footer></article>`;
+}
+
+function renderCards() {
+  const box = $('#ov-cards');
+  const list = ctx.servers?.() || [];
+  const st = fleetState();
+  box.innerHTML = list.map((s) => serverCard(s, st[s.id])).join('');
+}
+
 export function renderOverview() {
   if (!ctx?.cur()) return;
+  renderCards();
   renderAttention();
   renderApps();
   renderJobs();
@@ -149,7 +186,8 @@ export async function loadOverview(force = false) {
 
 export function initOverview(c) {
   ctx = c;
-  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'overview') loadOverview(); });
+  document.addEventListener('vps:fleet', () => renderCards());
+  document.addEventListener('vps:sub', (e) => { if (e.detail.sub === 'overview') { renderCards(); loadOverview(); } });
   document.addEventListener('vps:apps', (e) => { if (loadedFor === ctx.cur()) { x.apps = e.detail; renderOverview(); } });
   $('[data-pane=overview]').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ov]');

@@ -8,7 +8,8 @@ import { initOverview, loadOverview, renderOverview } from './overview.js';
 import { initAppPage, resetAppPage } from './apppage.js';
 import { agentInfo, AGENT_MIN } from './agent.js';
 import { icon } from './icons.js';
-import { gitDeployHref, href as routeHref, parseHash } from './router.js';
+import { GLOBAL_PAGES, gitDeployHref, href as routeHref, parseHash } from './router.js';
+import { fleetAge, loadFleet, startFleetTimer } from './fleet.js';
 
 let servers = [], pubkey = null, installer = null;
 let cur = null;          // id server đang chọn (nhớ trong localStorage vps.srv, kể cả khi đang ở trang toàn bộ)
@@ -47,6 +48,7 @@ function route() {
   if (r.page === 'app' && r.app) store.set('vps.lastApp.' + id, r.app);
   $('#page-primary').innerHTML = '';
   showSub(r.page, r.app, r.tab);
+  if (GLOBAL_PAGES.includes(r.page) && fleetAge() > 10000) loadFleet(servers);   // trang toàn bộ: nạp mọi server (nạp gần đây thì dùng lại)
   if (r.page === 'servers') { renderSetup(); if (r.add) $('#srvForm').name.focus(); }
   if (fresh && r.page !== 'overview' && r.page !== 'apps') fetchApps();   // cần danh sách app cho liên kết Git & deploy
   renderNav();
@@ -366,7 +368,8 @@ $('#srvForm').addEventListener('submit', async (e) => {
 $('#reload').addEventListener('click', () => {
   loadStatus();
   const r = parseHash();
-  if (currentSub() === 'app') document.dispatchEvent(new CustomEvent('vps:app-changed', { detail: r.app }));
+  if (GLOBAL_PAGES.includes(currentSub())) loadFleet(servers);
+  else if (currentSub() === 'app') document.dispatchEvent(new CustomEvent('vps:app-changed', { detail: r.app }));
   else if (currentSub() !== 'overview') showSub(currentSub(), r.app, r.tab);
 });
 function schedule() {
@@ -380,10 +383,11 @@ initApps({ cur: () => cur, href: (sub, app) => href(sub, app), status: curStatus
 initAppPage({ cur: () => cur, href: (sub, app) => href(sub, app) });
 initMonitor({ cur: () => cur });
 initBackup({ cur: () => cur });
-initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app) });
+initOverview({ cur: () => cur, status: curStatus, href: (sub, app) => href(sub, app), servers: () => servers });
 
 (async () => {
   try { await loadServers(); } catch (e) { toast('Không tải được danh sách server: ' + e.message, 'bad'); }
   route();
   schedule();
+  startFleetTimer(() => $('#auto').checked && GLOBAL_PAGES.includes(currentSub()));
 })();
