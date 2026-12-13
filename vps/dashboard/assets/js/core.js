@@ -58,8 +58,8 @@ export function toast(msg, type = 'ok', ms) {
   if (box.parentNode !== host) host.appendChild(box);
   const t = document.createElement('div');
   t.className = 'toast ' + type;
-  const icon = { ok: '✓', bad: '✕', warn: '▲', info: 'ℹ' }[type] || '';
-  t.innerHTML = `<span class="ti">${icon}</span><span class="tm"></span><button type="button" class="tx" aria-label="Đóng">×</button>`;
+  const ic = icon({ ok: 'check-circle', bad: 'x-circle', warn: 'triangle-alert', info: 'info-circle' }[type] || '');
+  t.innerHTML = `<span class="ti" aria-hidden="true">${ic}</span><span class="tm"></span><button type="button" class="tx" aria-label="Đóng">×</button>`;
   // server thường đã ghi ✔/✘ ở đầu: bỏ để không lặp với biểu tượng của toast
   t.querySelector('.tm').textContent = String(msg ?? '').replace(/^\s*[✔✘✓✕]\s*/, '').slice(0, 600);
   const close = () => { t.classList.add('out'); setTimeout(() => t.remove(), 250); };
@@ -95,7 +95,7 @@ export function ask(o) {
   const para = (s) => String(s).split('\n').filter((x) => x.trim()).map((x) => `<p>${esc(x)}</p>`).join('');
   d.classList.toggle('is-danger', danger);
   d.innerHTML = `<form method="dialog">
-    <div class="ask-head">${danger ? '<span class="ask-ic" aria-hidden="true">!</span>' : ''}<h2 id="ask-t">${esc(title)}</h2></div>
+    <div class="ask-head">${danger ? `<span class="ask-ic" aria-hidden="true">${icon('triangle-alert')}</span>` : ''}<h2 id="ask-t">${esc(title)}</h2></div>
     <div id="ask-b" class="ask-body">${para(body)}
       ${impact.length ? `<div class="ask-impact"><div class="small muted">Ảnh hưởng</div><ul>${impact.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${typed ? `<label class="fld"><span>Gõ <b class="mono">${esc(typed)}</b> để xác nhận</span><input type="text" id="ask-typed" autocomplete="off" spellcheck="false"></label>` : ''}</div>

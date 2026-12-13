@@ -1,5 +1,6 @@
 /* VPS Portal: trang của một server — dịch vụ (thao tác, log), cài phần mềm, kiểm kê, job; console + khay việc. */
 import { $, $$, ago, ask, esc, fmtBytes, get, post, svcLabel, svcLevel, tag, toast, toastResult } from './core.js';
+import { icon } from './icons.js';
 import { LEFTOVER_LABEL, askDelete, askPurge, askRestore, askTrash, canDelete, canTrash, deleteParams, oldAgent, purgeParams } from './leftovers.js';
 
 let ctx = null;          // { cur(), status(), reload() } do app.js cung cấp
@@ -117,14 +118,14 @@ function renderTray() {
   if (!list.length) return;
   const run = list.filter((x) => x.state === 'running').length;
   const fail = list.filter((x) => x.state === 'failed').length;
-  const icon = (x) => (x.state === 'running' ? '<span class="spin" aria-hidden="true"></span>' : tag(x.state === 'done' ? 'ok' : 'bad', ''));
+  const stateIcon = (x) => (x.state === 'running' ? '<span class="spin" aria-hidden="true"></span>' : tag(x.state === 'done' ? 'ok' : 'bad', ''));
   box.className = 'tray' + (trayOpenUi ? ' open' : '');
   box.innerHTML = `<button type="button" class="tray-head" data-tray="toggle" aria-expanded="${trayOpenUi}">
       ${run ? '<span class="spin" aria-hidden="true"></span>' : tag(fail ? 'bad' : 'ok', '')}
       <span>${run ? `${run} việc đang chạy` : fail ? `${fail} việc lỗi` : 'Việc đã xong'}</span>
-      <span class="muted small">${list.length}</span><span class="chev" aria-hidden="true">${trayOpenUi ? '▾' : '▴'}</span></button>
+      <span class="muted small">${list.length}</span>${icon('chevron-down', 'chev')}</button>
     ${trayOpenUi ? `<ul class="tray-list">${list.map((x) => `<li class="${x.state}">
-        <button type="button" class="tray-item" data-open="${esc(x.key)}">${icon(x)}
+        <button type="button" class="tray-item" data-open="${esc(x.key)}">${stateIcon(x)}
           <span class="tray-t"><span class="tray-title">${esc(x.title)}</span>
           <span class="muted small">${x.state === 'running' ? 'đã chạy ' + dur(Date.now() - x.t0) : (x.state === 'done' ? 'xong' : 'lỗi') + ' · ' + dur(x.t1 - x.t0)}</span></span></button>
         ${x.state !== 'running' ? `<button type="button" class="sm icon tray-x" data-dismiss="${esc(x.key)}" aria-label="Bỏ khỏi khay: ${esc(x.title)}">×</button>` : ''}</li>`).join('')}</ul>
@@ -434,7 +435,7 @@ async function trashPurge(tid) {
 }
 
 /* nhóm thu gọn: tiêu đề + số lượng + trạng thái; mở sẵn khi có điều cần xem */
-const sec = (title, count, status, html, open = false) => `<details class="sec"${open ? ' open' : ''}><summary><span class="sec-t">${title}</span>${count != null ? `<span class="muted small">${count}</span>` : ''}<span class="sec-s">${status || ''}</span></summary><div class="sec-b">${html}</div></details>`;
+const sec = (title, count, status, html, open = false) => `<details class="sec"${open ? ' open' : ''}><summary>${icon('chevron-down', 'sec-chev')}<span class="sec-t">${title}</span>${count != null ? `<span class="muted small">${count}</span>` : ''}<span class="sec-s">${status || ''}</span></summary><div class="sec-b">${html}</div></details>`;
 function renderAudit(a) {
   const box = $('#c-audit');
   if (!box) return;

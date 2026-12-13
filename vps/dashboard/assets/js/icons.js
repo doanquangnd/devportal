@@ -3,6 +3,8 @@
  * (tests/ui-lint.test.mjs kiểm hai danh sách này khớp nhau). */
 export const ICON_NAMES = [
   'check-circle', 'x-circle', 'triangle-alert', 'pause-circle', 'minus-circle', 'dashed-circle', 'info-circle',
+  'search', 'plus', 'refresh', 'chevron-down', 'grid', 'servers', 'bell', 'list', 'globe', 'git-branch', 'activity', 'chip', 'box',
+  'download', 'shield-check', 'terminal', 'lock', 'key', 'copy', 'external-link', 'upload', 'menu', 'more-horizontal',
 ];
 
 /** icon('check-circle', 'chev') → <svg class="i chev">…; tên lạ trả '' (không bao giờ ném lỗi, không in tên thô ra HTML). */
