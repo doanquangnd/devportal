@@ -33,11 +33,11 @@ Deploying and running an app on the VPS must be safe and boring: a deploy never 
 - [ ] Create-app form/wizard per app type instead of hand-written JSON (JSON stays as an "advanced" option)
 - [ ] UX pass on remaining hard-to-use spots (to be identified from real use; owner flagged "còn chỗ khó dùng" without specifics yet)
 - [ ] Redo the UI to follow `docs/VPS Portal — Đặc tả UI UX.md` (visual system + layout mandatory; new features from it added as requirements) — Phase 01.1
-- [ ] Multi-server stays solid for 2–3 machines (server switcher already exists; no fleet features needed)
+- [ ] Multi-server stays solid for 2–3 machines: the server switcher plus the read-only Tổng quan / Cảnh báo / Job pages of Phase 01.1
 
 ### Out of Scope
 
-- Fleet features (all-servers dashboard, provisioning blank VPS from templates, moving apps between servers) — owner runs only 2–3 machines; current per-server view is enough
+- Fleet features beyond the read-only pages: provisioning blank VPS from templates and moving apps between servers — owner runs only 2–3 machines. The read-only cross-server pages (Tổng quan, Cảnh báo, Job) are in scope since Phase 01.1
 - Cloud provider integrations, teams, billing, mail server, DNS server, Docker, file manager — FlashPanel features not needed for a personal lab
 - Hosting the dashboard publicly — it runs on the owner's machine and reaches VPS over SSH; no web-exposed control surface
 - Apache / OpenLiteSpeed — nginx only
@@ -66,6 +66,7 @@ Deploying and running an app on the VPS must be safe and boring: a deploy never 
 | Local dashboard + SSH + allowlisted root agent instead of a web panel on the VPS | No exposed control surface, no extra RAM on the VPS | ✓ Good |
 | Blue/green on two ports per app with health check | Zero-downtime deploys on a tiny box without containers | ✓ Good |
 | GitHub Actions builds, VPS only activates | Frontend builds would exhaust 2GB RAM | ✓ Good |
+| Read-only cross-server Tổng quan / Cảnh báo / Job pages (Phase 01.1) | Spec draws them; 2–3 servers fit a bounded loader (3 parallel, status first) | — Pending |
 | Backups as tar + SHA256, pulled to local machine | Off-site copy without third-party storage | ✓ Good |
 | Task-based sidebar + per-app pages (UI redesign) | Owner found features hard to find and app actions scattered | — Pending (just shipped) |
 | Create-app wizard replaces JSON as the default path | JSON spec is the most error-prone step | — Pending |
@@ -88,4 +89,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-12 after initialization*
+*Last updated: 2026-12-13 after Phase 01.1 planning scope change*
