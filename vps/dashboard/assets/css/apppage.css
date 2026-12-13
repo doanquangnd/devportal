@@ -1,0 +1,31 @@
+/* VPS Portal: trang app (Màn 4) — đầu trang, tab, bố cục hai cột của tab Deploy. Chỉ dùng token của app.css. */
+
+/* đường dẫn và đầu trang */
+.crumbs{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:13px;color:var(--ink-2)}
+.crumbs .sep{color:var(--line-strong)}
+.crumbs [aria-current]{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+.ap-facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.ap-facts a{display:inline-flex;align-items:center;gap:4px}
+.ap-back{margin-top:12px}
+.ap-top>.actions{flex-wrap:wrap}
+
+/* khoảng cách và cỡ ô nhập dùng chung giữa các tab */
+.ap-gap{margin-top:16px}
+.ap-gap-s{margin-top:8px}
+.ap-between{justify-content:space-between}
+.ap-end{justify-content:flex-end}
+.ap-wide-input{width:100%}
+.ap-spec{width:100%;font-size:13px}
+.row-hint{white-space:normal}
+#dlg.dlg-narrow{width:min(560px,94vw)}
+
+/* tab Deploy: bảng release bên trái, cột Git / key / build / push-to-deploy bên phải từ 1100px */
+.ap-deploy{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.ap-main,.ap-side{display:flex;flex-direction:column;gap:16px;min-width:0}
+@media (min-width:1100px){
+  .ap-deploy{grid-template-columns:minmax(0,1fr) 320px}
+}
+.ap-commits{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13px}
+.ap-commits li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0}
+.ap-commit-t{min-width:0;overflow-wrap:anywhere}
+.ap-side .kv{grid-template-columns:minmax(80px,auto) 1fr;gap:6px 16px}
